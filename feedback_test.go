@@ -459,6 +459,9 @@ func TestFeedbackParseCausalPostMortemJSON(t *testing.T) {
 	if lesson.Source != "outcome" || lesson.Scope != "sector:neocloud" || !strings.Contains(lesson.Rationale, "macro_beta") || !lesson.CreatedAt.Equal(fixedNow) {
 		t.Fatalf("unexpected parsed causal post-mortem lesson: %+v", lesson)
 	}
+	if got := normalizeLessonScope("neocloud", "CRWV"); got != "sector:neocloud" {
+		t.Fatalf("expected bare sector 'neocloud' to normalize to 'sector:neocloud', got %q", got)
+	}
 }
 
 func TestDistillOutcomeLesson_UsesExcessAlpha(t *testing.T) {

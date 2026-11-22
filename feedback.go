@@ -1220,7 +1220,7 @@ func normalizeLessonScope(scope, fallbackTicker string) string {
 	if !strings.ContainsAny(trimmed, " _/-:") && len(trimmed) <= 6 {
 		return normalizeTicker(trimmed)
 	}
-	return lower
+	return "sector:" + lower
 }
 
 func parseCausalPostMortemJSON(raw string, ep Episode, now time.Time) *ProceduralLesson {

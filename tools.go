@@ -421,7 +421,7 @@ func toolDeclarations() []ix.Tool {
 				"properties": map[string]any{
 					"ticker": map[string]any{
 						"type":        "string",
-						"description": "Stock ticker symbol (e.g. AAPL).",
+						"description": "Stock ticker symbol (e.g. AAPL), or 'MACRO' / omit for macroeconomic facts.",
 					},
 					"category": map[string]any{
 						"type":        "string",
@@ -442,7 +442,7 @@ func toolDeclarations() []ix.Tool {
 						"description": "Importance weight from 0.0 to 1.0. Defaults to 0.7.",
 					},
 				},
-				"required": []string{"ticker", "category", "content"},
+				"required": []string{"category", "content"},
 			},
 		}),
 		ix.NewTool(ix.Function{

@@ -280,12 +280,16 @@ func (a *Agent) Run(ctx context.Context, ticker, prompt string) (string, error) 
 	}
 
 	ledger := evidence.snapshot()
+	epTicker := normTicker
+	if epTicker == "" {
+		epTicker = extractTickerFromReport(draft)
+	}
 	var benchTicker string
 	var benchPrice float64
-	if a.cfg.MemoryStore != nil && a.cfg.MassiveClient != nil && normTicker != "" {
+	if a.cfg.MemoryStore != nil && a.cfg.MassiveClient != nil && epTicker != "" {
 		benchTicker, benchPrice = fetchBenchmarkClose(ctx, a.cfg.MassiveClient, "SPY", a.cfg.ToolTimeout)
 	}
-	a.persistMemory(normTicker, draft, collectedLessons, hadRealGap, appliedLessonIDs, ledger, benchTicker, benchPrice)
+	a.persistMemory(epTicker, draft, collectedLessons, hadRealGap, appliedLessonIDs, ledger, benchTicker, benchPrice)
 	return draft, nil
 }
 
