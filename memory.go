@@ -959,3 +959,416 @@ func (s *MemoryStore) Stats() MemoryStats {
 	for _, ep := range s.episodes {
 		if ep.EvaluatedAt == nil {
 			stats.PendingEpisodes++
+		} else {
+			stats.EvaluatedEpisodes++
+		}
+	}
+	return stats
+}
+
+func (s *MemoryStore) formatAnalyzedTickersIndex(excludeTicker string, maxTickers int) string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	if len(s.episodes) == 0 {
+		return ""
+	}
+
+	eps := make([]Episode, len(s.episodes))
+	copy(eps, s.episodes)
+	sort.Slice(eps, func(i, j int) bool {
+		return eps[i].Timestamp.After(eps[j].Timestamp)
+	})
+
+	seen := make(map[string]struct{})
+	var items []string
+	for _, ep := range eps {
+		if ep.Ticker == "" || ep.Ticker == excludeTicker {
+			continue
+		}
+		if _, ok := seen[ep.Ticker]; ok {
+			continue
+		}
+		seen[ep.Ticker] = struct{}{}
+
+		var meta []string
+		if ep.Rating != "" {
+			meta = append(meta, ep.Rating)
+		}
+		if ep.Sector != "" {
+			meta = append(meta, ep.Sector)
+		} else if len(ep.Tags) > 0 {
+			meta = append(meta, ep.Tags[0])
+		}
+		if len(meta) > 0 {
+			items = append(items, fmt.Sprintf("%s (%s)", ep.Ticker, strings.Join(meta, ", ")))
+		} else {
+			items = append(items, ep.Ticker)
+		}
+		if len(items) >= maxTickers {
+			break
+		}
+	}
+	return strings.Join(items, "; ")
+}
+
+var genericFactTags = map[string]struct{}{
+	"moat": {}, "risk": {}, "valuation": {}, "catalyst": {}, "macro": {}, "general": {},
+}
+
+func (s *MemoryStore) discoverFactLinksLocked(fact SemanticFact, newTokens map[string]struct{}) []int {
+	type cand struct {
+		idx   int
+		score float64
+	}
+	var candidates []cand
+	factTickerLower := strings.ToLower(fact.Ticker)
+	factTagSet := toSet(fact.Tags)
+
+	for i, existing := range s.facts {
+		score := 0.0
+		sameTicker := fact.Ticker != "" && existing.Ticker == fact.Ticker
+		if sameTicker {
+			score += 0.35
+		}
+
+		existingTickerLower := strings.ToLower(existing.Ticker)
+		sharedDomainTags := 0
+		if len(factTagSet) > 0 && len(existing.Tags) > 0 {
+			for _, t := range existing.Tags {
+				if _, isGeneric := genericFactTags[t]; isGeneric {
+					continue
+				}
+				if t == factTickerLower || t == existingTickerLower {
+					continue
+				}
+				if _, ok := factTagSet[t]; ok {
+					sharedDomainTags++
+				}
+			}
+			if sharedDomainTags > 0 {
+				score += 0.25 * (float64(sharedDomainTags) / float64(len(factTagSet)))
+			}
+		}
+
+		sim := jaccardSimilarity(newTokens, tokenize(existing.Content))
+		score += 0.40 * sim
+
+		if sameTicker || sharedDomainTags >= 1 || sim >= 0.15 || score >= 0.25 {
+			candidates = append(candidates, cand{idx: i, score: score})
+		}
+	}
+
+	sort.Slice(candidates, func(i, j int) bool {
+		return candidates[i].score > candidates[j].score
+	})
+	if len(candidates) > maxAutoFactLinks {
+		candidates = candidates[:maxAutoFactLinks]
+	}
+
+	indices := make([]int, len(candidates))
+	for i, c := range candidates {
+		indices[i] = c.idx
+	}
+	return indices
+}
+
+func (s *MemoryStore) persistEpisodesLocked() error {
+	return atomicWriteJSON(filepath.Join(s.dir, episodesFileName), s.episodes)
+}
+
+func (s *MemoryStore) persistFactsLocked() error {
+	return atomicWriteJSON(filepath.Join(s.dir, factsFileName), s.facts)
+}
+
+func (s *MemoryStore) persistLessonsLocked() error {
+	return atomicWriteJSON(filepath.Join(s.dir, lessonsFileName), s.lessons)
+}
+
+func loadJSONFile(path string, target any) error {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	if len(strings.TrimSpace(string(data))) == 0 {
+		return nil
+	}
+	return json.Unmarshal(data, target)
+}
+
+func atomicWriteJSON(path string, v any) error {
+	data, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return fmt.Errorf("marshal json: %w", err)
+	}
+	data = append(data, '\n')
+
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, ".tmp-*.json")
+	if err != nil {
+		return fmt.Errorf("create temp file: %w", err)
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("write temp file: %w", err)
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("sync temp file: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("close temp file: %w", err)
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		return fmt.Errorf("rename temp file: %w", err)
+	}
+	cleanup = false
+	return nil
+}
+
+func generateID(prefix string) string {
+	var b [6]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return fmt.Sprintf("%s_%d", prefix, time.Now().UTC().UnixNano())
+	}
+	return fmt.Sprintf("%s_%s", prefix, hex.EncodeToString(b[:]))
+}
+
+func normalizeScope(scope string) string {
+	trimmed := strings.TrimSpace(scope)
+	if trimmed == "" || strings.EqualFold(trimmed, "global") {
+		return "global"
+	}
+	if strings.Contains(trimmed, ":") {
+		return strings.ToLower(trimmed)
+	}
+	return normalizeTicker(trimmed)
+}
+
+func normalizeTag(s string) string {
+	return strings.ToLower(strings.TrimSpace(s))
+}
+
+func clampUnitDefault(v, def float64) float64 {
+	if v <= 0 {
+		return def
+	}
+	if v > 1 {
+		return 1
+	}
+	return v
+}
+
+func tokenize(text string) map[string]struct{} {
+	tokens := make(map[string]struct{})
+	var cur strings.Builder
+	flush := func() {
+		if cur.Len() == 0 {
+			return
+		}
+		w := cur.String()
+		cur.Reset()
+		if len(w) <= 1 {
+			return
+		}
+		if _, isStop := stopWords[w]; isStop {
+			return
+		}
+		tokens[w] = struct{}{}
+	}
+
+	for _, r := range strings.ToLower(text) {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			cur.WriteRune(r)
+		} else {
+			flush()
+		}
+	}
+	flush()
+	return tokens
+}
+
+func lexicalScore(queryTokens, docTokens map[string]struct{}) float64 {
+	if len(queryTokens) == 0 || len(docTokens) == 0 {
+		return 0
+	}
+	inter := 0
+	for t := range queryTokens {
+		if _, ok := docTokens[t]; ok {
+			inter++
+		}
+	}
+	if inter == 0 {
+		return 0
+	}
+	coverage := float64(inter) / float64(len(queryTokens))
+	union := len(queryTokens) + len(docTokens) - inter
+	jaccard := float64(inter) / float64(union)
+	return 0.7*coverage + 0.3*jaccard
+}
+
+func jaccardSimilarity(a, b map[string]struct{}) float64 {
+	if len(a) == 0 || len(b) == 0 {
+		return 0
+	}
+	inter := 0
+	for t := range a {
+		if _, ok := b[t]; ok {
+			inter++
+		}
+	}
+	if inter == 0 {
+		return 0
+	}
+	union := len(a) + len(b) - inter
+	return float64(inter) / float64(union)
+}
+
+func tagMatchScore(queryTags, docTags []string) float64 {
+	if len(queryTags) == 0 || len(docTags) == 0 {
+		return 0
+	}
+	docSet := toSet(docTags)
+	matches := 0
+	for _, t := range queryTags {
+		if _, ok := docSet[t]; ok {
+			matches++
+		}
+	}
+	return float64(matches) / float64(len(queryTags))
+}
+
+func temporalDecay(age time.Duration, halfLifeDays float64) float64 {
+	if age <= 0 || halfLifeDays <= 0 {
+		return 1.0
+	}
+	ageDays := age.Hours() / 24.0
+	return math.Exp(-math.Ln2 * ageDays / halfLifeDays)
+}
+
+func dedupeStrings(items []string, norm func(string) string) []string {
+	if len(items) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(items))
+	var out []string
+	for _, item := range items {
+		v := norm(item)
+		if v == "" {
+			continue
+		}
+		if _, ok := seen[v]; ok {
+			continue
+		}
+		seen[v] = struct{}{}
+		out = append(out, v)
+	}
+	return out
+}
+
+func addUniqueString(items []string, val string) []string {
+	for _, existing := range items {
+		if existing == val {
+			return items
+		}
+	}
+	return append(items, val)
+}
+
+func removeString(items []string, val string) []string {
+	var out []string
+	for _, existing := range items {
+		if existing != val {
+			out = append(out, existing)
+		}
+	}
+	return out
+}
+
+func toSet(items []string) map[string]struct{} {
+	set := make(map[string]struct{}, len(items))
+	for _, item := range items {
+		set[item] = struct{}{}
+	}
+	return set
+}
+
+func cloneEpisode(ep Episode) Episode {
+	cp := ep
+	if ep.Tags != nil {
+		cp.Tags = append([]string(nil), ep.Tags...)
+	}
+	if ep.RelatedTickers != nil {
+		cp.RelatedTickers = append([]string(nil), ep.RelatedTickers...)
+	}
+	if ep.Catalysts != nil {
+		cp.Catalysts = append([]string(nil), ep.Catalysts...)
+	}
+	if ep.RiskTriggers != nil {
+		cp.RiskTriggers = append([]string(nil), ep.RiskTriggers...)
+	}
+	if ep.AppliedLessonIDs != nil {
+		cp.AppliedLessonIDs = append([]string(nil), ep.AppliedLessonIDs...)
+	}
+	if ep.EvaluatedBenchPrice != nil {
+		bp := *ep.EvaluatedBenchPrice
+		cp.EvaluatedBenchPrice = &bp
+	}
+	if ep.ExcessReturnPct != nil {
+		ex := *ep.ExcessReturnPct
+		cp.ExcessReturnPct = &ex
+	}
+	if ep.EvaluatedAt != nil {
+		t := *ep.EvaluatedAt
+		cp.EvaluatedAt = &t
+	}
+	if ep.EvaluatedPrice != nil {
+		p := *ep.EvaluatedPrice
+		cp.EvaluatedPrice = &p
+	}
+	if ep.ActualReturnPct != nil {
+		r := *ep.ActualReturnPct
+		cp.ActualReturnPct = &r
+	}
+	return cp
+}
+
+func cloneFact(f SemanticFact) SemanticFact {
+	cp := f
+	if f.Tags != nil {
+		cp.Tags = append([]string(nil), f.Tags...)
+	}
+	if f.LinkedIDs != nil {
+		cp.LinkedIDs = append([]string(nil), f.LinkedIDs...)
+	}
+	return cp
+}
+
+func truncateText(s string, maxLen int) string {
+	s = strings.Join(strings.Fields(s), " ")
+	if len(s) <= maxLen {
+		return s
+	}
+	if maxLen <= 3 {
+		return s[:maxLen]
+	}
+	return s[:maxLen-3] + "..."
+}
+
+func nonEmptyOr(s, fallback string) string {
+	if strings.TrimSpace(s) == "" {
+		return fallback
+	}
+	return s
+}
