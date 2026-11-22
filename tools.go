@@ -288,38 +288,6 @@ func toolDeclarations() []ix.Tool {
 			},
 		}),
 		ix.NewTool(ix.Function{
-			Name:        genai.Ptr("get_technical_indicators"),
-			Description: genai.Ptr("Retrieve server-computed technical indicators (SMA, EMA, RSI, or MACD) for a stock ticker."),
-			Parameters: map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"ticker": map[string]any{
-						"type":        "string",
-						"description": "Stock ticker symbol (e.g. AAPL).",
-					},
-					"indicator": map[string]any{
-						"type":        "string",
-						"enum":        []string{"sma", "ema", "rsi", "macd"},
-						"description": "Technical indicator to retrieve.",
-					},
-					"timespan": map[string]any{
-						"type":        "string",
-						"enum":        []string{"minute", "hour", "day", "week", "month"},
-						"description": "Aggregate window size. Defaults to day.",
-					},
-					"window": map[string]any{
-						"type":        "integer",
-						"description": "Lookback window size (2-200). Defaults to 50 for SMA/EMA and 14 for RSI (ignored for MACD).",
-					},
-					"limit": map[string]any{
-						"type":        "integer",
-						"description": "Number of recent indicator points to return (1-50). Defaults to 10.",
-					},
-				},
-				"required": []string{"ticker", "indicator"},
-			},
-		}),
-		ix.NewTool(ix.Function{
 			Name:        genai.Ptr("get_short_interest"),
 			Description: genai.Ptr("Retrieve FINRA bi-weekly short interest & days-to-cover ('interest') or daily off-exchange short sale volume ('volume')."),
 			Parameters: map[string]any{
@@ -793,100 +761,6 @@ func executeToolWithMemory(ctx context.Context, c *rest.Client, store *MemorySto
 		lookback := intArg(args, "lookback_days", 365, 30, 1095)
 		rfPtr := optFloatArg(args, "risk_free_rate_pct", 0.0, 25.0)
 		return runPriceVolatilityAnalysis(ctx, ticker, lookback, rfPtr)
-
-	case "get_technical_indicators":
-		if c == nil {
-			return jsonError("MASSIVE_API_KEY is not set")
-		}
-		ticker := normalizeTicker(strArg(args, "ticker"))
-		indicator := strings.ToLower(strings.TrimSpace(strArg(args, "indicator")))
-		if ticker == "" || indicator == "" {
-			return jsonError("missing required parameters: ticker and indicator are required")
-		}
-		timespan := strings.ToLower(strings.TrimSpace(strArg(args, "timespan")))
-		if timespan == "" {
-			timespan = "day"
-		}
-		limit := intArg(args, "limit", 10, 1, 50)
-		adjusted := rest.Ptr(true)
-
-		switch indicator {
-		case "sma":
-			window := intArg(args, "window", 50, 2, 200)
-			ts := gen.GetStocksSMAParamsTimespan(timespan)
-			ord := gen.GetStocksSMAParamsOrder("desc")
-			st := gen.GetStocksSMAParamsSeriesType("close")
-			resp, err := c.GetStocksSMAWithResponse(ctx, ticker, &gen.GetStocksSMAParams{
-				Timespan:   &ts,
-				Adjusted:   adjusted,
-				Window:     rest.Ptr(window),
-				SeriesType: &st,
-				Order:      &ord,
-				Limit:      rest.Ptr(limit),
-			})
-			if err != nil {
-				return formatAPIResponse(0, nil, err)
-			}
-			return formatAPIResponse(resp.StatusCode(), resp.Body, nil)
-
-		case "ema":
-			window := intArg(args, "window", 50, 2, 200)
-			ts := gen.GetStocksEMAParamsTimespan(timespan)
-			ord := gen.GetStocksEMAParamsOrder("desc")
-			st := gen.GetStocksEMAParamsSeriesType("close")
-			resp, err := c.GetStocksEMAWithResponse(ctx, ticker, &gen.GetStocksEMAParams{
-				Timespan:   &ts,
-				Adjusted:   adjusted,
-				Window:     rest.Ptr(window),
-				SeriesType: &st,
-				Order:      &ord,
-				Limit:      rest.Ptr(limit),
-			})
-			if err != nil {
-				return formatAPIResponse(0, nil, err)
-			}
-			return formatAPIResponse(resp.StatusCode(), resp.Body, nil)
-
-		case "rsi":
-			window := intArg(args, "window", 14, 2, 200)
-			ts := gen.GetStocksRSIParamsTimespan(timespan)
-			ord := gen.GetStocksRSIParamsOrder("desc")
-			st := gen.GetStocksRSIParamsSeriesType("close")
-			resp, err := c.GetStocksRSIWithResponse(ctx, ticker, &gen.GetStocksRSIParams{
-				Timespan:   &ts,
-				Adjusted:   adjusted,
-				Window:     rest.Ptr(window),
-				SeriesType: &st,
-				Order:      &ord,
-				Limit:      rest.Ptr(limit),
-			})
-			if err != nil {
-				return formatAPIResponse(0, nil, err)
-			}
-			return formatAPIResponse(resp.StatusCode(), resp.Body, nil)
-
-		case "macd":
-			ts := gen.GetStocksMACDParamsTimespan(timespan)
-			ord := gen.GetStocksMACDParamsOrder("desc")
-			st := gen.GetStocksMACDParamsSeriesType("close")
-			resp, err := c.GetStocksMACDWithResponse(ctx, ticker, &gen.GetStocksMACDParams{
-				Timespan:     &ts,
-				Adjusted:     adjusted,
-				ShortWindow:  rest.Ptr(12),
-				LongWindow:   rest.Ptr(26),
-				SignalWindow: rest.Ptr(9),
-				SeriesType:   &st,
-				Order:        &ord,
-				Limit:        rest.Ptr(limit),
-			})
-			if err != nil {
-				return formatAPIResponse(0, nil, err)
-			}
-			return formatAPIResponse(resp.StatusCode(), resp.Body, nil)
-
-		default:
-			return jsonError(fmt.Sprintf("invalid indicator %q: expected sma, ema, rsi, or macd", indicator))
-		}
 
 	case "get_short_interest":
 		if c == nil {

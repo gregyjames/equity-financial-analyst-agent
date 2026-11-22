@@ -4,11 +4,11 @@ NOTE: Not Actively Reading the code here. I picked up *An Illustrated Guide to A
 
 An autonomous, self-improving equity research and risk analysis agent in Go powered by [`google.golang.org/genai`](https://pkg.go.dev/google.golang.org/genai) and [`github.com/massive-com/client-go/v3`](https://github.com/massive-com/client-go/v3).
 
-It conducts end-to-end institutional equity research using 21 live market, SEC filing, Python quantitative/volatility, and persistent memory tools—grounded by an evidence ledger, adversarial self-critique, and benchmark-adjusted outcome calibration.
+It conducts end-to-end institutional equity research using 20 live market, SEC filing, Python quantitative/volatility, and persistent memory tools—grounded by an evidence ledger, adversarial self-critique, and benchmark-adjusted outcome calibration.
 
 ## Highlights
 
-- **21 Parallel Tools + Python Quant Engine (`TA-Lib` + `arch` + `hmmlearn` + `yfinance`)**: Combines Massive REST market/SEC/macro endpoints (wrapped with exponential backoff, jitter, shared `429` cooldown, and concurrency semaphore in `retry.go`) with a local Python quant sidecar (`quant/engine.py` via `quant_bridge.go`) computing Wilder ATR/SMA/RSI/MACD/ADX (`TA-Lib`), `GARCH(1,1)` conditional volatility (`arch`), 3-state `GaussianHMM` volatility regimes (`hmmlearn`), VaR/CVaR/Sharpe/Sortino/Beta (`scipy`/`numpy`), and `yfinance` financial statements & ratios.
+- **20 Parallel Tools + Python Quant Engine (`TA-Lib` + `arch` + `hmmlearn` + `yfinance`)**: Combines Massive REST market/SEC/macro endpoints (wrapped with exponential backoff, jitter, shared `429` cooldown, and concurrency semaphore in `retry.go`) with a local Python quant sidecar (`quant/engine.py` via `quant_bridge.go`) computing Wilder ATR/SMA/RSI/MACD/ADX/BBANDS (`TA-Lib`), `GARCH(1,1)` conditional volatility (`arch`), 3-state `GaussianHMM` volatility regimes (`hmmlearn`), Volume Profile (`POC`/`VAH`/`VAL`/`HVN`/`LVN`), VaR/CVaR/Sharpe/Sortino/Beta (`scipy`/`numpy`), and `yfinance` financial statements & ratios.
 - **3-Tier Local-First Memory (`A-MEM` + `FinMem` + `HippoRAG`)**: JSON-persisted `.agent_memory/` store (`episodes.json`, `facts.json`, `lessons.json`) with category-specific temporal decay, bidirectional A-MEM associative fact linking, 1-hop graph boost, and **cross-ticker / peer / sector recall** (e.g., recalling prior neocloud analyses when researching a peer).
 - **Tool-Grounded Adversarial Critique & Outcome Calibration**:
   - Captures a thread-safe `EvidenceLedger` during tool execution and verifies draft figures against it (`EvaluateReportRubricWithEvidence`).
@@ -25,7 +25,7 @@ flowchart TD
     CLI -->|"-review-outcomes"| Calibrate["Outcome Calibration (feedback.go: ReviewPastOutcomesWithLLM)"]
 
     Agent -->|"Inject Context, Applied Lesson IDs & Self-Calibration Snapshot"| Mem[("3-Tier MemoryStore (.agent_memory/)\nEpisodes (Checkpoints) | Bi-Temporal A-MEM Facts | Lessons")]
-    Agent -->|"Phase 1: TierFast Research Loop"| Tools["21 Parallel Tools (tools.go)"]
+    Agent -->|"Phase 1: TierFast Research Loop"| Tools["20 Parallel Tools (tools.go)"]
 
     Tools --> Retry["Retry Transport (retry.go: Backoff, Jitter, Shared 429 Cooldown, Semaphore)"]
     Retry --> Massive["Massive REST API (Market, SEC, Macro)"]
@@ -134,7 +134,7 @@ go build -o gemini-agent .
 | `-reasoning-model` | `""` | Strong reasoning model for Phase 2 synthesis & revisions (overrides `GEMINI_REASONING_MODEL`) |
 | `-critic-model` | `""` | Model for adversarial critique & causal post-mortems (overrides `GEMINI_CRITIC_MODEL`) |
 
-## Tools (21 Total)
+## Tools (20 Total)
 
 ### Core Market & Fundamentals
 - `get_current_time` — Current UTC time in RFC3339 format
@@ -153,8 +153,7 @@ go build -o gemini-agent .
 - `get_13f_holdings` — Institutional Form 13-F holdings by manager CIK
 
 ### Quantitative Volatility, Technicals, Positioning & Macro
-- `analyze_price_volatility` — Period returns (1W–1Y), annualized volatility (20D/60D/full), volatility regime, max drawdown, ATR-14, SMA 50/200 trend signal, volume ratio, and 95% daily VaR
-- `get_technical_indicators` — Server-computed SMA, EMA, RSI, and MACD indicators
+- `analyze_price_volatility` — Period returns (1W–1Y), annualized volatility (20D/60D/full), `GARCH(1,1)`, absolute & `GaussianHMM` regimes, max drawdown, TA-Lib Wilder ATR-14 / SMA 50 & 200 / RSI-14 / MACD / ADX-14 / BBANDS, Volume Profile (`POC`, `VAH`, `VAL`, `HVN`, `LVN`), Sharpe/Sortino/Calmar, CAPM Beta, and 95% daily VaR & CVaR
 - `get_short_interest` — FINRA bi-weekly short interest & days-to-cover, or daily short sale volume
 - `get_corporate_actions` — Historical cash dividends and stock splits
 - `get_macro_context` — Federal Reserve U.S. Treasury yields (1M–30Y) and inflation indicators
@@ -184,7 +183,7 @@ Every `-ticker` analysis outputs a structured Markdown report containing:
 | `model_router.go` | `ModelRouter` tier fallback chains (`TierFast`, `TierReasoning`, `TierCritic`) and `PhaseTracker` telemetry |
 | `memory.go` | Thread-safe, atomic JSON `MemoryStore` (episodic, semantic with A-MEM links, procedural with Laplace utility & deprecation) |
 | `feedback.go` | `EvaluateReportRubricWithEvidence`, `CritiqueAndDistillWithEvidence`, `ExtractThesisSnapshot`, `ReviewPastOutcomesWithLLM` |
-| `tools.go` | 21 LLM tool declarations and execution handlers |
+| `tools.go` | 20 LLM tool declarations and execution handlers |
 | `quant_bridge.go` | Persistent NDJSON Python worker pool (`QUANT_WORKERS`, default `2`) bridging Go to `quant/engine.py --serve` |
 | `quant/engine.py` | Thin Python CLI & `--serve` NDJSON dispatcher |
 | `quant/data.py` | `yfinance` OHLCV fetching, DataFrame conversion, and 300s in-process TTL cache |

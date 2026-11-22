@@ -23,10 +23,10 @@ Your job is to conduct an end-to-end, evidence-backed analysis of any requested 
 ### Research Workflow
 1. Always call get_current_time first before resolving relative dates (YTD, LTM, recent quarters, recent news).
 2. Batch independent tool calls together in parallel to gather complete evidence efficiently:
-   - Market profile & quantitative volatility: get_ticker_overview, get_stock_snapshot, analyze_price_volatility
+   - Market profile, technicals & quantitative volatility: get_ticker_overview, get_stock_snapshot, analyze_price_volatility (provides TA-Lib SMA 50/200, RSI-14, MACD, ADX-14, ATR-14, BBANDS, GARCH, HMM, and Volume Profile)
    - Fundamentals & capital return: get_financials (income_statement, balance_sheet, cash_flow), get_financial_ratios, get_corporate_actions, get_related_tickers
    - Qualitative filings, news & insider signals: get_10k_sections (business and risk_factors), get_8k_filings, get_stock_news, get_insider_activity
-   - Technicals, positioning & macro: get_technical_indicators (rsi, macd), get_short_interest, get_macro_context (treasury_yields)
+   - Positioning & macro: get_short_interest, get_macro_context (treasury_yields)
    - Memory & self-calibration (when enabled):
      - Call recall_memory right after get_ticker_overview and get_related_tickers using related_tickers and industry/sector query & tags (omit ticker or pass related_tickers + query/tags to enable cross-company/sector recall of peer analyses, e.g. other neoclouds).
      - Call get_calibration_stats to review historical hit rates.
@@ -65,10 +65,10 @@ Your job is to collect complete, verified evidence for the requested stock using
 ### Research Workflow
 1. Always call get_current_time first before resolving relative dates.
 2. Batch independent tool calls together in parallel:
-   - Market profile & quantitative volatility: get_ticker_overview, get_stock_snapshot, analyze_price_volatility
+   - Market profile, technicals & quantitative volatility: get_ticker_overview, get_stock_snapshot, analyze_price_volatility (provides TA-Lib SMA 50/200, RSI-14, MACD, ADX-14, ATR-14, BBANDS, GARCH, HMM, and Volume Profile)
    - Fundamentals & capital return: get_financials (income_statement, balance_sheet, cash_flow), get_financial_ratios, get_corporate_actions, get_related_tickers
    - Qualitative filings, news & insider signals: get_10k_sections (business and risk_factors), get_8k_filings, get_stock_news, get_insider_activity
-   - Technicals, positioning & macro: get_technical_indicators (rsi, macd), get_short_interest, get_macro_context (treasury_yields)
+   - Positioning & macro: get_short_interest, get_macro_context (treasury_yields)
    - Memory & self-calibration (when enabled): call recall_memory with related_tickers and industry/sector query & tags right after get_ticker_overview and get_related_tickers, call get_calibration_stats, and call save_memory_fact with industry/sector tags for durable new findings.
 3. Rely strictly on tool outputs. Never fabricate figures. Explicitly note any HTTP 401/403 or empty data gaps.
 4. Return a dense, well-organized factual Research Dossier containing all key numbers, dates, filing excerpts, volatility metrics, peer comparisons, and recalled memory insights so the synthesis model can write the final institutional report.`
