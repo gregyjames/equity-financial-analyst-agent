@@ -1,4 +1,6 @@
-# Gemini Financial Analyst Agent (Go)
+NOTE: Not Actively Reading the code here. I picked up *An Illustrated Guide to AI Agents* these week and wanted to build something useful + check out the new antigravity features. If you see any problems feel free to open up and issue. 
+
+# Equity Financial Analyst Agent (Go)
 
 An autonomous, self-improving equity research and risk analysis agent in Go powered by [`google.golang.org/genai`](https://pkg.go.dev/google.golang.org/genai) and [`github.com/massive-com/client-go/v3`](https://github.com/massive-com/client-go/v3).
 
