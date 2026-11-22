@@ -933,16 +933,17 @@ func TestMemoryConsolidateLessonsAndBiTemporalSupersede(t *testing.T) {
 		Confidence: 0.80,
 	})
 
-	// 2. Opposing polarity rules in same scope with topic overlap >= 0.40.
+	// 2. Opposing polarity rules in same scope, including high-Jaccard opposing rules (5/7 = 0.71 >= 0.60)
+	// that must NOT be merged in Pass 1 and instead must be caught as contradictions in Pass 2.
 	_, _ = store.AddLesson(ProceduralLesson{
 		Scope:      "NVDA",
-		Rule:       "Always buy semiconductor dips when data center backlog expands.",
+		Rule:       "Avoid buying high valuation momentum stocks.",
 		Source:     "manual",
 		Confidence: 0.60,
 	})
-	strongNeg, _ := store.AddLesson(ProceduralLesson{
+	strongPos, _ := store.AddLesson(ProceduralLesson{
 		Scope:        "NVDA",
-		Rule:         "Avoid buying semiconductor dips when data center backlog slows.",
+		Rule:         "Prefer buying high valuation momentum stocks.",
 		Source:       "outcome",
 		Confidence:   0.85,
 		HelpfulCount: 3,
@@ -956,8 +957,8 @@ func TestMemoryConsolidateLessonsAndBiTemporalSupersede(t *testing.T) {
 		t.Fatalf("expected merged=1 deprecated=1, got merged=%d deprecated=%d", merged, deprecated)
 	}
 	nvdaLessons := store.ListLessons("NVDA")
-	if len(nvdaLessons) != 1 || nvdaLessons[0].ID != strongNeg.ID {
-		t.Fatalf("expected strongNeg lesson %s to survive contradiction check, got %+v", strongNeg.ID, nvdaLessons)
+	if len(nvdaLessons) != 1 || nvdaLessons[0].ID != strongPos.ID {
+		t.Fatalf("expected strongPos lesson %s to survive contradiction check, got %+v", strongPos.ID, nvdaLessons)
 	}
 
 	// 3. Bi-temporal fact superseding & UpsertFact newer content preference.
@@ -996,5 +997,9 @@ func TestMemoryConsolidateLessonsAndBiTemporalSupersede(t *testing.T) {
 	rec := store.Recall(RecallQuery{Ticker: "META", Query: "Reality Labs", TopK: 5})
 	if len(rec.Facts) != 1 || rec.Facts[0].Fact.ID != fNew.ID {
 		t.Fatalf("expected only superseding fact %s in Recall, got %+v", fNew.ID, rec.Facts)
+	}
+	stats := store.Stats()
+	if stats.TotalFacts != 1 || stats.SupersededFacts != 1 {
+		t.Fatalf("expected TotalFacts=1 SupersededFacts=1, got %+v", stats)
 	}
 }

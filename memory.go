@@ -163,6 +163,7 @@ type MemoryStats struct {
 	PendingEpisodes   int `json:"pending_episodes"`
 	EvaluatedEpisodes int `json:"evaluated_episodes"`
 	TotalFacts        int `json:"total_facts"`
+	SupersededFacts   int `json:"superseded_facts,omitempty"`
 	TotalLessons      int `json:"total_lessons"`
 	DeprecatedLessons int `json:"deprecated_lessons,omitempty"`
 }
@@ -948,14 +949,20 @@ func (s *MemoryStore) ConsolidateLessons() (merged, deprecated int, err error) {
 	prev := make([]ProceduralLesson, len(s.lessons))
 	copy(prev, s.lessons)
 
-	// Pass 1: Merge moderately overlapping rules (Jaccard >= 0.60) in the same scope.
+	// Pass 1: Merge moderately overlapping rules (Jaccard >= 0.60) in the same scope,
+	// skipping opposing polarity pairs so Pass 2 handles them as contradictions.
 	for i := 0; i < len(s.lessons); i++ {
 		if s.lessons[i].Deprecated {
 			continue
 		}
 		tokI := tokenize(s.lessons[i].Rule)
+		negI, posI, _ := lessonPolarityAndTopics(s.lessons[i].Rule)
 		for j := i + 1; j < len(s.lessons); j++ {
 			if s.lessons[j].Deprecated || s.lessons[i].Scope != s.lessons[j].Scope {
+				continue
+			}
+			negJ, posJ, _ := lessonPolarityAndTopics(s.lessons[j].Rule)
+			if negI != posI && negJ != posJ && negI != negJ {
 				continue
 			}
 			if jaccardSimilarity(tokI, tokenize(s.lessons[j].Rule)) < 0.60 {
@@ -1404,7 +1411,13 @@ func (s *MemoryStore) Stats() MemoryStats {
 
 	stats := MemoryStats{
 		TotalEpisodes: len(s.episodes),
-		TotalFacts:    len(s.facts),
+	}
+	for _, f := range s.facts {
+		if f.SupersededBy != "" || f.ValidUntil != nil {
+			stats.SupersededFacts++
+		} else {
+			stats.TotalFacts++
+		}
 	}
 	for _, l := range s.lessons {
 		if l.Deprecated {
