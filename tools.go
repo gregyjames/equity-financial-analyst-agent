@@ -288,3 +288,307 @@ func toolDeclarations() []ix.Tool {
 			Description: genai.Ptr("Retrieve server-computed technical indicators (SMA, EMA, RSI, or MACD) for a stock ticker."),
 			Parameters: map[string]any{
 				"type": "object",
+				"properties": map[string]any{
+					"ticker": map[string]any{
+						"type":        "string",
+						"description": "Stock ticker symbol (e.g. AAPL).",
+					},
+					"indicator": map[string]any{
+						"type":        "string",
+						"enum":        []string{"sma", "ema", "rsi", "macd"},
+						"description": "Technical indicator to retrieve.",
+					},
+					"timespan": map[string]any{
+						"type":        "string",
+						"enum":        []string{"minute", "hour", "day", "week", "month"},
+						"description": "Aggregate window size. Defaults to day.",
+					},
+					"window": map[string]any{
+						"type":        "integer",
+						"description": "Lookback window size (2-200). Defaults to 50 for SMA/EMA and 14 for RSI (ignored for MACD).",
+					},
+					"limit": map[string]any{
+						"type":        "integer",
+						"description": "Number of recent indicator points to return (1-50). Defaults to 10.",
+					},
+				},
+				"required": []string{"ticker", "indicator"},
+			},
+		}),
+		ix.NewTool(ix.Function{
+			Name:        genai.Ptr("get_short_interest"),
+			Description: genai.Ptr("Retrieve FINRA bi-weekly short interest & days-to-cover ('interest') or daily off-exchange short sale volume ('volume')."),
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"ticker": map[string]any{
+						"type":        "string",
+						"description": "Stock ticker symbol (e.g. AAPL).",
+					},
+					"mode": map[string]any{
+						"type":        "string",
+						"enum":        []string{"interest", "volume"},
+						"description": "Short data type: 'interest' (FINRA short interest & days to cover) or 'volume' (daily short sale volume). Defaults to interest.",
+					},
+					"limit": map[string]any{
+						"type":        "integer",
+						"description": "Number of records to return (1-30). Defaults to 10.",
+					},
+				},
+				"required": []string{"ticker"},
+			},
+		}),
+		ix.NewTool(ix.Function{
+			Name:        genai.Ptr("get_corporate_actions"),
+			Description: genai.Ptr("Retrieve historical cash dividend distributions ('dividends') or stock split events ('splits') for a ticker."),
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"ticker": map[string]any{
+						"type":        "string",
+						"description": "Stock ticker symbol (e.g. AAPL).",
+					},
+					"action": map[string]any{
+						"type":        "string",
+						"enum":        []string{"dividends", "splits"},
+						"description": "Corporate action type to retrieve.",
+					},
+					"limit": map[string]any{
+						"type":        "integer",
+						"description": "Number of records to return (1-30). Defaults to 10.",
+					},
+				},
+				"required": []string{"ticker", "action"},
+			},
+		}),
+		ix.NewTool(ix.Function{
+			Name:        genai.Ptr("get_macro_context"),
+			Description: genai.Ptr("Retrieve U.S. macroeconomic data from Federal Reserve sources: Treasury yields (1M-30Y curve) or realized inflation indicators."),
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"dataset": map[string]any{
+						"type":        "string",
+						"enum":        []string{"treasury_yields", "inflation"},
+						"description": "Macro dataset to retrieve.",
+					},
+					"limit": map[string]any{
+						"type":        "integer",
+						"description": "Number of recent observations to return (1-20). Defaults to 5.",
+					},
+				},
+				"required": []string{"dataset"},
+			},
+		}),
+		ix.NewTool(ix.Function{
+			Name:        genai.Ptr("recall_memory"),
+			Description: genai.Ptr("Retrieve relevant past stock analysis episodes, semantic company/sector facts, and procedural lessons from persistent agent memory. The ticker parameter is optional; omit it or pass related_tickers + sector/industry query/tags to enable cross-company and sector-wide recall."),
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"ticker": map[string]any{
+						"type":        "string",
+						"description": "Optional stock ticker symbol to prioritize (e.g. AAPL). Omit for pure cross-company or sector recall.",
+					},
+					"related_tickers": map[string]any{
+						"type":        "array",
+						"items":       map[string]any{"type": "string"},
+						"description": "Optional peer/competitor ticker symbols to recall cross-company memories for (e.g. [\"CRWV\", \"SMCI\"]).",
+					},
+					"query": map[string]any{
+						"type":        "string",
+						"description": "Keywords, industry, or sector topic to match against stored memories (e.g. 'neocloud ai_infrastructure gpu').",
+					},
+					"tags": map[string]any{
+						"type":        "array",
+						"items":       map[string]any{"type": "string"},
+						"description": "Optional domain/sector tags to match (e.g. [\"neocloud\", \"capex\"]).",
+					},
+					"top_k": map[string]any{
+						"type":        "integer",
+						"description": "Maximum number of items per memory tier to return (1-20). Defaults to 5.",
+					},
+				},
+			},
+		}),
+		ix.NewTool(ix.Function{
+			Name:        genai.Ptr("save_memory_fact"),
+			Description: genai.Ptr("Persist a durable semantic fact (moat, risk, valuation, catalyst, or macro) into long-term agent memory."),
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"ticker": map[string]any{
+						"type":        "string",
+						"description": "Stock ticker symbol (e.g. AAPL).",
+					},
+					"category": map[string]any{
+						"type":        "string",
+						"enum":        []string{"moat", "risk", "valuation", "catalyst", "macro"},
+						"description": "Fact category.",
+					},
+					"content": map[string]any{
+						"type":        "string",
+						"description": "Concise, evidence-backed fact to store.",
+					},
+					"tags": map[string]any{
+						"type":        "array",
+						"items":       map[string]any{"type": "string"},
+						"description": "Optional topic tags for associative retrieval.",
+					},
+					"importance": map[string]any{
+						"type":        "number",
+						"description": "Importance weight from 0.0 to 1.0. Defaults to 0.7.",
+					},
+				},
+				"required": []string{"ticker", "category", "content"},
+			},
+		}),
+		ix.NewTool(ix.Function{
+			Name:        genai.Ptr("save_lesson"),
+			Description: genai.Ptr("Persist a reusable procedural analytical rule or heuristic into long-term agent memory."),
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"scope": map[string]any{
+						"type":        "string",
+						"description": "Scope of the lesson ('global' or a specific ticker/sector). Defaults to 'global'.",
+					},
+					"rule": map[string]any{
+						"type":        "string",
+						"description": "Actionable analytical rule or heuristic.",
+					},
+					"rationale": map[string]any{
+						"type":        "string",
+						"description": "Why this rule matters based on evidence or past outcomes.",
+					},
+				},
+				"required": []string{"rule"},
+			},
+		}),
+		ix.NewTool(ix.Function{
+			Name:        genai.Ptr("get_calibration_stats"),
+			Description: genai.Ptr("Retrieve historical thesis calibration statistics (hit rate, average return by rating, and memory counts) from evaluated past episodes."),
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"ticker": map[string]any{
+						"type":        "string",
+						"description": "Optional ticker symbol to filter calibration statistics.",
+					},
+				},
+			},
+		}),
+	}
+}
+
+func executeTool(ctx context.Context, c *rest.Client, name string, args map[string]any) string {
+	return executeToolWithMemory(ctx, c, nil, name, args)
+}
+
+func executeToolWithMemory(ctx context.Context, c *rest.Client, store *MemoryStore, name string, args map[string]any) string {
+	if name == "get_current_time" {
+		return time.Now().UTC().Format(time.RFC3339)
+	}
+
+	switch name {
+	case "get_ticker_overview":
+		if c == nil {
+			return jsonError("MASSIVE_API_KEY is not set")
+		}
+		ticker := normalizeTicker(strArg(args, "ticker"))
+		if ticker == "" {
+			return jsonError("missing required parameter: ticker")
+		}
+		resp, err := c.GetTickerWithResponse(ctx, ticker, &gen.GetTickerParams{})
+		if err != nil {
+			return formatAPIResponse(0, nil, err)
+		}
+		return formatAPIResponse(resp.StatusCode(), resp.Body, nil)
+
+	case "get_stock_price_history":
+		if c == nil {
+			return jsonError("MASSIVE_API_KEY is not set")
+		}
+		ticker := normalizeTicker(strArg(args, "ticker"))
+		from := strings.TrimSpace(strArg(args, "from"))
+		to := strings.TrimSpace(strArg(args, "to"))
+		if ticker == "" || from == "" || to == "" {
+			return jsonError("missing required parameters: ticker, from, and to are required")
+		}
+		timespan := strings.ToLower(strings.TrimSpace(strArg(args, "timespan")))
+		if timespan == "" {
+			timespan = "day"
+		}
+		multiplier := intArg(args, "multiplier", 1, 1, 1000)
+		limit := intArg(args, "limit", 120, 1, 500)
+		sortDir := strings.ToLower(strings.TrimSpace(strArg(args, "sort")))
+		if sortDir != "desc" {
+			sortDir = "asc"
+		}
+		resp, err := c.GetStocksAggregatesWithResponse(
+			ctx,
+			ticker,
+			multiplier,
+			gen.GetStocksAggregatesParamsTimespan(timespan),
+			from,
+			to,
+			&gen.GetStocksAggregatesParams{
+				Adjusted: rest.Ptr(true),
+				Sort:     sortDir,
+				Limit:    rest.Ptr(limit),
+			},
+		)
+		if err != nil {
+			return formatAPIResponse(0, nil, err)
+		}
+		return formatAPIResponse(resp.StatusCode(), resp.Body, nil)
+
+	case "get_stock_snapshot":
+		if c == nil {
+			return jsonError("MASSIVE_API_KEY is not set")
+		}
+		ticker := normalizeTicker(strArg(args, "ticker"))
+		if ticker == "" {
+			return jsonError("missing required parameter: ticker")
+		}
+		resp, err := c.GetStocksSnapshotTickerWithResponse(ctx, ticker)
+		if err == nil && resp != nil && (resp.StatusCode() == 401 || resp.StatusCode() == 403) {
+			prevResp, prevErr := c.GetPreviousStocksAggregatesWithResponse(
+				ctx,
+				ticker,
+				&gen.GetPreviousStocksAggregatesParams{
+					Adjusted: rest.Ptr(true),
+				},
+			)
+			if prevErr != nil {
+				return formatAPIResponse(0, nil, prevErr)
+			}
+			return formatAPIResponse(prevResp.StatusCode(), prevResp.Body, nil)
+		}
+		if err != nil {
+			return formatAPIResponse(0, nil, err)
+		}
+		return formatAPIResponse(resp.StatusCode(), resp.Body, nil)
+
+	case "get_financials":
+		if c == nil {
+			return jsonError("MASSIVE_API_KEY is not set")
+		}
+		ticker := normalizeTicker(strArg(args, "ticker"))
+		statement := strings.ToLower(strings.TrimSpace(strArg(args, "statement")))
+		if ticker == "" || statement == "" {
+			return jsonError("missing required parameters: ticker and statement are required")
+		}
+		timeframe := strings.ToLower(strings.TrimSpace(strArg(args, "timeframe")))
+		if timeframe == "" {
+			timeframe = "quarterly"
+		}
+		limit := intArg(args, "limit", 4, 1, 20)
+		sortOrder := rest.Ptr("period_end.desc")
+
+		switch statement {
+		case "income_statement":
+			resp, err := c.GetStocksFinancialsV1IncomeStatementsWithResponse(ctx, &gen.GetStocksFinancialsV1IncomeStatementsParams{
+				Tickers:   rest.Ptr(ticker),
+				Timeframe: rest.Ptr(timeframe),
+				Limit:     rest.Ptr(limit),
