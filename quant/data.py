@@ -113,3 +113,22 @@ def fetch_yf_ohlcv(ticker: str, lookback_days: int) -> pd.DataFrame:
     df["Volume"] = df["Volume"].fillna(0.0)
     ttl_cache_set(cache_key, df)
     return df.copy()
+
+
+def fetch_yf_risk_free_rate_pct() -> float:
+    """Fetch latest 13-week US T-bill yield (^IRX) in % from yfinance (300s TTL cache)."""
+    cache_key = ("rf_rate_pct",)
+    hit, cached = ttl_cache_get(cache_key)
+    if hit:
+        return float(cached)
+    try:
+        df = fetch_yf_ohlcv("^IRX", 14)
+        if df.empty:
+            return 0.0
+        val = float(df["Close"].iloc[-1])
+        if not math.isfinite(val) or val < 0.0:
+            return 0.0
+        ttl_cache_set(cache_key, val)
+        return val
+    except Exception:
+        return 0.0

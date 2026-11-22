@@ -239,10 +239,13 @@ def test_sharpe_sortino_calmar_cagr_rf_and_gating():
 
     flat_res = compute_volatility_quant({"action": "volatility_quant", "ticker": "FLAT", "bars": flat_bars})
     assert abs(flat_res["calmar_ratio"]) < 1e-6
+    assert flat_res["risk_free_rate_pct"] == 0.0
 
     bars, _ = _make_synthetic_bars(120)
     res0 = compute_volatility_quant({"action": "volatility_quant", "ticker": "NVDA", "bars": bars, "risk_free_rate_pct": 0.0})
     res5 = compute_volatility_quant({"action": "volatility_quant", "ticker": "NVDA", "bars": bars, "risk_free_rate_pct": 5.0})
+    assert res0["risk_free_rate_pct"] == 0.0
+    assert res5["risk_free_rate_pct"] == 5.0
     assert res5["sharpe_ratio"] < res0["sharpe_ratio"]
     assert res5["sortino_ratio"] < res0["sortino_ratio"]
 

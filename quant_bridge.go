@@ -26,14 +26,15 @@ type priceBar struct {
 }
 
 type quantRequest struct {
-	ID           string     `json:"id,omitempty"`
-	Action       string     `json:"action"`
-	Ticker       string     `json:"ticker"`
-	LookbackDays int        `json:"lookback_days,omitempty"`
-	Bars         []priceBar `json:"bars,omitempty"`
-	Statement    string     `json:"statement,omitempty"`
-	Timeframe    string     `json:"timeframe,omitempty"`
-	Limit        int        `json:"limit,omitempty"`
+	ID              string     `json:"id,omitempty"`
+	Action          string     `json:"action"`
+	Ticker          string     `json:"ticker"`
+	LookbackDays    int        `json:"lookback_days,omitempty"`
+	RiskFreeRatePct *float64   `json:"risk_free_rate_pct,omitempty"`
+	Bars            []priceBar `json:"bars,omitempty"`
+	Statement       string     `json:"statement,omitempty"`
+	Timeframe       string     `json:"timeframe,omitempty"`
+	Limit           int        `json:"limit,omitempty"`
 }
 
 type quantServeResponse struct {

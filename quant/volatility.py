@@ -8,7 +8,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from data import bars_to_dataframe, fetch_yf_ohlcv, round_opt
+from data import bars_to_dataframe, fetch_yf_ohlcv, fetch_yf_risk_free_rate_pct, round_opt
 from models import classify_vol_regime, fit_garch, fit_hmm_regime
 from technicals import compute_technicals
 
@@ -133,7 +133,13 @@ def compute_volatility_quant(req: dict[str, Any]) -> dict[str, Any]:
     tail = simple_rets[simple_rets * 100.0 <= var_95_daily]
     cvar_95_daily = float(np.mean(tail) * 100.0) if len(tail) > 0 else var_95_daily
 
-    rf_pct = float(req.get("risk_free_rate_pct") or 0.0)
+    raw_rf = req.get("risk_free_rate_pct")
+    if raw_rf is not None:
+        rf_pct = float(raw_rf)
+    elif isinstance(raw_bars, list) and len(raw_bars) > 0:
+        rf_pct = 0.0
+    else:
+        rf_pct = fetch_yf_risk_free_rate_pct()
     rf_daily = (1.0 + rf_pct / 100.0) ** (1.0 / 252.0) - 1.0
 
     sharpe: float | None = None
@@ -199,6 +205,7 @@ def compute_volatility_quant(req: dict[str, Any]) -> dict[str, Any]:
         "sharpe_ratio": round_opt(sharpe, 2),
         "sortino_ratio": round_opt(sortino, 2),
         "calmar_ratio": round_opt(calmar, 2),
+        "risk_free_rate_pct": round_opt(rf_pct, 2),
         "beta_spy": round_opt(beta_spy, 2),
         "r_squared_spy": round_opt(r_sq_spy, 3),
         "positive_days_pct": round_opt(float(np.mean(simple_rets > 0.0)) * 100.0, 2),

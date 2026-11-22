@@ -90,7 +90,7 @@ func TestRunQuantPython_OfflineSyntheticBars(t *testing.T) {
 func TestRunPriceVolatilityAnalysis_ErrorsWhenPythonMissing(t *testing.T) {
 	t.Setenv("QUANT_PYTHON", "/nonexistent/python")
 	defer closeQuantPool()
-	out := runPriceVolatilityAnalysis(context.Background(), "AAPL", 365)
+	out := runPriceVolatilityAnalysis(context.Background(), "AAPL", 365, nil)
 	var payload map[string]string
 	if err := json.Unmarshal([]byte(out), &payload); err != nil {
 		t.Fatalf("expected JSON error, got %q: %v", out, err)
@@ -175,5 +175,32 @@ func TestQuantPool_CleanShutdownAndErrorRecovery(t *testing.T) {
 	closeQuantPool()
 	if globalQuantP != nil {
 		t.Fatal("expected globalQuantP to be nil after closeQuantPool")
+	}
+}
+
+func TestRunQuantPython_RiskFreeRatePassthrough(t *testing.T) {
+	if !quantAvailable() {
+		t.Skip("quant/.venv not available")
+	}
+	defer closeQuantPool()
+
+	bars := makeQuantTestBars(220, 100.0)
+	rf := 4.25
+	out, err := runQuantPython(context.Background(), quantRequest{
+		Action:          "volatility_quant",
+		Ticker:          "AAPL",
+		LookbackDays:    365,
+		RiskFreeRatePct: &rf,
+		Bars:            bars,
+	})
+	if err != nil {
+		t.Fatalf("runQuantPython with risk_free_rate_pct failed: %v", err)
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal([]byte(out), &parsed); err != nil {
+		t.Fatalf("invalid JSON: %v", err)
+	}
+	if parsed["risk_free_rate_pct"] != 4.25 {
+		t.Fatalf("expected risk_free_rate_pct=4.25, got %v", parsed["risk_free_rate_pct"])
 	}
 }

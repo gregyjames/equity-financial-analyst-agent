@@ -19,11 +19,12 @@ type volatilityReport struct {
 	HMMRegime             string   `json:"hmm_regime,omitempty"`
 }
 
-func runPriceVolatilityAnalysis(ctx context.Context, ticker string, lookbackDays int) string {
+func runPriceVolatilityAnalysis(ctx context.Context, ticker string, lookbackDays int, riskFreeRatePct *float64) string {
 	out, err := runQuantPython(ctx, quantRequest{
-		Action:       "volatility_quant",
-		Ticker:       ticker,
-		LookbackDays: lookbackDays,
+		Action:          "volatility_quant",
+		Ticker:          ticker,
+		LookbackDays:    lookbackDays,
+		RiskFreeRatePct: riskFreeRatePct,
 	})
 	if err != nil {
 		return jsonError(fmt.Sprintf("%v (ensure quant/.venv is set up per README)", err))

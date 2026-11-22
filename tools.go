@@ -279,6 +279,10 @@ func toolDeclarations() []ix.Tool {
 						"type":        "integer",
 						"description": "Calendar days of history to analyze (30-1095). Defaults to 365.",
 					},
+					"risk_free_rate_pct": map[string]any{
+						"type":        "number",
+						"description": "Optional annualized risk-free rate in % for Sharpe/Sortino (e.g. 4.25). If omitted, defaults to live 13-week T-bill yield (^IRX) from yfinance.",
+					},
 				},
 				"required": []string{"ticker"},
 			},
@@ -787,7 +791,8 @@ func executeToolWithMemory(ctx context.Context, c *rest.Client, store *MemorySto
 			return jsonError("missing required parameter: ticker")
 		}
 		lookback := intArg(args, "lookback_days", 365, 30, 1095)
-		return runPriceVolatilityAnalysis(ctx, ticker, lookback)
+		rfPtr := optFloatArg(args, "risk_free_rate_pct", 0.0, 25.0)
+		return runPriceVolatilityAnalysis(ctx, ticker, lookback, rfPtr)
 
 	case "get_technical_indicators":
 		if c == nil {
@@ -1176,12 +1181,19 @@ func strSliceArg(args map[string]any, key string) []string {
 }
 
 func floatArg(args map[string]any, key string, def, minVal, maxVal float64) float64 {
+	if v := optFloatArg(args, key, minVal, maxVal); v != nil {
+		return *v
+	}
+	return def
+}
+
+func optFloatArg(args map[string]any, key string, minVal, maxVal float64) *float64 {
 	if args == nil {
-		return def
+		return nil
 	}
 	v, ok := args[key]
 	if !ok || v == nil {
-		return def
+		return nil
 	}
 	var f float64
 	switch val := v.(type) {
@@ -1192,15 +1204,15 @@ func floatArg(args map[string]any, key string, def, minVal, maxVal float64) floa
 	case int64:
 		f = float64(val)
 	default:
-		return def
+		return nil
 	}
 	if f < minVal {
-		return minVal
+		f = minVal
 	}
 	if f > maxVal {
-		return maxVal
+		f = maxVal
 	}
-	return f
+	return &f
 }
 
 func computeCalibrationSummary(ticker string, episodes []Episode, stats MemoryStats) map[string]any {
