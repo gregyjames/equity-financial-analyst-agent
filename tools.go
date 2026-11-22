@@ -89,54 +89,52 @@ func toolDeclarations() []ix.Tool {
 				"required": []string{"ticker"},
 			},
 		}),
-		// Disabled: HTTP 403 (tier-gated on current Massive plan) — uncomment when upgraded
-		// ix.NewTool(ix.Function{
-		// 	Name:        genai.Ptr("get_financials"),
-		// 	Description: genai.Ptr("Retrieve company financial statements (income statement, balance sheet, or cash flow statement) sorted most recent first."),
-		// 	Parameters: map[string]any{
-		// 		"type": "object",
-		// 		"properties": map[string]any{
-		// 			"ticker": map[string]any{
-		// 				"type":        "string",
-		// 				"description": "Stock ticker symbol (e.g. AAPL).",
-		// 			},
-		// 			"statement": map[string]any{
-		// 				"type":        "string",
-		// 				"enum":        []string{"income_statement", "balance_sheet", "cash_flow"},
-		// 				"description": "Financial statement type to retrieve.",
-		// 			},
-		// 			"timeframe": map[string]any{
-		// 				"type":        "string",
-		// 				"enum":        []string{"quarterly", "annual", "trailing_twelve_months"},
-		// 				"description": "Reporting period timeframe. Defaults to quarterly. Balance sheets support quarterly or annual.",
-		// 			},
-		// 			"limit": map[string]any{
-		// 				"type":        "integer",
-		// 				"description": "Number of periods to return (1-20). Defaults to 4.",
-		// 			},
-		// 		},
-		// 		"required": []string{"ticker", "statement"},
-		// 	},
-		// }),
-		// Disabled: HTTP 403 (tier-gated on current Massive plan) — uncomment when upgraded
-		// ix.NewTool(ix.Function{
-		// 	Name:        genai.Ptr("get_financial_ratios"),
-		// 	Description: genai.Ptr("Retrieve pre-computed valuation, profitability, liquidity, and leverage ratios for a stock ticker."),
-		// 	Parameters: map[string]any{
-		// 		"type": "object",
-		// 		"properties": map[string]any{
-		// 			"ticker": map[string]any{
-		// 				"type":        "string",
-		// 				"description": "Stock ticker symbol (e.g. AAPL).",
-		// 			},
-		// 			"limit": map[string]any{
-		// 				"type":        "integer",
-		// 				"description": "Number of ratio records to return (1-20). Defaults to 4.",
-		// 			},
-		// 		},
-		// 		"required": []string{"ticker"},
-		// 	},
-		// }),
+		ix.NewTool(ix.Function{
+			Name:        genai.Ptr("get_financials"),
+			Description: genai.Ptr("Retrieve company financial statements (income statement, balance sheet, or cash flow statement) sorted most recent first, powered by yfinance (with Massive fallback)."),
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"ticker": map[string]any{
+						"type":        "string",
+						"description": "Stock ticker symbol (e.g. AAPL).",
+					},
+					"statement": map[string]any{
+						"type":        "string",
+						"enum":        []string{"income_statement", "balance_sheet", "cash_flow"},
+						"description": "Financial statement type to retrieve.",
+					},
+					"timeframe": map[string]any{
+						"type":        "string",
+						"enum":        []string{"quarterly", "annual", "trailing_twelve_months"},
+						"description": "Reporting period timeframe. Defaults to quarterly. Balance sheets support quarterly or annual.",
+					},
+					"limit": map[string]any{
+						"type":        "integer",
+						"description": "Number of periods to return (1-20). Defaults to 4.",
+					},
+				},
+				"required": []string{"ticker", "statement"},
+			},
+		}),
+		ix.NewTool(ix.Function{
+			Name:        genai.Ptr("get_financial_ratios"),
+			Description: genai.Ptr("Retrieve valuation, profitability, liquidity, and leverage ratios for a stock ticker, powered by yfinance (with Massive fallback)."),
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"ticker": map[string]any{
+						"type":        "string",
+						"description": "Stock ticker symbol (e.g. AAPL).",
+					},
+					"limit": map[string]any{
+						"type":        "integer",
+						"description": "Number of ratio records to return (1-20). Defaults to 4.",
+					},
+				},
+				"required": []string{"ticker"},
+			},
+		}),
 		ix.NewTool(ix.Function{
 			Name:        genai.Ptr("get_stock_news"),
 			Description: genai.Ptr("Retrieve recent news articles, summaries, and sentiment, optionally filtered by ticker."),
@@ -573,9 +571,6 @@ func executeToolWithMemory(ctx context.Context, c *rest.Client, store *MemorySto
 		return formatAPIResponse(resp.StatusCode(), resp.Body, nil)
 
 	case "get_financials":
-		if c == nil {
-			return jsonError("MASSIVE_API_KEY is not set")
-		}
 		ticker := normalizeTicker(strArg(args, "ticker"))
 		statement := strings.ToLower(strings.TrimSpace(strArg(args, "statement")))
 		if ticker == "" || statement == "" {
@@ -586,6 +581,20 @@ func executeToolWithMemory(ctx context.Context, c *rest.Client, store *MemorySto
 			timeframe = "quarterly"
 		}
 		limit := intArg(args, "limit", 4, 1, 20)
+		if quantAvailable() {
+			if out, err := runQuantPython(ctx, quantRequest{
+				Action:    "financials",
+				Ticker:    ticker,
+				Statement: statement,
+				Timeframe: timeframe,
+				Limit:     limit,
+			}); err == nil {
+				return out
+			}
+		}
+		if c == nil {
+			return jsonError("MASSIVE_API_KEY is not set")
+		}
 		sortOrder := rest.Ptr("period_end.desc")
 
 		switch statement {
@@ -633,14 +642,22 @@ func executeToolWithMemory(ctx context.Context, c *rest.Client, store *MemorySto
 		}
 
 	case "get_financial_ratios":
-		if c == nil {
-			return jsonError("MASSIVE_API_KEY is not set")
-		}
 		ticker := normalizeTicker(strArg(args, "ticker"))
 		if ticker == "" {
 			return jsonError("missing required parameter: ticker")
 		}
 		limit := intArg(args, "limit", 4, 1, 20)
+		if quantAvailable() {
+			if out, err := runQuantPython(ctx, quantRequest{
+				Action: "ratios",
+				Ticker: ticker,
+			}); err == nil {
+				return out
+			}
+		}
+		if c == nil {
+			return jsonError("MASSIVE_API_KEY is not set")
+		}
 		resp, err := c.GetStocksFinancialsV1RatiosWithResponse(ctx, &gen.GetStocksFinancialsV1RatiosParams{
 			Ticker: rest.Ptr(ticker),
 			Limit:  rest.Ptr(limit),
@@ -820,9 +837,6 @@ func executeToolWithMemory(ctx context.Context, c *rest.Client, store *MemorySto
 		return formatAPIResponse(resp.StatusCode(), resp.Body, nil)
 
 	case "analyze_price_volatility":
-		if c == nil {
-			return jsonError("MASSIVE_API_KEY is not set")
-		}
 		ticker := normalizeTicker(strArg(args, "ticker"))
 		if ticker == "" {
 			return jsonError("missing required parameter: ticker")

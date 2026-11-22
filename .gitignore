@@ -15,6 +15,12 @@ RESEARCH_*.md
 # OS
 .DS_Store
 
+# Python quant sidecar
+quant/.venv/
+quant/__pycache__/
+quant/*.egg-info/
+.pytest_cache/
+
 # Test & coverage
 *.test
 *.out

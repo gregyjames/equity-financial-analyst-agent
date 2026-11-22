@@ -62,9 +62,26 @@ type volatilityReport struct {
 	WorstDayPct           float64       `json:"worst_day_pct"`
 	VaR95DailyPct         float64       `json:"var_95_daily_pct"`
 	PositiveDaysPct       float64       `json:"positive_days_pct"`
+	GarchVolAnnualizedPct *float64      `json:"garch_vol_annualized_pct,omitempty"`
+	HMMRegime             string        `json:"hmm_regime,omitempty"`
 }
 
 func runPriceVolatilityAnalysis(ctx context.Context, c *rest.Client, ticker string, lookbackDays int) string {
+	// Prefer the Python quant sidecar (yfinance + TA-Lib + arch GARCH(1,1) + hmmlearn HMM).
+	if quantAvailable() {
+		if out, err := runQuantPython(ctx, quantRequest{
+			Action:       "volatility_quant",
+			Ticker:       ticker,
+			LookbackDays: lookbackDays,
+		}); err == nil {
+			return out
+		}
+	}
+
+	if c == nil {
+		return jsonError("MASSIVE_API_KEY is not set and Python quant sidecar is unavailable")
+	}
+
 	now := time.Now().UTC()
 	from := now.AddDate(0, 0, -lookbackDays).Format("2006-01-02")
 	to := now.Format("2006-01-02")

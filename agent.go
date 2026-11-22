@@ -24,7 +24,7 @@ Your job is to conduct an end-to-end, evidence-backed analysis of any requested 
 1. Always call get_current_time first before resolving relative dates (YTD, LTM, recent quarters, recent news).
 2. Batch independent tool calls together in parallel to gather complete evidence efficiently:
    - Market profile & quantitative volatility: get_ticker_overview, get_stock_snapshot, analyze_price_volatility
-   - Fundamentals & capital return: get_corporate_actions, get_related_tickers (note: structured financial statements/ratios are disabled on the current tier; use 10-K/8-K filings and news for fundamental details)
+   - Fundamentals & capital return: get_financials (income_statement, balance_sheet, cash_flow), get_financial_ratios, get_corporate_actions, get_related_tickers
    - Qualitative filings, news & insider signals: get_10k_sections (business and risk_factors), get_8k_filings, get_stock_news, get_insider_activity
    - Technicals, positioning & macro: get_technical_indicators (rsi, macd), get_short_interest, get_macro_context (treasury_yields)
    - Memory & self-calibration (when enabled):
@@ -65,7 +65,7 @@ Your job is to collect complete, verified evidence for the requested stock using
 1. Always call get_current_time first before resolving relative dates.
 2. Batch independent tool calls together in parallel:
    - Market profile & quantitative volatility: get_ticker_overview, get_stock_snapshot, analyze_price_volatility
-   - Fundamentals & capital return: get_corporate_actions, get_related_tickers (note: structured financial statements/ratios are disabled on the current tier; use 10-K/8-K filings and news for fundamental details)
+   - Fundamentals & capital return: get_financials (income_statement, balance_sheet, cash_flow), get_financial_ratios, get_corporate_actions, get_related_tickers
    - Qualitative filings, news & insider signals: get_10k_sections (business and risk_factors), get_8k_filings, get_stock_news, get_insider_activity
    - Technicals, positioning & macro: get_technical_indicators (rsi, macd), get_short_interest, get_macro_context (treasury_yields)
    - Memory & self-calibration (when enabled): call recall_memory with related_tickers and industry/sector query & tags right after get_ticker_overview and get_related_tickers, call get_calibration_stats, and call save_memory_fact with industry/sector tags for durable new findings.
@@ -609,8 +609,16 @@ func (e *evidenceCollector) record(toolName string, args map[string]any, output 
 					e.ledger.AnnualizedVolPct = annVol
 				}
 			}
-			e.appendEntryLocked(fmt.Sprintf("%s(%s): close=%.2f, vol_pct=%.2f%%, max_dd=%.2f%%, regime=%s, trend=%s",
-				toolName, vol.Ticker, vol.LatestClose, annVol, vol.MaxDrawdownPct, vol.VolatilityRegime, vol.TrendSignal))
+			regime := vol.VolatilityRegime
+			if vol.HMMRegime != "" {
+				regime = vol.HMMRegime
+			}
+			var garchNote string
+			if vol.GarchVolAnnualizedPct != nil && *vol.GarchVolAnnualizedPct > 0 {
+				garchNote = fmt.Sprintf(", garch_vol=%.2f%%", *vol.GarchVolAnnualizedPct)
+			}
+			e.appendEntryLocked(fmt.Sprintf("%s(%s): close=%.2f, vol_pct=%.2f%%%s, max_dd=%.2f%%, regime=%s, trend=%s",
+				toolName, vol.Ticker, vol.LatestClose, annVol, garchNote, vol.MaxDrawdownPct, regime, vol.TrendSignal))
 			return
 		}
 	case "get_stock_snapshot":
