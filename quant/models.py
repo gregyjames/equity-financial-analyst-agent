@@ -53,22 +53,30 @@ def fit_garch(simple_rets: np.ndarray) -> tuple[float | None, float | None, floa
 
 
 def fit_hmm_regime(simple_rets: np.ndarray) -> tuple[str | None, dict[str, float] | None]:
-    """Fit a 3-state GaussianHMM on returns & 5D rolling vol; return (regime, probs)."""
-    if len(simple_rets) < 40 or float(np.std(simple_rets)) < 1e-8:
+    """Fit a 3-state GaussianHMM on standardized volatility features; return (relative_regime, probs)."""
+    if len(simple_rets) < 120 or float(np.std(simple_rets)) < 1e-8:
         return None, None
     try:
-        rets_pct = simple_rets * 100.0
-        roll5 = pd.Series(rets_pct).rolling(5, min_periods=1).std().fillna(float(np.std(rets_pct))).to_numpy()
-        features = np.column_stack([rets_pct, roll5])
-        hmm = GaussianHMM(n_components=3, covariance_type="diag", n_iter=100, random_state=42)
+        abs_ret = np.abs(simple_rets)
+        roll5 = pd.Series(abs_ret).rolling(5, min_periods=1).mean().fillna(float(np.mean(abs_ret))).to_numpy()
+        log_roll5 = np.log(roll5 + 1e-8)
+
+        def _zscore(x: np.ndarray) -> np.ndarray:
+            sd = float(np.std(x))
+            if sd <= 1e-12:
+                return np.zeros_like(x)
+            return (x - float(np.mean(x))) / sd
+
+        features = np.column_stack([_zscore(abs_ret), _zscore(log_roll5)])
+        hmm = GaussianHMM(n_components=3, covariance_type="diag", n_iter=150, random_state=42)
         hmm.fit(features)
         if not hmm.monitor_.converged:
             return None, None
 
-        # Order states by volatility (variance of return + squared mean rolling vol) ascending.
-        state_vol = hmm.covars_[:, 0, 0] + np.square(np.maximum(hmm.means_[:, 1], 0.0))
+        # Order states by standardized volatility level ascending: calm < normal < stressed.
+        state_vol = hmm.means_[:, 0] + hmm.means_[:, 1]
         order = np.argsort(state_vol)
-        labels = ["low", "moderate", "high"]
+        labels = ["calm", "normal", "stressed"]
         state_to_label = {int(state_idx): labels[rank] for rank, state_idx in enumerate(order)}
 
         probs = hmm.predict_proba(features)[-1]
@@ -76,7 +84,7 @@ def fit_hmm_regime(simple_rets: np.ndarray) -> tuple[str | None, dict[str, float
             state_to_label[i]: round(float(probs[i]), 4)
             for i in range(3)
         }
-        latest_state = int(hmm.predict(features)[-1])
+        latest_state = int(np.argmax(probs))
         return state_to_label[latest_state], regime_probs
     except Exception:
         return None, None

@@ -115,23 +115,25 @@ def test_models_garch_hmm_and_regime():
     assert classify_vol_regime(40.0) == "high"
     assert classify_vol_regime(60.0) == "extreme"
 
-    bars, _ = _make_synthetic_bars(120)
+    bars, _ = _make_synthetic_bars(150)
     close = bars_to_dataframe(bars)["Close"].to_numpy(dtype=np.float64)
     rets = (close[1:] - close[:-1]) / close[:-1]
 
-    # < 60 observations must be gated.
+    # < 60 observations must be gated for GARCH, < 120 for HMM.
     assert fit_garch(rets[:40]) == (None, None, None)
+    assert fit_hmm_regime(rets[:100]) == (None, None)
 
     garch_vol, garch_5d, garch_nu = fit_garch(rets)
     assert garch_vol > 0 and garch_5d > 0 and garch_nu is not None and garch_nu > 2.0
 
     regime, probs = fit_hmm_regime(rets)
-    assert regime in {"low", "moderate", "high"}
+    assert regime in {"calm", "normal", "stressed"}
     assert abs(sum(probs.values()) - 1.0) < 0.01
+    assert regime == max(probs, key=probs.get)
 
 
 def test_volatility_quant_synthetic_bars():
-    bars, spy_bars = _make_synthetic_bars(120)
+    bars, spy_bars = _make_synthetic_bars(150)
     res = compute_volatility_quant({
         "action": "volatility_quant",
         "ticker": "nvda",
@@ -142,7 +144,7 @@ def test_volatility_quant_synthetic_bars():
 
     assert res["ticker"] == "NVDA"
     assert res["engine"] == "python-quant"
-    assert res["bars_analyzed"] == 120
+    assert res["bars_analyzed"] == 150
     assert res["latest_close"] > 0
     assert res["max_drawdown_pct"] < 0
     assert res["atr_14"] > 0 and res["atr_14_pct"] > 0
@@ -155,11 +157,26 @@ def test_volatility_quant_synthetic_bars():
     assert res["cvar_95_daily_pct"] <= res["var_95_daily_pct"]
     assert res["garch_vol_annualized_pct"] > 0
     assert res["garch_forecast_5d_pct"] > 0
-    assert res["hmm_regime"] in {"low", "moderate", "high"}
-    assert res["volatility_regime"] == res["hmm_regime"]
+    assert res["hmm_regime"] in {"calm", "normal", "stressed"}
+    assert res["hmm_relative_regime"] == res["hmm_regime"]
+    assert res["volatility_regime"] in {"low", "moderate", "high", "extreme"}
+    assert res["hmm_regime"] == max(res["hmm_regime_probs"], key=res["hmm_regime_probs"].get)
     assert abs(sum(res["hmm_regime_probs"].values()) - 1.0) < 0.01
     assert "sharpe_ratio" in res and "sortino_ratio" in res and "calmar_ratio" in res
     assert res["beta_spy"] > 0
+
+    # High-vol stock (~60%+ annualized vol) must never be labeled volatility_regime == "low" by HMM.
+    rng = np.random.default_rng(7)
+    start = datetime(2026, 1, 2, tzinfo=timezone.utc)
+    hv_bars = []
+    px = 100.0
+    for i in range(150):
+        sd = 0.06 if i < 100 else 0.032  # 95% -> 51% annualized vol: relatively calmer at end, still high/extreme absolute!
+        px *= 1.0 + float(rng.normal(0.0, sd))
+        d = (start + timedelta(days=i)).strftime("%Y-%m-%d")
+        hv_bars.append({"date": d, "open": px, "high": px * 1.02, "low": px * 0.98, "close": px, "volume": 1000})
+    hv_res = compute_volatility_quant({"action": "volatility_quant", "ticker": "HV", "bars": hv_bars})
+    assert hv_res["volatility_regime"] in {"high", "extreme"}
 
 
 def test_fundamentals_validation_and_dispatcher():

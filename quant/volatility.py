@@ -159,8 +159,8 @@ def compute_volatility_quant(req: dict[str, Any]) -> dict[str, Any]:
     garch_vol, garch_5d, garch_nu = fit_garch(simple_rets)
     hmm_regime, hmm_probs = fit_hmm_regime(simple_rets)
 
-    regime_vol = vol_20 if vol_20 is not None else (vol_full or 0.0)
-    volatility_regime = hmm_regime if hmm_regime is not None else classify_vol_regime(regime_vol)
+    regime_vol = garch_vol if garch_vol is not None else (vol_20 if vol_20 is not None else (vol_full or 0.0))
+    volatility_regime = classify_vol_regime(regime_vol)
 
     out: dict[str, Any] = {
         "ticker": ticker,
@@ -178,6 +178,7 @@ def compute_volatility_quant(req: dict[str, Any]) -> dict[str, Any]:
         "garch_nu": garch_nu,
         "volatility_regime": volatility_regime,
         "hmm_regime": hmm_regime,
+        "hmm_relative_regime": hmm_regime,
         "hmm_regime_probs": hmm_probs,
         "period_high": round_opt(period_high, 2),
         "period_low": round_opt(period_low, 2),
