@@ -29,15 +29,19 @@ def select_wacc_beta(
     daily_beta: float | None = None,
     daily_r2: float | None = None,
 ) -> tuple[float, float, str]:
-    """Select Blume-adjusted beta for WACC: prefer 5Y monthly info_beta, else daily_beta if R^2 >= 0.20, else 1.0."""
+    """Select beta for WACC: 5Y monthly Blume, 1Y daily Blume (R^2 >= 0.20), R^2-shrunk (0 < R^2 < 0.20), or 1.0."""
     if info_beta is not None and math.isfinite(float(info_beta)) and float(info_beta) > 0.0:
         raw = float(info_beta)
-        return blume_adjust_beta(raw), raw, "yfinance_5y_monthly_blume"
+        return blume_adjust_beta(raw), raw, "5y_monthly_info"
     if daily_beta is not None and math.isfinite(float(daily_beta)) and float(daily_beta) > 0.0:
+        raw = float(daily_beta)
         if daily_r2 is None or (math.isfinite(float(daily_r2)) and float(daily_r2) >= 0.20):
-            raw = float(daily_beta)
-            return blume_adjust_beta(raw), raw, "trailing_1y_daily_blume"
-    return 1.0, 1.0, "market_default_low_r2"
+            return blume_adjust_beta(raw), raw, "1y_daily_fallback"
+        if math.isfinite(float(daily_r2)) and float(daily_r2) > 0.0:
+            r2 = float(daily_r2)
+            shrunk = max(0.35, min(2.50, r2 * raw + (1.0 - r2) * 1.0))
+            return shrunk, raw, "1y_daily_r2_shrunk"
+    return 1.0, 1.0, "prior_1.0"
 
 
 def compute_wacc(
@@ -217,34 +221,35 @@ def compute_reverse_dcf(
         return None
 
 
+def _sum_ttm_row(df: pd.DataFrame | None, row_names: list[str], max_quarters: int = 4) -> float | None:
+    """Sort columns newest-first and sum up to max_quarters non-NaN entries for the first matching row."""
+    if df is None or df.empty:
+        return None
+    cols = sorted(list(df.columns), key=lambda c: str(c), reverse=True)
+    for name in row_names:
+        if name not in df.index:
+            continue
+        series = pd.to_numeric(df.loc[name, cols], errors="coerce").dropna().iloc[:max_quarters]
+        if len(series) > 0:
+            vals = [float(v) for v in series.tolist() if math.isfinite(float(v))]
+            if vals:
+                return float(sum(vals))
+    return None
+
+
 def compute_ttm_fcf_from_cashflow(cf_df: pd.DataFrame | None) -> dict[str, float | None]:
-    """Compute GAAP TTM FCF (OCF - |CapEx|) and SBC-adjusted FCF from quarterly_cashflow."""
+    """Compute GAAP TTM FCF (OCF - |CapEx|) and SBC-adjusted FCF using per-row 4Q non-NaN slicing."""
     if cf_df is None or cf_df.empty:
         return {"gaap_ttm_fcf": None, "sbc_adjusted_fcf": None, "ttm_sbc": None}
 
-    cols = list(cf_df.columns)[:4]
-
-    def _sum_row(names: list[str]) -> float | None:
-        for name in names:
-            if name not in cf_df.index:
-                continue
-            vals = []
-            for col in cols:
-                v = cf_df.loc[name, col]
-                if v is not None and pd.notna(v) and math.isfinite(float(v)):
-                    vals.append(float(v))
-            if vals:
-                return float(sum(vals))
-        return None
-
-    ocf = _sum_row(["Operating Cash Flow", "Cash Flow From Continuing Operating Activities"])
-    capex = _sum_row(["Capital Expenditure", "Purchase Of PPE"])
+    ocf = _sum_ttm_row(cf_df, ["Operating Cash Flow", "Cash Flow From Continuing Operating Activities"])
+    capex = _sum_ttm_row(cf_df, ["Capital Expenditure", "Purchase Of PPE"])
     if ocf is not None and capex is not None:
         gaap_fcf: float | None = ocf - abs(capex)
     else:
-        gaap_fcf = _sum_row(["Free Cash Flow"])
+        gaap_fcf = _sum_ttm_row(cf_df, ["Free Cash Flow"])
 
-    raw_sbc = _sum_row(["Stock Based Compensation"])
+    raw_sbc = _sum_ttm_row(cf_df, ["Stock Based Compensation"])
     ttm_sbc = abs(raw_sbc) if raw_sbc is not None else None
     sbc_adj = (gaap_fcf - ttm_sbc) if (gaap_fcf is not None and ttm_sbc is not None) else None
 
@@ -253,6 +258,19 @@ def compute_ttm_fcf_from_cashflow(cf_df: pd.DataFrame | None) -> dict[str, float
         "sbc_adjusted_fcf": sbc_adj,
         "ttm_sbc": ttm_sbc,
     }
+
+
+def extract_ttm_interest_expense(t_obj: Any) -> float:
+    """Extract TTM interest expense from quarterly_income_stmt (or annual income_stmt fallback), >= 0."""
+    q_inc = getattr(t_obj, "quarterly_income_stmt", None)
+    val = _sum_ttm_row(q_inc, ["Interest Expense", "Interest Expense Non Operating"], max_quarters=4)
+    if val is not None:
+        return abs(val)
+    a_inc = getattr(t_obj, "income_stmt", None)
+    val_a = _sum_ttm_row(a_inc, ["Interest Expense", "Interest Expense Non Operating"], max_quarters=1)
+    if val_a is not None:
+        return abs(val_a)
+    return 0.0
 
 
 def _extract_peer_row(symbol: str, info: dict[str, Any], fcf_override: float | None = None) -> dict[str, Any]:
@@ -348,8 +366,7 @@ def compute_valuation(
         rf = float(risk_free_rate_pct)
         rf_source = "explicit"
     else:
-        rf = fetch_yf_10y_treasury_yield_pct()
-        rf_source = "^TNX_10y"
+        rf, rf_source = fetch_yf_10y_treasury_yield_pct()
 
     beta_used, beta_raw, beta_source = select_wacc_beta(
         info.get("beta"),
@@ -364,14 +381,24 @@ def compute_valuation(
     net_debt = total_debt - total_cash
     shares = info.get("sharesOutstanding") or info.get("impliedSharesOutstanding")
 
+    tax_rate = 0.21
     cf_ttm = compute_ttm_fcf_from_cashflow(getattr(t_obj, "quarterly_cashflow", None))
+    ttm_interest = extract_ttm_interest_expense(t_obj)
     yf_info_fcf = info.get("freeCashflow")
     if cf_ttm["gaap_ttm_fcf"] is not None:
-        base_fcf = cf_ttm["gaap_ttm_fcf"]
-        fcf_source = "quarterly_cashflow_gaap"
+        levered_fcf = cf_ttm["gaap_ttm_fcf"]
+        fcf_source = "quarterly_cashflow_4q"
     else:
-        base_fcf = yf_info_fcf
-        fcf_source = "yfinance_info"
+        levered_fcf = yf_info_fcf
+        fcf_source = "info_fallback"
+
+    fcff_ttm: float | None = None
+    if levered_fcf is not None and math.isfinite(float(levered_fcf)):
+        fcff_ttm = float(levered_fcf) + abs(ttm_interest) * (1.0 - tax_rate)
+
+    p_fcf_gaap = (float(mcap) / float(levered_fcf)) if (mcap and levered_fcf and float(levered_fcf) > 0) else None
+    sbc_adj = cf_ttm["sbc_adjusted_fcf"]
+    p_fcf_sbc_adj = (float(mcap) / float(sbc_adj)) if (mcap and sbc_adj and float(sbc_adj) > 0) else None
 
     rev_growth = info.get("revenueGrowth")
     if rev_growth is not None and math.isfinite(float(rev_growth)):
@@ -384,14 +411,18 @@ def compute_valuation(
         beta=beta_used,
         market_cap=mcap,
         total_debt=total_debt,
+        interest_expense=ttm_interest if ttm_interest > 0 else None,
+        tax_rate=tax_rate,
     )
     wacc_info["beta_raw"] = round_opt(beta_raw, 2)
+    wacc_info["beta_blume"] = round_opt(beta_used, 2)
     wacc_info["beta_source"] = beta_source
+    wacc_info["rf_source"] = rf_source
     wacc_info["risk_free_source"] = rf_source
     wacc_pct = float(wacc_info["wacc_pct"])
 
     dcf_info = compute_dcf_matrix(
-        base_fcf=base_fcf,
+        base_fcf=fcff_ttm,
         shares=shares,
         net_debt=net_debt,
         wacc_pct=wacc_pct,
@@ -400,12 +431,12 @@ def compute_valuation(
     )
     reverse_cagr = compute_reverse_dcf(
         target_price=float(spot) if spot is not None else None,
-        base_fcf=base_fcf,
+        base_fcf=fcff_ttm,
         shares=shares,
         net_debt=net_debt,
         wacc_pct=wacc_pct,
     )
-    peer_info = fetch_peer_multiples(norm, peers, target_fcf_override=base_fcf)
+    peer_info = fetch_peer_multiples(norm, peers, target_fcf_override=levered_fcf)
 
     out: dict[str, Any] = {
         "ticker": norm,
@@ -413,9 +444,13 @@ def compute_valuation(
         "current_price": round_opt(spot, 2),
         "fcf_source": fcf_source,
         "gaap_ttm_fcf": round_opt(cf_ttm["gaap_ttm_fcf"], 0),
+        "fcff_ttm": round_opt(fcff_ttm, 0),
         "sbc_adjusted_fcf": round_opt(cf_ttm["sbc_adjusted_fcf"], 0),
         "ttm_sbc": round_opt(cf_ttm["ttm_sbc"], 0),
+        "ttm_interest_expense": round_opt(ttm_interest, 0),
         "yf_info_fcf": round_opt(yf_info_fcf, 0),
+        "p_fcf_gaap": round_opt(p_fcf_gaap, 2),
+        "p_fcf_sbc_adj": round_opt(p_fcf_sbc_adj, 2),
         "wacc": wacc_info,
         "dcf": dcf_info,
         "reverse_dcf_implied_cagr_pct": reverse_cagr,

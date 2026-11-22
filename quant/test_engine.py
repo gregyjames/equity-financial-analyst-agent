@@ -482,6 +482,15 @@ def test_gaap_ttm_fcf_and_sbc_adjustment(monkeypatch):
 
     class _FakeValTicker:
         quarterly_cashflow = cf_df
+        quarterly_income_stmt = pd.DataFrame(
+            {
+                "2026-09-30": [1_000.0],
+                "2026-06-30": [1_000.0],
+                "2026-03-31": [1_000.0],
+                "2025-12-31": [1_000.0],
+            },
+            index=["Interest Expense"],
+        )
         info = {
             "currentPrice": 200.0,
             "marketCap": 3_000_000.0,
@@ -495,24 +504,46 @@ def test_gaap_ttm_fcf_and_sbc_adjustment(monkeypatch):
 
     monkeypatch.setattr(valuation, "get_yf_ticker", lambda _t: _FakeValTicker())
     res = valuation.compute_valuation("AAPL_TEST", risk_free_rate_pct=4.2)
-    assert res["fcf_source"] == "quarterly_cashflow_gaap"
+    assert res["fcf_source"] == "quarterly_cashflow_4q"
     assert res["gaap_ttm_fcf"] == 109_000.0
+    assert res["ttm_interest_expense"] == 4_000.0
+    # FCFF = 109,000 + 4,000 * (1 - 0.21) = 112,160
+    assert res["fcff_ttm"] == 112_160.0
     assert res["sbc_adjusted_fcf"] == 97_000.0
     assert res["yf_info_fcf"] == 99_999.0
-    assert res["dcf"]["base_fcf"] == 109_000.0
+    assert res["dcf"]["base_fcf"] == 112_160.0
+    assert abs(res["p_fcf_gaap"] - (3_000_000.0 / 109_000.0)) < 0.05
+    assert abs(res["p_fcf_sbc_adj"] - (3_000_000.0 / 97_000.0)) < 0.05
+
+    # Partial 5th trailing NaN column must not corrupt 4-quarter sum.
+    cf_partial = pd.DataFrame(
+        {
+            "2026-09-30": [float("nan"), -3_000.0, 3_000.0],
+            "2026-06-30": [30_000.0, -2_500.0, 3_100.0],
+            "2026-03-31": [28_000.0, -2_500.0, 2_900.0],
+            "2025-12-31": [26_000.0, -3_000.0, 3_000.0],
+            "2025-09-30": [36_000.0, -1_000.0, 1_000.0],
+        },
+        index=["Operating Cash Flow", "Capital Expenditure", "Stock Based Compensation"],
+    )
+    ttm_partial = valuation.compute_ttm_fcf_from_cashflow(cf_partial)
+    # OCF takes 4 non-NaN cols (30k+28k+26k+36k=120k); CapEx takes 4 newest cols (3k+2.5k+2.5k+3k=11k) -> 109k!
+    assert ttm_partial["gaap_ttm_fcf"] == 109_000.0
 
     # Fallback to info["freeCashflow"] when quarterly_cashflow is empty.
     class _FakeEmptyCFTicker(_FakeValTicker):
         quarterly_cashflow = pd.DataFrame()
+        quarterly_income_stmt = pd.DataFrame()
 
     monkeypatch.setattr(valuation, "get_yf_ticker", lambda _t: _FakeEmptyCFTicker())
     res_fb = valuation.compute_valuation("AAPL_FB_TEST", risk_free_rate_pct=4.2)
-    assert res_fb["fcf_source"] == "yfinance_info"
+    assert res_fb["fcf_source"] == "info_fallback"
     assert res_fb["dcf"]["base_fcf"] == 99_999.0
 
 
 def test_blume_beta_low_r2_guard_and_tnx_wacc(monkeypatch):
     import pandas as pd
+    import data
     import valuation
 
     # Blume adjustment: (2/3)*raw + 1/3, clamped to [0.35, 2.50]
@@ -523,18 +554,30 @@ def test_blume_beta_low_r2_guard_and_tnx_wacc(monkeypatch):
 
     # 5Y monthly info_beta preferred over daily_beta
     b1, raw1, src1 = valuation.select_wacc_beta(1.15, daily_beta=0.60, daily_r2=0.50)
-    assert src1 == "yfinance_5y_monthly_blume" and raw1 == 1.15 and abs(b1 - 1.10) < 1e-6
+    assert src1 == "5y_monthly_info" and raw1 == 1.15 and abs(b1 - 1.10) < 1e-6
 
-    # Low R^2 (< 0.20) on daily_beta when info_beta missing -> market default 1.0
+    # Low R^2 (0 < r2 < 0.20) on daily_beta when info_beta missing -> R^2-weighted shrinkage
     b2, raw2, src2 = valuation.select_wacc_beta(None, daily_beta=0.45, daily_r2=0.116)
-    assert src2 == "market_default_low_r2" and b2 == 1.0 and raw2 == 1.0
+    assert src2 == "1y_daily_r2_shrunk" and raw2 == 0.45
+    assert abs(b2 - (0.116 * 0.45 + 0.884 * 1.0)) < 1e-6
 
-    # High R^2 (>= 0.20) on daily_beta when info_beta missing -> trailing_1y_daily_blume
+    # Missing/zero R^2 with no usable daily_beta -> prior_1.0
+    b_prior, raw_prior, src_prior = valuation.select_wacc_beta(None, daily_beta=None, daily_r2=None)
+    assert src_prior == "prior_1.0" and b_prior == 1.0 and raw_prior == 1.0
+
+    # High R^2 (>= 0.20) on daily_beta when info_beta missing -> 1y_daily_fallback
     b3, raw3, src3 = valuation.select_wacc_beta(None, daily_beta=1.30, daily_r2=0.45)
-    assert src3 == "trailing_1y_daily_blume" and raw3 == 1.30 and abs(b3 - 1.20) < 1e-6
+    assert src3 == "1y_daily_fallback" and raw3 == 1.30 and abs(b3 - 1.20) < 1e-6
+
+    # ^TNX hard fallback to 4.25% when both ^TNX and ^IRX fail
+    data._CACHE.clear()
+    monkeypatch.setattr(data, "fetch_yf_ohlcv", lambda *_a, **_kw: pd.DataFrame())
+    monkeypatch.setattr(data, "fetch_yf_risk_free_rate_pct", lambda: 0.0)
+    rf_val, rf_src = data.fetch_yf_10y_treasury_yield_pct()
+    assert rf_val == 4.25 and rf_src == "fallback_4.25"
 
     # Default risk-free rate uses ^TNX 10Y yield
-    monkeypatch.setattr(valuation, "fetch_yf_10y_treasury_yield_pct", lambda: 4.35)
+    monkeypatch.setattr(valuation, "fetch_yf_10y_treasury_yield_pct", lambda: (4.35, "^TNX"))
 
     class _FakeTnxTicker:
         quarterly_cashflow = pd.DataFrame()
@@ -551,9 +594,9 @@ def test_blume_beta_low_r2_guard_and_tnx_wacc(monkeypatch):
     monkeypatch.setattr(valuation, "get_yf_ticker", lambda _t: _FakeTnxTicker())
     res = valuation.compute_valuation("TNX_TEST", beta=0.45, beta_r2=0.116)
     assert res["wacc"]["risk_free_pct"] == 4.35
-    assert res["wacc"]["risk_free_source"] == "^TNX_10y"
-    assert res["wacc"]["beta_used"] == 1.0
-    assert res["wacc"]["beta_source"] == "market_default_low_r2"
+    assert res["wacc"]["rf_source"] == "^TNX"
+    assert res["wacc"]["beta_blume"] == round(0.116 * 0.45 + 0.884 * 1.0, 2)
+    assert res["wacc"]["beta_source"] == "1y_daily_r2_shrunk"
 
 
 def test_serve_ndjson_persistent_worker_and_error_recovery():
