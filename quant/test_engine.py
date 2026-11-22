@@ -201,6 +201,35 @@ def test_beta_spy_gap_and_minimum_sample_size():
     assert r_sq is not None and r_sq > 0.99
 
 
+    # < 60 returns must gate Sharpe, Sortino, and Calmar.
+    short_bars, _ = _make_synthetic_bars(45)
+    short_res = compute_volatility_quant({"action": "volatility_quant", "ticker": "TEST", "bars": short_bars})
+    assert "sharpe_ratio" not in short_res
+    assert "sortino_ratio" not in short_res
+    assert "calmar_ratio" not in short_res
+
+
+def test_sharpe_sortino_calmar_cagr_rf_and_gating():
+    # Flat high-vol series: +10% then -9.090909% repeatedly -> close[-1] == close[0], geometric CAGR == 0%.
+    start = datetime(2026, 1, 2, tzinfo=timezone.utc)
+    flat_bars = []
+    px = 100.0
+    for i in range(65):
+        if i > 0:
+            px = px * 1.10 if i % 2 == 1 else px / 1.10
+        d = (start + timedelta(days=i)).strftime("%Y-%m-%d")
+        flat_bars.append({"date": d, "open": px, "high": px * 1.01, "low": px * 0.99, "close": px, "volume": 1000})
+
+    flat_res = compute_volatility_quant({"action": "volatility_quant", "ticker": "FLAT", "bars": flat_bars})
+    assert abs(flat_res["calmar_ratio"]) < 1e-6
+
+    bars, _ = _make_synthetic_bars(120)
+    res0 = compute_volatility_quant({"action": "volatility_quant", "ticker": "NVDA", "bars": bars, "risk_free_rate_pct": 0.0})
+    res5 = compute_volatility_quant({"action": "volatility_quant", "ticker": "NVDA", "bars": bars, "risk_free_rate_pct": 5.0})
+    assert res5["sharpe_ratio"] < res0["sharpe_ratio"]
+    assert res5["sortino_ratio"] < res0["sortino_ratio"]
+
+
 def test_cli_stdin_stdout_and_error_handling():
     bars, _ = _make_synthetic_bars(60)
     proc = subprocess.run(

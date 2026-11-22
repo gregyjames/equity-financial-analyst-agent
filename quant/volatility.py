@@ -133,16 +133,27 @@ def compute_volatility_quant(req: dict[str, Any]) -> dict[str, Any]:
     tail = simple_rets[simple_rets * 100.0 <= var_95_daily]
     cvar_95_daily = float(np.mean(tail) * 100.0) if len(tail) > 0 else var_95_daily
 
-    mean_ret = float(np.mean(simple_rets))
-    std_ret = float(np.std(simple_rets, ddof=1)) if len(simple_rets) >= 2 else 0.0
-    sharpe = (mean_ret / std_ret * math.sqrt(252.0)) if std_ret > 1e-12 else None
+    rf_pct = float(req.get("risk_free_rate_pct") or 0.0)
+    rf_daily = (1.0 + rf_pct / 100.0) ** (1.0 / 252.0) - 1.0
 
-    downside = np.minimum(simple_rets, 0.0)
-    downside_dev = float(math.sqrt(float(np.mean(np.square(downside)))))
-    sortino = (mean_ret / downside_dev * math.sqrt(252.0)) if downside_dev > 1e-12 else None
+    sharpe: float | None = None
+    sortino: float | None = None
+    calmar: float | None = None
+    if len(simple_rets) >= 60:
+        excess_rets = simple_rets - rf_daily
+        mean_excess = float(np.mean(excess_rets))
+        std_ret = float(np.std(excess_rets, ddof=1))
+        if std_ret > 1e-12:
+            sharpe = mean_excess / std_ret * math.sqrt(252.0)
 
-    ann_return_pct = mean_ret * 252.0 * 100.0
-    calmar = (ann_return_pct / abs(max_dd_pct)) if max_dd_pct < -1e-6 else None
+        downside = np.minimum(excess_rets, 0.0)
+        downside_dev = float(math.sqrt(float(np.mean(np.square(downside)))))
+        if downside_dev > 1e-12:
+            sortino = mean_excess / downside_dev * math.sqrt(252.0)
+
+        if close[0] > 0 and max_dd_pct < -1e-6:
+            cagr_pct = ((latest_close / float(close[0])) ** (252.0 / float(len(simple_rets))) - 1.0) * 100.0
+            calmar = cagr_pct / abs(max_dd_pct)
 
     beta_spy, r_sq_spy = _compute_beta_spy(df, spy_df)
     garch_vol, garch_5d, garch_nu = fit_garch(simple_rets)
