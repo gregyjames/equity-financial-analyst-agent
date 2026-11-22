@@ -1,0 +1,179 @@
+"""Quantitative volatility, tail-risk, drawdown, and risk-adjusted return metrics."""
+
+from __future__ import annotations
+
+import math
+from typing import Any
+
+import numpy as np
+import pandas as pd
+
+from data import bars_to_dataframe, fetch_yf_ohlcv, round_opt
+from models import classify_vol_regime, fit_garch, fit_hmm_regime
+from technicals import compute_technicals
+
+
+def _annualized_vol(arr: np.ndarray) -> float | None:
+    if len(arr) < 2:
+        return None
+    return float(np.std(arr, ddof=1) * math.sqrt(252.0) * 100.0)
+
+
+def _compute_beta_spy(df: pd.DataFrame, spy_df: pd.DataFrame) -> float | None:
+    if spy_df.empty or len(spy_df) < 20:
+        return None
+    merged = pd.merge(
+        df[["Date", "Close"]],
+        spy_df[["Date", "Close"]].rename(columns={"Close": "SPY_Close"}),
+        on="Date",
+        how="inner",
+    )
+    if len(merged) < 21:
+        return None
+    s_ret = merged["Close"].pct_change().dropna().to_numpy(dtype=np.float64)
+    m_ret = merged["SPY_Close"].pct_change().dropna().to_numpy(dtype=np.float64)
+    m_var = float(np.var(m_ret, ddof=1))
+    if m_var <= 1e-12:
+        return None
+    return float(np.cov(s_ret, m_ret, ddof=1)[0, 1] / m_var)
+
+
+def compute_volatility_quant(req: dict[str, Any]) -> dict[str, Any]:
+    """Compute full volatility, drawdown, TA-Lib, GARCH(1,1), HMM, and tail-risk report."""
+    ticker = str(req.get("ticker", "")).strip().upper()
+    if not ticker:
+        raise ValueError("ticker is required")
+    lookback_days = int(req.get("lookback_days") or 365)
+
+    raw_bars = req.get("bars")
+    if isinstance(raw_bars, list) and len(raw_bars) > 0:
+        df = bars_to_dataframe(raw_bars)
+        spy_df = bars_to_dataframe(req["spy_bars"]) if isinstance(req.get("spy_bars"), list) else pd.DataFrame()
+    else:
+        df = fetch_yf_ohlcv(ticker, lookback_days)
+        spy_df = fetch_yf_ohlcv("SPY", lookback_days) if ticker != "SPY" else df
+
+    if len(df) < 2:
+        raise ValueError(f"insufficient price bars for {ticker}: got {len(df)}, need at least 2")
+
+    close = df["Close"].to_numpy(dtype=np.float64)
+    high = df["High"].to_numpy(dtype=np.float64)
+    low = df["Low"].to_numpy(dtype=np.float64)
+    volume = df["Volume"].to_numpy(dtype=np.float64)
+    dates = df["Date"].tolist()
+
+    n = len(close)
+    latest_close = float(close[-1])
+    if latest_close <= 0 or not math.isfinite(latest_close):
+        raise ValueError(f"invalid latest close price for {ticker}: {latest_close}")
+
+    valid_mask = (close[:-1] > 0) & (close[1:] > 0)
+    simple_rets = ((close[1:] - close[:-1]) / close[:-1])[valid_mask]
+    log_rets = np.log(close[1:] / close[:-1])[valid_mask]
+    if len(simple_rets) == 0:
+        raise ValueError(f"no valid daily returns for {ticker}")
+
+    period_high = float(np.max(high))
+    pos_lows = low[low > 0]
+    period_low = float(np.min(pos_lows)) if len(pos_lows) > 0 else 0.0
+    pct_from_high = (latest_close - period_high) / period_high * 100.0 if period_high > 0 else 0.0
+    pct_from_low = (latest_close - period_low) / period_low * 100.0 if period_low > 0 else 0.0
+
+    running_peak = np.maximum.accumulate(close)
+    drawdowns = np.where(running_peak > 0, (close - running_peak) / running_peak * 100.0, 0.0)
+    trough_idx = int(np.argmin(drawdowns))
+    max_dd_pct = float(drawdowns[trough_idx])
+    peak_idx = int(np.argmax(close[: trough_idx + 1])) if trough_idx >= 0 else 0
+    current_dd_pct = float(drawdowns[-1])
+
+    def ret_over(days: int) -> float | None:
+        if n <= days:
+            return None
+        base = float(close[n - 1 - days])
+        if base <= 0:
+            return None
+        return round_opt((latest_close - base) / base * 100.0, 2)
+
+    returns_pct = {
+        k: v
+        for k, v in {
+            "one_week_pct": ret_over(5),
+            "one_month_pct": ret_over(21),
+            "three_month_pct": ret_over(63),
+            "six_month_pct": ret_over(126),
+            "one_year_pct": ret_over(252),
+        }.items()
+        if v is not None
+    }
+
+    vol_20 = _annualized_vol(log_rets[-20:]) if len(log_rets) >= 20 else None
+    vol_60 = _annualized_vol(log_rets[-60:]) if len(log_rets) >= 60 else None
+    vol_full = _annualized_vol(log_rets)
+
+    techs = compute_technicals(high, low, close, latest_close)
+
+    avg_vol_20 = float(np.mean(volume[-20:])) if n >= 20 else None
+    avg_vol_60 = float(np.mean(volume[-60:])) if n >= 60 else None
+    vol_ratio = (avg_vol_20 / avg_vol_60) if (avg_vol_20 is not None and avg_vol_60 and avg_vol_60 > 0) else None
+
+    var_95_daily = float(np.percentile(simple_rets, 5.0) * 100.0)
+    tail = simple_rets[simple_rets * 100.0 <= var_95_daily]
+    cvar_95_daily = float(np.mean(tail) * 100.0) if len(tail) > 0 else var_95_daily
+
+    mean_ret = float(np.mean(simple_rets))
+    std_ret = float(np.std(simple_rets, ddof=1)) if len(simple_rets) >= 2 else 0.0
+    sharpe = (mean_ret / std_ret * math.sqrt(252.0)) if std_ret > 1e-12 else None
+
+    downside = np.minimum(simple_rets, 0.0)
+    downside_dev = float(math.sqrt(float(np.mean(np.square(downside)))))
+    sortino = (mean_ret / downside_dev * math.sqrt(252.0)) if downside_dev > 1e-12 else None
+
+    ann_return_pct = mean_ret * 252.0 * 100.0
+    calmar = (ann_return_pct / abs(max_dd_pct)) if max_dd_pct < -1e-6 else None
+
+    beta_spy = _compute_beta_spy(df, spy_df)
+    garch_vol, garch_5d = fit_garch(simple_rets)
+    hmm_regime, hmm_probs = fit_hmm_regime(simple_rets)
+
+    regime_vol = vol_20 if vol_20 is not None else (vol_full or 0.0)
+    volatility_regime = hmm_regime if hmm_regime is not None else classify_vol_regime(regime_vol)
+
+    out: dict[str, Any] = {
+        "ticker": ticker,
+        "engine": "python-quant",
+        "bars_analyzed": n,
+        "start_date": dates[0],
+        "end_date": dates[-1],
+        "latest_close": round_opt(latest_close, 2),
+        "returns_pct": returns_pct,
+        "annualized_vol_20d_pct": round_opt(vol_20, 2),
+        "annualized_vol_60d_pct": round_opt(vol_60, 2),
+        "annualized_vol_full_pct": round_opt(vol_full, 2),
+        "garch_vol_annualized_pct": garch_vol,
+        "garch_forecast_5d_pct": garch_5d,
+        "volatility_regime": volatility_regime,
+        "hmm_regime": hmm_regime,
+        "hmm_regime_probs": hmm_probs,
+        "period_high": round_opt(period_high, 2),
+        "period_low": round_opt(period_low, 2),
+        "pct_from_high": round_opt(pct_from_high, 2),
+        "pct_from_low": round_opt(pct_from_low, 2),
+        "max_drawdown_pct": round_opt(max_dd_pct, 2),
+        "max_drawdown_peak_date": dates[peak_idx],
+        "max_drawdown_trough_date": dates[trough_idx],
+        "current_drawdown_pct": round_opt(current_dd_pct, 2),
+        **techs,
+        "avg_volume_20d": round_opt(avg_vol_20, 0),
+        "avg_volume_60d": round_opt(avg_vol_60, 0),
+        "volume_ratio_20_to_60": round_opt(vol_ratio, 2),
+        "best_day_pct": round_opt(float(np.max(simple_rets)) * 100.0, 2),
+        "worst_day_pct": round_opt(float(np.min(simple_rets)) * 100.0, 2),
+        "var_95_daily_pct": round_opt(var_95_daily, 2),
+        "cvar_95_daily_pct": round_opt(cvar_95_daily, 2),
+        "sharpe_ratio": round_opt(sharpe, 2),
+        "sortino_ratio": round_opt(sortino, 2),
+        "calmar_ratio": round_opt(calmar, 2),
+        "beta_spy": round_opt(beta_spy, 2),
+        "positive_days_pct": round_opt(float(np.mean(simple_rets > 0.0)) * 100.0, 2),
+    }
+    return {k: v for k, v in out.items() if v is not None}

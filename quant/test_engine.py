@@ -1,4 +1,4 @@
-"""Unit tests for quant/engine.py (offline synthetic bars + error handling)."""
+"""Unit tests for the modular quant/ package (offline synthetic bars + CLI contract)."""
 
 from __future__ import annotations
 
@@ -8,9 +8,15 @@ import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import numpy as np
 import pytest
 
-from engine import compute_volatility_quant
+from data import bars_to_dataframe, round_opt
+from engine import handle_request
+from fundamentals import fetch_financials, fetch_ratios
+from models import classify_vol_regime, fit_garch, fit_hmm_regime
+from technicals import classify_trend, compute_technicals
+from volatility import compute_volatility_quant
 
 ENGINE_PATH = Path(__file__).resolve().parent / "engine.py"
 
@@ -51,6 +57,55 @@ def _make_synthetic_bars(n: int = 120) -> tuple[list[dict], list[dict]]:
     return bars, spy_bars
 
 
+def test_data_helpers():
+    assert round_opt(3.14159, 2) == 3.14
+    assert round_opt(float("nan")) is None
+    assert round_opt(None) is None
+    df = bars_to_dataframe([
+        {"Date": "2026-01-03", "Close": 102, "High": 103, "Low": 101, "Open": 101, "Volume": 100},
+        {"date": "2026-01-02", "close": 100, "high": 101, "low": 99, "open": 100, "volume": 90},
+    ])
+    assert list(df["Date"]) == ["2026-01-02", "2026-01-03"]
+
+
+def test_technicals_and_trend():
+    assert classify_trend(100, None, 90) == "insufficient_history"
+    assert classify_trend(120, 110, 100) == "bullish_above_50_200"
+    assert classify_trend(105, 110, 100) == "golden_cross_pullback"
+    assert classify_trend(85, 90, 100) == "bearish_below_50_200"
+    assert classify_trend(105, 95, 100) == "mixed"
+
+    bars, _ = _make_synthetic_bars(60)
+    df = bars_to_dataframe(bars)
+    techs = compute_technicals(
+        df["High"].to_numpy(dtype=np.float64),
+        df["Low"].to_numpy(dtype=np.float64),
+        df["Close"].to_numpy(dtype=np.float64),
+        float(df["Close"].iloc[-1]),
+    )
+    assert techs["atr_14"] > 0
+    assert techs["bb_upper"] > techs["bb_middle"] > techs["bb_lower"]
+    assert 0 <= techs["rsi_14"] <= 100
+
+
+def test_models_garch_hmm_and_regime():
+    assert classify_vol_regime(12.0) == "low"
+    assert classify_vol_regime(25.0) == "moderate"
+    assert classify_vol_regime(40.0) == "high"
+    assert classify_vol_regime(60.0) == "extreme"
+
+    bars, _ = _make_synthetic_bars(120)
+    close = bars_to_dataframe(bars)["Close"].to_numpy(dtype=np.float64)
+    rets = (close[1:] - close[:-1]) / close[:-1]
+
+    garch_vol, garch_5d = fit_garch(rets)
+    assert garch_vol > 0 and garch_5d > 0
+
+    regime, probs = fit_hmm_regime(rets)
+    assert regime in {"low", "moderate", "high"}
+    assert abs(sum(probs.values()) - 1.0) < 0.01
+
+
 def test_volatility_quant_synthetic_bars():
     bars, spy_bars = _make_synthetic_bars(120)
     res = compute_volatility_quant({
@@ -71,6 +126,7 @@ def test_volatility_quant_synthetic_bars():
     assert 0 <= res["rsi_14"] <= 100
     assert "macd" in res and "macd_signal" in res
     assert res["adx_14"] > 0
+    assert res["bb_upper"] > res["bb_lower"]
     assert res["var_95_daily_pct"] < 0
     assert res["cvar_95_daily_pct"] <= res["var_95_daily_pct"]
     assert res["garch_vol_annualized_pct"] > 0
@@ -80,6 +136,17 @@ def test_volatility_quant_synthetic_bars():
     assert abs(sum(res["hmm_regime_probs"].values()) - 1.0) < 0.01
     assert "sharpe_ratio" in res and "sortino_ratio" in res and "calmar_ratio" in res
     assert res["beta_spy"] > 0
+
+
+def test_fundamentals_validation_and_dispatcher():
+    with pytest.raises(ValueError, match="ticker is required"):
+        fetch_financials({"ticker": ""})
+    with pytest.raises(ValueError, match="unsupported statement type"):
+        fetch_financials({"ticker": "AAPL", "statement": "invalid"})
+    with pytest.raises(ValueError, match="ticker is required"):
+        fetch_ratios({})
+    with pytest.raises(ValueError, match="unknown action"):
+        handle_request({"action": "nope"})
 
 
 def test_cli_stdin_stdout_and_error_handling():
