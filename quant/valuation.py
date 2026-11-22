@@ -9,7 +9,35 @@ import numpy as np
 import pandas as pd
 from scipy.optimize import brentq
 
-from data import fetch_yf_risk_free_rate_pct, get_yf_ticker, round_opt, ttl_cache_get, ttl_cache_set
+from data import (
+    fetch_yf_10y_treasury_yield_pct,
+    get_yf_ticker,
+    round_opt,
+    ttl_cache_get,
+    ttl_cache_set,
+)
+
+
+def blume_adjust_beta(raw_beta: float) -> float:
+    """Apply Blume (1971) mean-reversion adjustment: (2/3)*raw + 1/3, clamped to [0.35, 2.50]."""
+    adj = (2.0 / 3.0) * float(raw_beta) + (1.0 / 3.0)
+    return max(0.35, min(2.50, adj))
+
+
+def select_wacc_beta(
+    info_beta: float | None,
+    daily_beta: float | None = None,
+    daily_r2: float | None = None,
+) -> tuple[float, float, str]:
+    """Select Blume-adjusted beta for WACC: prefer 5Y monthly info_beta, else daily_beta if R^2 >= 0.20, else 1.0."""
+    if info_beta is not None and math.isfinite(float(info_beta)) and float(info_beta) > 0.0:
+        raw = float(info_beta)
+        return blume_adjust_beta(raw), raw, "yfinance_5y_monthly_blume"
+    if daily_beta is not None and math.isfinite(float(daily_beta)) and float(daily_beta) > 0.0:
+        if daily_r2 is None or (math.isfinite(float(daily_r2)) and float(daily_r2) >= 0.20):
+            raw = float(daily_beta)
+            return blume_adjust_beta(raw), raw, "trailing_1y_daily_blume"
+    return 1.0, 1.0, "market_default_low_r2"
 
 
 def compute_wacc(
@@ -301,6 +329,7 @@ def compute_valuation(
     peers: list[str] | None = None,
     risk_free_rate_pct: float | None = None,
     beta: float | None = None,
+    beta_r2: float | None = None,
 ) -> dict[str, Any]:
     """Orchestrate WACC, Bear/Base/Bull DCF, Reverse-DCF, and Peer Multiples (300s TTL cache)."""
     norm = ticker.strip().upper()
@@ -308,15 +337,25 @@ def compute_valuation(
         raise ValueError("ticker is required")
 
     peer_tuple = tuple(sorted({str(p).strip().upper() for p in (peers or []) if str(p).strip()}))
-    cache_key = ("valuation", norm, peer_tuple, round_opt(risk_free_rate_pct, 2), round_opt(beta, 2))
+    cache_key = ("valuation", norm, peer_tuple, round_opt(risk_free_rate_pct, 2), round_opt(beta, 2), round_opt(beta_r2, 3))
     hit, cached = ttl_cache_get(cache_key)
     if hit:
         return cached
 
     t_obj = get_yf_ticker(norm)
     info = t_obj.info or {}
-    rf = float(risk_free_rate_pct) if risk_free_rate_pct is not None else fetch_yf_risk_free_rate_pct()
-    beta_val = beta if beta is not None else info.get("beta")
+    if risk_free_rate_pct is not None:
+        rf = float(risk_free_rate_pct)
+        rf_source = "explicit"
+    else:
+        rf = fetch_yf_10y_treasury_yield_pct()
+        rf_source = "^TNX_10y"
+
+    beta_used, beta_raw, beta_source = select_wacc_beta(
+        info.get("beta"),
+        daily_beta=beta,
+        daily_r2=beta_r2,
+    )
 
     spot = info.get("currentPrice") or info.get("regularMarketPrice")
     mcap = info.get("marketCap")
@@ -342,10 +381,13 @@ def compute_valuation(
 
     wacc_info = compute_wacc(
         risk_free_pct=rf,
-        beta=beta_val,
+        beta=beta_used,
         market_cap=mcap,
         total_debt=total_debt,
     )
+    wacc_info["beta_raw"] = round_opt(beta_raw, 2)
+    wacc_info["beta_source"] = beta_source
+    wacc_info["risk_free_source"] = rf_source
     wacc_pct = float(wacc_info["wacc_pct"])
 
     dcf_info = compute_dcf_matrix(

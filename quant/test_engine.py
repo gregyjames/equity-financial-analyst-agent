@@ -511,6 +511,51 @@ def test_gaap_ttm_fcf_and_sbc_adjustment(monkeypatch):
     assert res_fb["dcf"]["base_fcf"] == 99_999.0
 
 
+def test_blume_beta_low_r2_guard_and_tnx_wacc(monkeypatch):
+    import pandas as pd
+    import valuation
+
+    # Blume adjustment: (2/3)*raw + 1/3, clamped to [0.35, 2.50]
+    assert abs(valuation.blume_adjust_beta(1.0) - 1.0) < 1e-6
+    assert abs(valuation.blume_adjust_beta(1.3) - 1.2) < 1e-6
+    assert valuation.blume_adjust_beta(-0.5) == 0.35
+    assert valuation.blume_adjust_beta(4.0) == 2.50
+
+    # 5Y monthly info_beta preferred over daily_beta
+    b1, raw1, src1 = valuation.select_wacc_beta(1.15, daily_beta=0.60, daily_r2=0.50)
+    assert src1 == "yfinance_5y_monthly_blume" and raw1 == 1.15 and abs(b1 - 1.10) < 1e-6
+
+    # Low R^2 (< 0.20) on daily_beta when info_beta missing -> market default 1.0
+    b2, raw2, src2 = valuation.select_wacc_beta(None, daily_beta=0.45, daily_r2=0.116)
+    assert src2 == "market_default_low_r2" and b2 == 1.0 and raw2 == 1.0
+
+    # High R^2 (>= 0.20) on daily_beta when info_beta missing -> trailing_1y_daily_blume
+    b3, raw3, src3 = valuation.select_wacc_beta(None, daily_beta=1.30, daily_r2=0.45)
+    assert src3 == "trailing_1y_daily_blume" and raw3 == 1.30 and abs(b3 - 1.20) < 1e-6
+
+    # Default risk-free rate uses ^TNX 10Y yield
+    monkeypatch.setattr(valuation, "fetch_yf_10y_treasury_yield_pct", lambda: 4.35)
+
+    class _FakeTnxTicker:
+        quarterly_cashflow = pd.DataFrame()
+        info = {
+            "currentPrice": 150.0,
+            "marketCap": 1_000_000.0,
+            "totalDebt": 0.0,
+            "totalCash": 0.0,
+            "sharesOutstanding": 10_000.0,
+            "freeCashflow": 50_000.0,
+            "beta": None,
+        }
+
+    monkeypatch.setattr(valuation, "get_yf_ticker", lambda _t: _FakeTnxTicker())
+    res = valuation.compute_valuation("TNX_TEST", beta=0.45, beta_r2=0.116)
+    assert res["wacc"]["risk_free_pct"] == 4.35
+    assert res["wacc"]["risk_free_source"] == "^TNX_10y"
+    assert res["wacc"]["beta_used"] == 1.0
+    assert res["wacc"]["beta_source"] == "market_default_low_r2"
+
+
 def test_serve_ndjson_persistent_worker_and_error_recovery():
     bars, _ = _make_synthetic_bars(60)
     proc = subprocess.Popen(

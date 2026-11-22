@@ -132,3 +132,21 @@ def fetch_yf_risk_free_rate_pct() -> float:
         return val
     except Exception:
         return 0.0
+
+
+def fetch_yf_10y_treasury_yield_pct() -> float:
+    """Fetch latest 10-Year U.S. Treasury yield (^TNX) in % from yfinance (300s TTL cache), falling back to ^IRX."""
+    cache_key = ("tnx_10y_yield_pct",)
+    hit, cached = ttl_cache_get(cache_key)
+    if hit:
+        return float(cached)
+    try:
+        df = fetch_yf_ohlcv("^TNX", 14)
+        if not df.empty:
+            val = float(df["Close"].iloc[-1])
+            if math.isfinite(val) and val > 0.0:
+                ttl_cache_set(cache_key, val)
+                return val
+    except Exception:
+        pass
+    return fetch_yf_risk_free_rate_pct()

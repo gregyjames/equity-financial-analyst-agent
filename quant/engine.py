@@ -55,7 +55,8 @@ def handle_full_quant_bundle(req: dict[str, Any]) -> dict[str, Any]:
 
     vol_res = _safe_call(compute_volatility_quant, vol_req)
     beta_val = vol_res.get("beta_spy") if isinstance(vol_res, dict) else None
-    rf_val = vol_res.get("risk_free_rate_pct") if isinstance(vol_res, dict) else req.get("risk_free_rate_pct")
+    beta_r2 = vol_res.get("r_squared_spy") if isinstance(vol_res, dict) else None
+    explicit_rf = float(req["risk_free_rate_pct"]) if req.get("risk_free_rate_pct") is not None else None
     garch_val = vol_res.get("garch_vol_annualized_pct") if isinstance(vol_res, dict) else None
     peers = req.get("peers") if isinstance(req.get("peers"), list) else None
 
@@ -64,7 +65,14 @@ def handle_full_quant_bundle(req: dict[str, Any]) -> dict[str, Any]:
         "volatility": vol_res,
         "financials": _safe_call(fetch_financials, fin_req),
         "ratios": _safe_call(fetch_ratios, {"ticker": ticker}),
-        "valuation": _safe_call(compute_valuation, ticker, peers=peers, risk_free_rate_pct=rf_val, beta=beta_val),
+        "valuation": _safe_call(
+            compute_valuation,
+            ticker,
+            peers=peers,
+            risk_free_rate_pct=explicit_rf,
+            beta=beta_val,
+            beta_r2=beta_r2,
+        ),
         "options_iv": _safe_call(compute_options_iv, ticker, garch_vol_pct=garch_val),
     }
 
