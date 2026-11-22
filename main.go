@@ -48,7 +48,10 @@ func main() {
 
 	var massiveClient *rest.Client
 	if apiKey := os.Getenv("MASSIVE_API_KEY"); apiKey != "" {
-		massiveClient = rest.NewWithOptions(apiKey, rest.WithPagination(false))
+		massiveClient = wrapMassiveClientWithRetry(
+			rest.NewWithOptions(apiKey, rest.WithPagination(false)),
+			DefaultRetryConfig(*verboseFlag),
+		)
 	}
 
 	var store *MemoryStore
@@ -101,7 +104,7 @@ func main() {
 		MassiveClient:    massiveClient,
 		MemoryStore:      store,
 		MaxSteps:         25,
-		ToolTimeout:      30 * time.Second,
+		ToolTimeout:      75 * time.Second,
 		EnableReflection: *reflectFlag,
 		MaxRefinements:   1,
 		Verbose:          *verboseFlag,
