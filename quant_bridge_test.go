@@ -204,3 +204,42 @@ func TestRunQuantPython_RiskFreeRatePassthrough(t *testing.T) {
 		t.Fatalf("expected risk_free_rate_pct=4.25, got %v", parsed["risk_free_rate_pct"])
 	}
 }
+
+func TestRunQuantBundle_SingleRPC(t *testing.T) {
+	if !quantAvailable() {
+		t.Skip("quant/.venv not available")
+	}
+	defer closeQuantPool()
+
+	bars := makeQuantTestBars(220, 100.0)
+	rf := 4.25
+	out, err := runQuantPython(context.Background(), quantRequest{
+		Action:          "full_quant_bundle",
+		Ticker:          "AAPL",
+		LookbackDays:    365,
+		Timeframe:       "quarterly",
+		Limit:           4,
+		RiskFreeRatePct: &rf,
+		Bars:            bars,
+	})
+	if err != nil {
+		t.Fatalf("full_quant_bundle RPC failed: %v", err)
+	}
+	var bundle quantBundleResult
+	if err := json.Unmarshal([]byte(out), &bundle); err != nil {
+		t.Fatalf("unmarshal quantBundleResult: %v (%s)", err, out)
+	}
+	if bundle.Ticker != "AAPL" {
+		t.Errorf("expected bundle.Ticker=AAPL, got %q", bundle.Ticker)
+	}
+	if len(bundle.Volatility) == 0 || len(bundle.Financials) == 0 || len(bundle.Ratios) == 0 {
+		t.Fatalf("expected non-empty volatility, financials, and ratios sections in bundle, got %s", out)
+	}
+	var volMap map[string]any
+	if err := json.Unmarshal(bundle.Volatility, &volMap); err != nil {
+		t.Fatalf("unmarshal bundle.Volatility: %v", err)
+	}
+	if volMap["engine"] != "python-quant" {
+		t.Errorf("expected volatility.engine=python-quant, got %v", volMap["engine"])
+	}
+}

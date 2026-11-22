@@ -412,29 +412,73 @@ func (a *Agent) prefetchCoreData(ctx context.Context, normTicker string, evidenc
 	var wg sync.WaitGroup
 	start := time.Now()
 
-	for i, spec := range specs {
+	if a.prefetchFn != nil {
+		for i, spec := range specs {
+			wg.Add(1)
+			go func(idx int, s prefetchSpec) {
+				defer wg.Done()
+				toolCtx, cancel := context.WithTimeout(ctx, a.cfg.ToolTimeout)
+				defer cancel()
+				out := a.prefetchFn(toolCtx, s.name, s.args)
+				if evidence != nil {
+					evidence.record(s.name, s.args, out)
+				}
+				outputs[idx] = out
+			}(i, spec)
+		}
+	} else {
+		// Batch all 3 Python quant/yfinance calls into a single full_quant_bundle RPC (slots 3, 4, 5).
 		wg.Add(1)
-		go func(idx int, s prefetchSpec) {
+		go func() {
 			defer wg.Done()
 			tStart := time.Now()
 			toolCtx, cancel := context.WithTimeout(ctx, a.cfg.ToolTimeout)
 			defer cancel()
 
-			var out string
-			if a.prefetchFn != nil {
-				out = a.prefetchFn(toolCtx, s.name, s.args)
-			} else {
-				out = executeToolWithMemory(toolCtx, a.cfg.MassiveClient, a.cfg.MemoryStore, s.name, s.args)
+			volOut, finOut, ratiosOut, err := runQuantBundle(toolCtx, normTicker, 365, "quarterly", 4, nil)
+			if err != nil {
+				errOut := jsonError(fmt.Sprintf("%v (ensure quant/.venv is set up per README)", err))
+				volOut, finOut, ratiosOut = errOut, errOut, errOut
 			}
-			if evidence != nil {
-				evidence.record(s.name, s.args, out)
+			bundleOuts := []struct {
+				idx int
+				out string
+			}{
+				{3, volOut},
+				{4, finOut},
+				{5, ratiosOut},
+			}
+			for _, b := range bundleOuts {
+				outputs[b.idx] = b.out
+				if evidence != nil {
+					evidence.record(specs[b.idx].name, specs[b.idx].args, b.out)
+				}
 			}
 			if a.cfg.Verbose {
-				fmt.Fprintf(os.Stderr, "[prefetch] %s(%v) -> %d bytes (%s)\n",
-					s.name, s.args, len(out), time.Since(tStart).Round(time.Millisecond))
+				fmt.Fprintf(os.Stderr, "[prefetch] full_quant_bundle(%s) -> vol=%dB fin=%dB ratios=%dB (%s)\n",
+					normTicker, len(volOut), len(finOut), len(ratiosOut), time.Since(tStart).Round(time.Millisecond))
 			}
-			outputs[idx] = out
-		}(i, spec)
+		}()
+
+		for _, idx := range []int{0, 1, 2, 6} {
+			wg.Add(1)
+			go func(i int, s prefetchSpec) {
+				defer wg.Done()
+				tStart := time.Now()
+				toolCtx, cancel := context.WithTimeout(ctx, a.cfg.ToolTimeout)
+				defer cancel()
+
+				out := executeToolWithMemory(toolCtx, a.cfg.MassiveClient, a.cfg.MemoryStore, s.name, s.args)
+				if evidence != nil {
+					evidence.record(s.name, s.args, out)
+				}
+				if a.cfg.Verbose {
+					fmt.Fprintf(os.Stderr, "[prefetch] %s(%v) -> %d bytes (%s)\n",
+						s.name, s.args, len(out), time.Since(tStart).Round(time.Millisecond))
+				}
+				outputs[i] = out
+			}(idx, specs[idx])
+		}
 	}
 	wg.Wait()
 

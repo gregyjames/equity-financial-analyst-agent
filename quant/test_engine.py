@@ -339,6 +339,58 @@ def test_volume_profile_bimodal_and_edge_cases():
     assert vp["nearest_resistance"] is not None and vp["nearest_resistance"] > 114.0
 
 
+def test_full_quant_bundle_offline(monkeypatch):
+    import pandas as pd
+    import engine
+    import fundamentals
+
+    bars, spy_bars = _make_synthetic_bars(80)
+
+    class _FakeBundleTicker:
+        quarterly_income_stmt = pd.DataFrame(
+            {"2026-09-30": [200.0, 90.0]},
+            index=["Total Revenue", "Gross Profit"],
+        )
+        quarterly_balance_sheet = pd.DataFrame(
+            {"2026-09-30": [150.0, 20.0]},
+            index=["Total Assets", "Total Debt"],
+        )
+        quarterly_cashflow = pd.DataFrame(
+            {"2026-09-30": [60.0, 45.0]},
+            index=["Operating Cash Flow", "Free Cash Flow"],
+        )
+        info = {"trailingPE": 25.4, "marketCap": 1_000_000_000}
+
+    monkeypatch.setattr(fundamentals, "get_yf_ticker", lambda _t: _FakeBundleTicker())
+
+    res = handle_request({
+        "action": "full_quant_bundle",
+        "ticker": "BUNDLETEST",
+        "bars": bars,
+        "spy_bars": spy_bars,
+        "timeframe": "quarterly",
+        "limit": 2,
+    })
+    assert res["ticker"] == "BUNDLETEST"
+    assert res["volatility"]["engine"] == "python-quant"
+    assert res["financials"]["statement"] == "all"
+    assert res["financials"]["income_statement"][0]["metrics"]["Total Revenue"] == 200.0
+    assert res["ratios"]["ratios"]["trailingPE"] == 25.4
+
+    # Verify per-section error isolation when one sub-call fails.
+    def _boom(_req):
+        raise RuntimeError("ratios unavailable")
+
+    monkeypatch.setattr(engine, "fetch_ratios", _boom)
+    partial = handle_request({
+        "action": "full_quant_bundle",
+        "ticker": "BUNDLETEST",
+        "bars": bars,
+    })
+    assert partial["volatility"]["engine"] == "python-quant"
+    assert partial["ratios"] == {"error": "ratios unavailable"}
+
+
 def test_serve_ndjson_persistent_worker_and_error_recovery():
     bars, _ = _make_synthetic_bars(60)
     proc = subprocess.Popen(

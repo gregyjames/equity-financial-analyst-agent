@@ -44,6 +44,35 @@ type quantServeResponse struct {
 	Error  string          `json:"error,omitempty"`
 }
 
+type quantBundleResult struct {
+	Ticker     string          `json:"ticker"`
+	Volatility json.RawMessage `json:"volatility"`
+	Financials json.RawMessage `json:"financials"`
+	Ratios     json.RawMessage `json:"ratios"`
+}
+
+// runQuantBundle executes a single batched "full_quant_bundle" RPC to fetch
+// volatility_quant, financials (statement="all"), and ratios in one round-trip.
+func runQuantBundle(ctx context.Context, ticker string, lookbackDays int, timeframe string, limit int, riskFreeRatePct *float64) (volOut, finOut, ratiosOut string, err error) {
+	raw, err := runQuantPython(ctx, quantRequest{
+		Action:          "full_quant_bundle",
+		Ticker:          ticker,
+		LookbackDays:    lookbackDays,
+		Statement:       "all",
+		Timeframe:       timeframe,
+		Limit:           limit,
+		RiskFreeRatePct: riskFreeRatePct,
+	})
+	if err != nil {
+		return "", "", "", err
+	}
+	var bundle quantBundleResult
+	if err := json.Unmarshal([]byte(raw), &bundle); err != nil {
+		return "", "", "", fmt.Errorf("parse full_quant_bundle response: %w", err)
+	}
+	return string(bundle.Volatility), string(bundle.Financials), string(bundle.Ratios), nil
+}
+
 // findQuantPython locates the Python interpreter for quant/engine.py,
 // honoring QUANT_PYTHON first, then quant/.venv/bin/python.
 func findQuantPython() (pythonBin, scriptPath string, ok bool) {
