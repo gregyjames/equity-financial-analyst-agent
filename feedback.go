@@ -926,3 +926,402 @@ func reviewPastOutcomesWithDeps(
 				benchClose = spyClose
 			} else if p, ok := priceCache[benchTicker]; ok {
 				benchClose = p
+			} else if p, err := fetchPrice(ctx, benchTicker); err == nil && p > 0 {
+				benchClose = p
+				priceCache[benchTicker] = p
+			}
+
+			if benchClose > 0 {
+				benchRetPct := round2((benchClose - ep.BenchmarkPriceAt) / ep.BenchmarkPriceAt * 100)
+				elapsedDays := now.Sub(ep.Timestamp).Hours() / 24.0
+				var excess float64
+				status, excess = ScoreOutcomeAlpha(ep.Rating, retPct, benchRetPct, ep.AnnualizedVolAt, elapsedDays)
+				evalBenchPtr = floatPtr(round2(benchClose))
+				excessPtr = floatPtr(excess)
+			} else {
+				status = ScoreOutcome(ep.Rating, retPct)
+			}
+		} else {
+			status = ScoreOutcome(ep.Rating, retPct)
+		}
+
+		if err := store.UpdateEpisodeOutcomeDetailed(ep.ID, now, latestClose, retPct, evalBenchPtr, excessPtr, status); err != nil {
+			report.SkippedCount++
+			continue
+		}
+
+		// P1.1: Closed-loop credit assignment for lessons injected into this episode.
+		if status == "hit" || status == "miss" {
+			helpful := status == "hit"
+			for _, lid := range ep.AppliedLessonIDs {
+				_ = store.RecordLessonOutcome(lid, helpful)
+			}
+		}
+
+		eval := OutcomeEvaluation{
+			EpisodeID:       ep.ID,
+			Ticker:          ticker,
+			Rating:          strings.ToUpper(strings.TrimSpace(ep.Rating)),
+			PriceAtAnalysis: ep.PriceAtAnalysis,
+			EvaluatedPrice:  round2(latestClose),
+			ActualReturnPct: retPct,
+			ExcessReturnPct: excessPtr,
+			OutcomeStatus:   status,
+		}
+
+		var lesson *ProceduralLesson
+		if status == "miss" && genaiClient != nil {
+			lesson = runCausalPostMortem(ctx, genaiClient, model, ep, retPct, excessPtr, allExisting)
+		}
+		if lesson == nil {
+			lesson = distillOutcomeLesson(ep, retPct, status)
+		}
+		if lesson != nil {
+			if _, err := store.AddLesson(*lesson); err == nil {
+				eval.LessonDistilled = lesson.Rule
+				report.LessonsAdded++
+			}
+		}
+
+		report.Evaluations = append(report.Evaluations, eval)
+		report.EvaluatedCount++
+	}
+
+	allEpisodes := store.ListEpisodes("")
+	report.OverallHitRate, report.BrierScore, report.ByRating, report.ByConviction = ComputeCalibrationReportStats(allEpisodes)
+
+	// Distill a global systematic lesson if a rating bucket has >= 2 misses and < 50% hit rate.
+	for rating, stats := range report.ByRating {
+		if stats.Misses >= 2 && stats.HitRate < 0.50 && report.EvaluatedCount > 0 {
+			sysLesson := ProceduralLesson{
+				Scope:      "global",
+				Rule:       fmt.Sprintf("Tighten entry/invalidation criteria for %s calls (hit rate %.0f%% across %d calls, avg return %.2f%%).", rating, stats.HitRate*100, stats.Total, stats.AvgReturn),
+				Rationale:  fmt.Sprintf("Systematic underperformance detected in %s rating calibration (%d hits, %d misses).", rating, stats.Hits, stats.Misses),
+				Source:     "outcome",
+				Confidence: 0.78,
+				CreatedAt:  now,
+			}
+			if _, err := store.AddLesson(sysLesson); err == nil {
+				report.LessonsAdded++
+			}
+		}
+	}
+
+	report.Summary = FormatCalibrationSummary(report)
+	return report, nil
+}
+
+func distillOutcomeLesson(ep Episode, returnPct float64, status string) *ProceduralLesson {
+	if status != "miss" {
+		return nil
+	}
+	rating := strings.ToUpper(strings.TrimSpace(ep.Rating))
+	ticker := normalizeTicker(ep.Ticker)
+
+	var rule string
+	switch rating {
+	case "BUY":
+		if returnPct > -5.0 {
+			return nil
+		}
+		rule = fmt.Sprintf("For %s BUY theses, stress-test downside catalysts and require tighter volatility-adjusted entry triggers (prior BUY returned %.2f%%).", ticker, returnPct)
+	case "SELL":
+		if returnPct < 5.0 {
+			return nil
+		}
+		rule = fmt.Sprintf("For %s SELL theses, verify short-term momentum and upside squeeze risks before issuing SELL (prior SELL returned +%.2f%%).", ticker, returnPct)
+	case "HOLD":
+		if math.Abs(returnPct) <= 10.0 {
+			return nil
+		}
+		rule = fmt.Sprintf("For %s HOLD theses, clarify directional catalysts when implied volatility is elevated (prior HOLD moved %.2f%%).", ticker, returnPct)
+	default:
+		return nil
+	}
+
+	return &ProceduralLesson{
+		Scope:           ticker,
+		Rule:            rule,
+		Rationale:       fmt.Sprintf("Distilled from episode %s (%s at $%.2f -> %.2f%% return).", ep.ID, rating, ep.PriceAtAnalysis, returnPct),
+		SourceEpisodeID: ep.ID,
+		Source:          "outcome",
+		Confidence:      0.75,
+		CreatedAt:       time.Now().UTC(),
+	}
+}
+
+const causalPostMortemSystemInstruction = `You are a quantitative portfolio post-mortem analyst (ExpeL / FinCon style).
+Given a missed equity call, its original thesis, realized return/alpha, and any contrasting winning calls in the same sector, diagnose the primary failure mode and distill one concrete, falsifiable procedural rule.
+
+Respond ONLY with valid JSON:
+{
+  "failure_mode": "macro_beta | valuation_compression | fundamental_miss | catalyst_timing | risk_trigger_ignored",
+  "rule": "one concise, actionable analytical rule for future runs",
+  "rationale": "brief causal explanation",
+  "scope": "global or sector/ticker"
+}`
+
+type causalPostMortemPayload struct {
+	FailureMode string `json:"failure_mode"`
+	Rule        string `json:"rule"`
+	Rationale   string `json:"rationale"`
+	Scope       string `json:"scope"`
+}
+
+func runCausalPostMortem(
+	ctx context.Context,
+	client *genai.Client,
+	model string,
+	ep Episode,
+	retPct float64,
+	excessPtr *float64,
+	allEpisodes []Episode,
+) *ProceduralLesson {
+	if client == nil {
+		return nil
+	}
+	if strings.TrimSpace(model) == "" {
+		model = "gemini-2.5-flash"
+	}
+
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "Missed Call: %s | Rating: %s | Conviction: %s | Entry: $%.2f | Realized Return: %+.2f%%\n",
+		ep.Ticker, ep.Rating, ep.Conviction, ep.PriceAtAnalysis, retPct)
+	if excessPtr != nil {
+		fmt.Fprintf(&sb, "Benchmark-Adjusted Excess Return: %+.2f%%\n", *excessPtr)
+	}
+	if ep.ThesisSummary != "" {
+		fmt.Fprintf(&sb, "Original Thesis: %s\n", ep.ThesisSummary)
+	}
+	if len(ep.RiskTriggers) > 0 {
+		fmt.Fprintf(&sb, "Risk Triggers: %s\n", strings.Join(ep.RiskTriggers, "; "))
+	}
+
+	// Include up to 2 recent winning calls in the same sector/ticker for contrastive learning.
+	contrasts := 0
+	for _, other := range allEpisodes {
+		if other.ID == ep.ID || other.OutcomeStatus != "hit" {
+			continue
+		}
+		if (ep.Sector != "" && strings.EqualFold(other.Sector, ep.Sector)) || strings.EqualFold(other.Ticker, ep.Ticker) {
+			if contrasts == 0 {
+				sb.WriteString("\nContrasting Winning Calls:\n")
+			}
+			otherRet := 0.0
+			if other.ActualReturnPct != nil {
+				otherRet = *other.ActualReturnPct
+			}
+			fmt.Fprintf(&sb, "- %s (%s, %+.2f%%): %s\n", other.Ticker, other.Rating, otherRet, other.ThesisSummary)
+			contrasts++
+			if contrasts >= 2 {
+				break
+			}
+		}
+	}
+
+	input := ix.NewInteractionsInput(sb.String())
+	resp, err := client.Interactions.Create(ctx, operations.CreateInteractionRequest{
+		Body: operations.NewCreateInteractionRequestBody(ix.CreateModelInteraction{
+			Model:             ix.Model(model),
+			SystemInstruction: genai.Ptr(causalPostMortemSystemInstruction),
+			Input:             &input,
+		}),
+	})
+	if err != nil {
+		return nil
+	}
+	inter := resp.GetInteraction()
+	if inter == nil {
+		return nil
+	}
+	text := inter.GetOutputText()
+	if text == nil || strings.TrimSpace(*text) == "" {
+		return nil
+	}
+	return parseCausalPostMortemJSON(*text, ep)
+}
+
+func parseCausalPostMortemJSON(raw string, ep Episode) *ProceduralLesson {
+	cleaned := strings.TrimSpace(raw)
+	cleaned = strings.TrimPrefix(cleaned, "```json")
+	cleaned = strings.TrimPrefix(cleaned, "```")
+	cleaned = strings.TrimSuffix(cleaned, "```")
+	cleaned = strings.TrimSpace(cleaned)
+	if start := strings.Index(cleaned, "{"); start >= 0 {
+		if end := strings.LastIndex(cleaned, "}"); end > start {
+			cleaned = cleaned[start : end+1]
+		}
+	}
+
+	var p causalPostMortemPayload
+	if err := json.Unmarshal([]byte(cleaned), &p); err != nil || strings.TrimSpace(p.Rule) == "" {
+		return nil
+	}
+	scope := strings.TrimSpace(p.Scope)
+	if scope == "" {
+		scope = normalizeTicker(ep.Ticker)
+	}
+	rationale := strings.TrimSpace(p.Rationale)
+	if p.FailureMode != "" {
+		rationale = fmt.Sprintf("[%s] %s", p.FailureMode, rationale)
+	}
+	return &ProceduralLesson{
+		Scope:           scope,
+		Rule:            strings.TrimSpace(p.Rule),
+		Rationale:       rationale,
+		SourceEpisodeID: ep.ID,
+		Source:          "outcome",
+		Confidence:      0.78,
+		CreatedAt:       time.Now().UTC(),
+	}
+}
+
+func impliedConvictionProb(conviction string) (string, float64) {
+	switch strings.ToLower(strings.TrimSpace(conviction)) {
+	case "high":
+		return "High", 0.85
+	case "medium-high":
+		return "Medium-High", 0.75
+	case "medium":
+		return "Medium", 0.65
+	case "medium-low":
+		return "Medium-Low", 0.55
+	case "low":
+		return "Low", 0.55
+	default:
+		return "Unspecified", 0.65
+	}
+}
+
+// ComputeCalibrationStats computes overall hit rate and per-rating statistics across
+// all evaluated episodes.
+func ComputeCalibrationStats(episodes []Episode) (float64, map[string]RatingStats) {
+	overall, _, byRating, _ := ComputeCalibrationReportStats(episodes)
+	return overall, byRating
+}
+
+// ComputeCalibrationReportStats computes overall hit rate, Brier score, per-rating stats,
+// and per-conviction stats across all evaluated episodes.
+func ComputeCalibrationReportStats(episodes []Episode) (float64, float64, map[string]RatingStats, map[string]ConvictionStats) {
+	byRating := make(map[string]RatingStats)
+	byConv := make(map[string]ConvictionStats)
+	returnSums := make(map[string]float64)
+	convReturnSums := make(map[string]float64)
+
+	totalHits := 0
+	totalEvaluated := 0
+	brierSum := 0.0
+	brierCount := 0
+
+	for _, ep := range episodes {
+		if ep.OutcomeStatus == "" || ep.ActualReturnPct == nil {
+			continue
+		}
+		rating := strings.ToUpper(strings.TrimSpace(ep.Rating))
+		if rating == "" {
+			rating = "UNKNOWN"
+		}
+		st := byRating[rating]
+		st.Total++
+		switch ep.OutcomeStatus {
+		case "hit":
+			st.Hits++
+			totalHits++
+		case "miss":
+			st.Misses++
+		default:
+			st.Neutrals++
+		}
+		returnSums[rating] += *ep.ActualReturnPct
+		byRating[rating] = st
+		totalEvaluated++
+
+		convLabel, impliedProb := impliedConvictionProb(ep.Conviction)
+		cst := byConv[convLabel]
+		cst.Total++
+		cst.ImpliedProb = impliedProb
+		switch ep.OutcomeStatus {
+		case "hit":
+			cst.Hits++
+			brierSum += (impliedProb - 1.0) * (impliedProb - 1.0)
+			brierCount++
+		case "miss":
+			cst.Misses++
+			brierSum += impliedProb * impliedProb
+			brierCount++
+		default:
+			cst.Neutrals++
+		}
+		convReturnSums[convLabel] += *ep.ActualReturnPct
+		byConv[convLabel] = cst
+	}
+
+	for rating, st := range byRating {
+		if st.Total > 0 {
+			st.HitRate = round2(float64(st.Hits) / float64(st.Total))
+			st.AvgReturn = round2(returnSums[rating] / float64(st.Total))
+		}
+		byRating[rating] = st
+	}
+	for convLabel, cst := range byConv {
+		if cst.Total > 0 {
+			cst.HitRate = round2(float64(cst.Hits) / float64(cst.Total))
+			cst.AvgReturn = round2(convReturnSums[convLabel] / float64(cst.Total))
+		}
+		byConv[convLabel] = cst
+	}
+
+	overall := 0.0
+	if totalEvaluated > 0 {
+		overall = round2(float64(totalHits) / float64(totalEvaluated))
+	}
+	brier := 0.0
+	if brierCount > 0 {
+		brier = math.Round((brierSum/float64(brierCount))*10000) / 10000
+	}
+	return overall, brier, byRating, byConv
+}
+
+// FormatCalibrationSummary renders a human-readable summary of a CalibrationReport.
+func FormatCalibrationSummary(report CalibrationReport) string {
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "Calibration Summary: %d newly evaluated, %d skipped, overall hit rate %.0f%%, Brier score %.4f, %d lessons distilled.\n",
+		report.EvaluatedCount, report.SkippedCount, report.OverallHitRate*100, report.BrierScore, report.LessonsAdded)
+
+	if len(report.ByRating) > 0 {
+		ratings := make([]string, 0, len(report.ByRating))
+		for r := range report.ByRating {
+			ratings = append(ratings, r)
+		}
+		sort.Strings(ratings)
+		for _, r := range ratings {
+			st := report.ByRating[r]
+			fmt.Fprintf(&sb, "  - %s: %d total (%d hits, %d misses, %d neutral) | hit rate %.0f%% | avg return %.2f%%\n",
+				r, st.Total, st.Hits, st.Misses, st.Neutrals, st.HitRate*100, st.AvgReturn)
+		}
+	}
+
+	if len(report.ByConviction) > 0 {
+		convs := make([]string, 0, len(report.ByConviction))
+		for c := range report.ByConviction {
+			convs = append(convs, c)
+		}
+		sort.Strings(convs)
+		for _, c := range convs {
+			cst := report.ByConviction[c]
+			fmt.Fprintf(&sb, "  - Conviction %s (p=%.2f): %d total (%d hits, %d misses) | hit rate %.0f%% | avg return %.2f%%\n",
+				c, cst.ImpliedProb, cst.Total, cst.Hits, cst.Misses, cst.HitRate*100, cst.AvgReturn)
+		}
+	}
+
+	for _, ev := range report.Evaluations {
+		if ev.ExcessReturnPct != nil {
+			fmt.Fprintf(&sb, "  * %s [%s]: $%.2f -> $%.2f (%+.2f%%, alpha %+.2f%%) => %s\n",
+				ev.Ticker, ev.Rating, ev.PriceAtAnalysis, ev.EvaluatedPrice, ev.ActualReturnPct, *ev.ExcessReturnPct, ev.OutcomeStatus)
+		} else {
+			fmt.Fprintf(&sb, "  * %s [%s]: $%.2f -> $%.2f (%+.2f%%) => %s\n",
+				ev.Ticker, ev.Rating, ev.PriceAtAnalysis, ev.EvaluatedPrice, ev.ActualReturnPct, ev.OutcomeStatus)
+		}
+	}
+	return strings.TrimSpace(sb.String())
+}
