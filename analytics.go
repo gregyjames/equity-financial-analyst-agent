@@ -29,6 +29,8 @@ type volatilityReport struct {
 	GarchVolAnnualizedPct *float64              `json:"garch_vol_annualized_pct,omitempty"`
 	HMMRegime             string                `json:"hmm_regime,omitempty"`
 	VolumeProfile         *volumeProfileSummary `json:"volume_profile,omitempty"`
+	BenchmarkTicker       string                `json:"benchmark_ticker,omitempty"`
+	BenchmarkClose        *float64              `json:"benchmark_close,omitempty"`
 }
 
 func runPriceVolatilityAnalysis(ctx context.Context, ticker string, lookbackDays int, riskFreeRatePct *float64) string {

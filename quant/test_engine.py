@@ -165,6 +165,7 @@ def test_volatility_quant_synthetic_bars():
     assert abs(sum(res["hmm_regime_probs"].values()) - 1.0) < 0.01
     assert "sharpe_ratio" in res and "sortino_ratio" in res and "calmar_ratio" in res
     assert res["beta_spy"] > 0
+    assert res["benchmark_ticker"] == "SPY" and res["benchmark_close"] > 0
 
     # High-vol stock (~60%+ annualized vol) must never be labeled volatility_regime == "low" by HMM.
     rng = np.random.default_rng(7)

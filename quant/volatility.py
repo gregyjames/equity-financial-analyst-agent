@@ -163,6 +163,13 @@ def compute_volatility_quant(req: dict[str, Any]) -> dict[str, Any]:
             calmar = cagr_pct / abs(max_dd_pct)
 
     beta_spy, r_sq_spy = _compute_beta_spy(df, spy_df)
+    bench_close: float | None = None
+    bench_ticker: str | None = None
+    if not spy_df.empty:
+        bc = float(spy_df["Close"].iloc[-1])
+        if math.isfinite(bc) and bc > 0.0:
+            bench_close = bc
+            bench_ticker = "SPY"
     garch_vol, garch_5d, garch_nu = fit_garch(simple_rets)
     hmm_regime, hmm_probs = fit_hmm_regime(simple_rets)
 
@@ -209,6 +216,8 @@ def compute_volatility_quant(req: dict[str, Any]) -> dict[str, Any]:
         "risk_free_rate_pct": round_opt(rf_pct, 2),
         "beta_spy": round_opt(beta_spy, 2),
         "r_squared_spy": round_opt(r_sq_spy, 3),
+        "benchmark_ticker": bench_ticker,
+        "benchmark_close": round_opt(bench_close, 2),
         "positive_days_pct": round_opt(float(np.mean(simple_rets > 0.0)) * 100.0, 2),
         "volume_profile": compute_volume_profile(df, latest_close),
     }

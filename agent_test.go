@@ -211,10 +211,10 @@ func TestAgentRun_EchoGapSkipsLessonWithoutRealGap(t *testing.T) {
 func TestEvidenceCollector_CapturesPriceVolMarketCapAndIgnoresPeers(t *testing.T) {
 	ec := &evidenceCollector{targetTicker: "NBIS"}
 	// Peer ticker lookup must NOT overwrite target scalar anchors
-	ec.record("analyze_price_volatility", map[string]any{"ticker": "CRWV"}, `{"ticker":"CRWV","latest_close":52.00,"annualized_vol_20d_pct":75.0,"max_drawdown_pct":-30.0,"volatility_regime":"extreme","trend_signal":"mixed"}`)
+	ec.record("analyze_price_volatility", map[string]any{"ticker": "CRWV"}, `{"ticker":"CRWV","latest_close":52.00,"annualized_vol_20d_pct":75.0,"max_drawdown_pct":-30.0,"volatility_regime":"extreme","trend_signal":"mixed","benchmark_ticker":"SPY","benchmark_close":580.00}`)
 	ec.record("get_ticker_overview", map[string]any{"ticker": "CRWV"}, `{"results":{"market_cap":25000000000}}`)
 	// Target ticker lookups update scalar anchors and related tickers
-	ec.record("analyze_price_volatility", map[string]any{"ticker": "NBIS"}, `{"ticker":"NBIS","latest_close":135.50,"annualized_vol_20d_pct":48.2,"max_drawdown_pct":-18.4,"volatility_regime":"extreme","hmm_regime":"calm","trend_signal":"bullish_above_50_200","volume_profile":{"poc":130.00,"vah":138.00,"val":122.00,"price_position":"inside_value_area","nearest_support":130.00,"nearest_resistance":138.00}}`)
+	ec.record("analyze_price_volatility", map[string]any{"ticker": "NBIS"}, `{"ticker":"NBIS","latest_close":135.50,"annualized_vol_20d_pct":48.2,"max_drawdown_pct":-18.4,"volatility_regime":"extreme","hmm_regime":"calm","trend_signal":"bullish_above_50_200","benchmark_ticker":"SPY","benchmark_close":595.25,"volume_profile":{"poc":130.00,"vah":138.00,"val":122.00,"price_position":"inside_value_area","nearest_support":130.00,"nearest_resistance":138.00}}`)
 	ec.record("get_ticker_overview", map[string]any{"ticker": "NBIS"}, `{"results":{"market_cap":3300000000000}}`)
 	ec.record("get_related_tickers", map[string]any{"ticker": "NBIS"}, `{"results":[{"ticker":"CRWV"},{"ticker":"SMCI"}]}`)
 
@@ -227,6 +227,9 @@ func TestEvidenceCollector_CapturesPriceVolMarketCapAndIgnoresPeers(t *testing.T
 	}
 	if snap.MarketCap != 3300000000000 {
 		t.Errorf("expected MarketCap 3.3e12, got %.0f", snap.MarketCap)
+	}
+	if snap.BenchmarkTicker != "SPY" || snap.BenchmarkPrice != 595.25 {
+		t.Errorf("expected Benchmark SPY @ 595.25, got %s @ %.2f", snap.BenchmarkTicker, snap.BenchmarkPrice)
 	}
 	if len(snap.RelatedTickers) != 2 || snap.RelatedTickers[0] != "CRWV" || snap.RelatedTickers[1] != "SMCI" {
 		t.Errorf("expected RelatedTickers [CRWV SMCI], got %v", snap.RelatedTickers)
@@ -685,7 +688,7 @@ func TestAgentRun_PrefetchInjectsCoreDataAndPopulatesLedger(t *testing.T) {
 		case "get_stock_snapshot":
 			return `{"ticker":{"day":{"c":210.50}}}`
 		case "analyze_price_volatility":
-			return `{"ticker":"AAPL","latest_close":210.50,"annualized_vol_20d_pct":19.5,"max_drawdown_pct":-14.2,"volatility_regime":"moderate","trend_signal":"bullish"}`
+			return `{"ticker":"AAPL","latest_close":210.50,"annualized_vol_20d_pct":19.5,"max_drawdown_pct":-14.2,"volatility_regime":"moderate","trend_signal":"bullish","benchmark_ticker":"SPY","benchmark_close":595.25}`
 		case "get_financials":
 			return `{"ticker":"AAPL","statement":"all","timeframe":"quarterly"}`
 		case "get_financial_ratios":
@@ -736,6 +739,10 @@ func TestAgentRun_PrefetchInjectsCoreDataAndPopulatesLedger(t *testing.T) {
 	}
 	if episodes[0].AnnualizedVolAt != 19.5 {
 		t.Errorf("expected episode AnnualizedVolAt 19.5 from prefetched evidence ledger, got %.2f", episodes[0].AnnualizedVolAt)
+	}
+	if episodes[0].BenchmarkTicker != "SPY" || episodes[0].BenchmarkPriceAt != 595.25 {
+		t.Errorf("expected episode Benchmark SPY @ 595.25 reused from volatility_quant without Massive call, got %q @ %.2f",
+			episodes[0].BenchmarkTicker, episodes[0].BenchmarkPriceAt)
 	}
 	if len(episodes[0].RelatedTickers) != 2 || episodes[0].RelatedTickers[0] != "MSFT" {
 		t.Errorf("expected episode RelatedTickers [MSFT GOOGL] from prefetched evidence ledger, got %v", episodes[0].RelatedTickers)

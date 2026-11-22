@@ -323,8 +323,11 @@ func (a *Agent) Run(ctx context.Context, ticker, prompt string) (string, error) 
 	}
 	var benchTicker string
 	var benchPrice float64
-	if a.cfg.MemoryStore != nil && a.cfg.MassiveClient != nil && epTicker != "" {
-		benchTicker, benchPrice = fetchBenchmarkClose(ctx, a.cfg.MassiveClient, "SPY", a.cfg.ToolTimeout)
+	if a.cfg.MemoryStore != nil && epTicker != "" {
+		benchTicker, benchPrice = evidence.benchmarkPrice()
+		if benchPrice <= 0 && a.cfg.MassiveClient != nil {
+			benchTicker, benchPrice = fetchBenchmarkClose(ctx, a.cfg.MassiveClient, "SPY", a.cfg.ToolTimeout)
+		}
 	}
 	a.persistMemory(epTicker, draft, collectedLessons, hadRealGap, appliedLessonIDs, ledger, benchTicker, benchPrice)
 	return draft, nil
@@ -700,6 +703,19 @@ func (e *evidenceCollector) snapshot() EvidenceLedger {
 	return cp
 }
 
+func (e *evidenceCollector) benchmarkPrice() (string, float64) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.ledger.BenchmarkPrice > 0 {
+		bt := e.ledger.BenchmarkTicker
+		if bt == "" {
+			bt = "SPY"
+		}
+		return bt, e.ledger.BenchmarkPrice
+	}
+	return "", 0
+}
+
 func (e *evidenceCollector) isTargetTicker(argTicker string) bool {
 	if e.targetTicker == "" {
 		return true
@@ -735,6 +751,14 @@ func (e *evidenceCollector) record(toolName string, args map[string]any, output 
 				e.ledger.LatestPrice = vol.LatestClose
 				if annVol > 0 {
 					e.ledger.AnnualizedVolPct = annVol
+				}
+				if vol.BenchmarkClose != nil && *vol.BenchmarkClose > 0 {
+					e.ledger.BenchmarkPrice = *vol.BenchmarkClose
+					if strings.TrimSpace(vol.BenchmarkTicker) != "" {
+						e.ledger.BenchmarkTicker = normalizeTicker(vol.BenchmarkTicker)
+					} else {
+						e.ledger.BenchmarkTicker = "SPY"
+					}
 				}
 			}
 			regime := vol.VolatilityRegime
