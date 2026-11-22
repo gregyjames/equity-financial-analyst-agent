@@ -1,4 +1,4 @@
-NOTE: Not Actively Reading the code here. I picked up *An Illustrated Guide to AI Agents* these week and wanted to build something useful + check out the new antigravity features. If you see any problems feel free to open up and issue. 
+NOTE: Not Actively Reading the code here. I picked up *An Illustrated Guide to AI Agents* these week and wanted to build something useful + check out the new antigravity features. If you see any problems feel free to open up an issue. 
 
 # Equity Financial Analyst Agent (Go)
 
