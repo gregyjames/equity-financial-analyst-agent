@@ -24,12 +24,14 @@ func buildAnalysisPrompt(ticker string) string {
 
 func main() {
 	_ = godotenv.Load()
+	defer closeQuantPool()
 
 	tickerFlag := flag.String("ticker", "", "Stock ticker symbol for a full end-to-end analysis (e.g. AAPL)")
 	outFlag := flag.String("out", "", "Optional file path to save the Markdown report")
 	verboseFlag := flag.Bool("verbose", false, "Log tool calls and durations to stderr")
 	memoryDirFlag := flag.String("memory-dir", ".agent_memory", "Directory for persistent multi-tier agent memory")
 	noMemoryFlag := flag.Bool("no-memory", false, "Disable persistent agent memory")
+	noPrefetchFlag := flag.Bool("no-prefetch", false, "Disable deterministic parallel prefetch of core market/quant/fundamental tools before Turn 1")
 	reflectFlag := flag.Bool("reflect", true, "Enable self-improving reflection and rubric critique pass")
 	reviewOutcomesFlag := flag.Bool("review-outcomes", false, "Evaluate past BUY/HOLD/SELL episodes against current market prices and print calibration summary")
 	minAgeFlag := flag.Duration("min-age", 24*time.Hour, "Minimum age of episodes before outcome calibration (e.g. 24h, 168h)")
@@ -71,7 +73,7 @@ func main() {
 			log.Fatal("-review-outcomes requires memory to be enabled (remove -no-memory)")
 		}
 		var genaiClient *genai.Client
-		if c, err := genai.NewClient(ctx, nil); err == nil {
+		if c, err := newGenAIClient(ctx); err == nil {
 			genaiClient = c
 		} else if *verboseFlag {
 			fmt.Fprintf(os.Stderr, "[review] gemini client unavailable (%v); using deterministic outcome lessons\n", err)
@@ -91,7 +93,7 @@ func main() {
 		prompt = strings.Join(flag.Args(), " ")
 	}
 
-	client, err := genai.NewClient(ctx, nil)
+	client, err := newGenAIClient(ctx)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -107,6 +109,7 @@ func main() {
 		MaxSteps:         25,
 		ToolTimeout:      120 * time.Second,
 		EnableReflection: *reflectFlag,
+		DisablePrefetch:  *noPrefetchFlag,
 		MaxRefinements:   1,
 		Verbose:          *verboseFlag,
 	})

@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "equity-quant-engine"
+version = "0.1.0"
+description = "Quantitative volatility, GARCH, HMM, TA-Lib, and yfinance engine for equity-financial-analyst-agent"
+requires-python = ">=3.11,<3.14"
+dependencies = [
+    "numpy>=1.26",
+    "pandas>=2.2",
+    "scipy>=1.12",
+    "yfinance>=0.2.40",
+    "arch>=7.0",
+    "hmmlearn>=0.3.2",
+    "TA-Lib>=0.4.28",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+]
+
+[tool.setuptools]
+py-modules = ["engine", "data", "technicals", "models", "volatility", "fundamentals", "volume_profile"]

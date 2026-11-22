@@ -1,0 +1,134 @@
+"""Data fetching, OHLCV normalization, and numeric sanitization helpers."""
+
+from __future__ import annotations
+
+import math
+import time
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+import numpy as np
+import pandas as pd
+import yfinance as yf
+
+DEFAULT_CACHE_TTL_SEC = 300.0
+_CACHE: dict[tuple[Any, ...], tuple[float, Any]] = {}
+
+
+def ttl_cache_get(key: tuple[Any, ...]) -> tuple[bool, Any]:
+    """Return (True, value) if key exists in the in-process TTL cache and has not expired."""
+    entry = _CACHE.get(key)
+    if entry is None:
+        return False, None
+    expires_at, val = entry
+    if time.monotonic() >= expires_at:
+        _CACHE.pop(key, None)
+        return False, None
+    return True, val
+
+
+def ttl_cache_set(key: tuple[Any, ...], value: Any, ttl: float = DEFAULT_CACHE_TTL_SEC) -> None:
+    """Store value in the in-process TTL cache for ttl seconds."""
+    if ttl <= 0:
+        return
+    _CACHE[key] = (time.monotonic() + ttl, value)
+
+
+def get_yf_ticker(ticker: str) -> yf.Ticker:
+    """Return a cached yfinance.Ticker instance for ticker."""
+    norm = ticker.strip().upper()
+    key = ("yf_ticker", norm)
+    hit, cached = ttl_cache_get(key)
+    if hit:
+        return cached
+    t = yf.Ticker(norm)
+    ttl_cache_set(key, t)
+    return t
+
+
+def round_opt(val: float | None, digits: int = 2) -> float | None:
+    """Round finite float values; return None for None, NaN, or Inf."""
+    if val is None or not math.isfinite(val):
+        return None
+    return round(float(val), digits)
+
+
+def last_finite(arr: np.ndarray) -> float | None:
+    """Return the last element of a NumPy array if finite, else None."""
+    if arr is None or len(arr) == 0:
+        return None
+    val = float(arr[-1])
+    if not math.isfinite(val):
+        return None
+    return val
+
+
+def bars_to_dataframe(bars: list[dict[str, Any]]) -> pd.DataFrame:
+    """Convert raw OHLCV bar dicts (lowercase or capitalized keys) into a sorted DataFrame."""
+    rows: list[dict[str, Any]] = []
+    for b in bars:
+        date = b.get("date") or b.get("Date") or ""
+        o = float(b.get("open") if b.get("open") is not None else b.get("Open", 0.0))
+        h = float(b.get("high") if b.get("high") is not None else b.get("High", 0.0))
+        l = float(b.get("low") if b.get("low") is not None else b.get("Low", 0.0))
+        c = float(b.get("close") if b.get("close") is not None else b.get("Close", 0.0))
+        v = float(b.get("volume") if b.get("volume") is not None else b.get("Volume", 0.0))
+        rows.append({"Date": str(date), "Open": o, "High": h, "Low": l, "Close": c, "Volume": v})
+    df = pd.DataFrame(rows)
+    if not df.empty:
+        df = (
+            df.sort_values("Date", kind="mergesort")
+            .drop_duplicates(subset=["Date"], keep="last")
+            .reset_index(drop=True)
+        )
+    return df
+
+
+def fetch_yf_ohlcv(ticker: str, lookback_days: int) -> pd.DataFrame:
+    """Fetch adjusted daily OHLCV bars for ticker from yfinance (with 300s TTL cache)."""
+    norm = ticker.strip().upper()
+    cache_key = ("ohlcv", norm, int(lookback_days))
+    hit, cached = ttl_cache_get(cache_key)
+    if hit:
+        return cached.copy()
+
+    end_dt = datetime.now(timezone.utc).date() + timedelta(days=1)
+    start_dt = end_dt - timedelta(days=max(lookback_days, 30))
+    hist = get_yf_ticker(norm).history(
+        start=start_dt.isoformat(),
+        end=end_dt.isoformat(),
+        interval="1d",
+        auto_adjust=True,
+    )
+    if hist is None or hist.empty:
+        return pd.DataFrame()
+    hist = hist.reset_index()
+    date_col = "Date" if "Date" in hist.columns else hist.columns[0]
+    hist["Date"] = pd.to_datetime(hist[date_col]).dt.strftime("%Y-%m-%d")
+    df = (
+        hist[["Date", "Open", "High", "Low", "Close", "Volume"]]
+        .dropna(subset=["High", "Low", "Close"])
+        .reset_index(drop=True)
+    )
+    df["Volume"] = df["Volume"].fillna(0.0)
+    ttl_cache_set(cache_key, df)
+    return df.copy()
+
+
+def fetch_yf_risk_free_rate_pct() -> float:
+    """Fetch latest 13-week US T-bill yield (^IRX) in % from yfinance (300s TTL cache)."""
+    cache_key = ("rf_rate_pct",)
+    hit, cached = ttl_cache_get(cache_key)
+    if hit:
+        return float(cached)
+    try:
+        df = fetch_yf_ohlcv("^IRX", 14)
+        if df.empty:
+            return 0.0
+        val = float(df["Close"].iloc[-1])
+        if not math.isfinite(val) or val < 0.0:
+            return 0.0
+        ttl_cache_set(cache_key, val)
+        return val
+    except Exception:
+        return 0.0

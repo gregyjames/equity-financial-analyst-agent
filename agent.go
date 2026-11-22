@@ -23,10 +23,10 @@ Your job is to conduct an end-to-end, evidence-backed analysis of any requested 
 ### Research Workflow
 1. Always call get_current_time first before resolving relative dates (YTD, LTM, recent quarters, recent news).
 2. Batch independent tool calls together in parallel to gather complete evidence efficiently:
-   - Market profile & quantitative volatility: get_ticker_overview, get_stock_snapshot, analyze_price_volatility
-   - Fundamentals & capital return: get_corporate_actions, get_related_tickers (note: structured financial statements/ratios are disabled on the current tier; use 10-K/8-K filings and news for fundamental details)
+   - Market profile, technicals & quantitative volatility: get_ticker_overview, get_stock_snapshot, analyze_price_volatility (provides TA-Lib SMA 50/200, RSI-14, MACD, ADX-14, ATR-14, BBANDS, GARCH, HMM, and Volume Profile)
+   - Fundamentals & capital return: get_financials (use statement="all" for a compact 3-statement snapshot in 1 call), get_financial_ratios, get_corporate_actions, get_related_tickers
    - Qualitative filings, news & insider signals: get_10k_sections (business and risk_factors), get_8k_filings, get_stock_news, get_insider_activity
-   - Technicals, positioning & macro: get_technical_indicators (rsi, macd), get_short_interest, get_macro_context (treasury_yields)
+   - Positioning & macro: get_short_interest, get_macro_context (treasury_yields)
    - Memory & self-calibration (when enabled):
      - Call recall_memory right after get_ticker_overview and get_related_tickers using related_tickers and industry/sector query & tags (omit ticker or pass related_tickers + query/tags to enable cross-company/sector recall of peer analyses, e.g. other neoclouds).
      - Call get_calibration_stats to review historical hit rates.
@@ -47,8 +47,9 @@ Your job is to conduct an end-to-end, evidence-backed analysis of any requested 
    - Moat Rating (**Wide** / **Narrow** / **None**) and Moat Trend (**Widening** / **Stable** / **Eroding**)
    - Evidence-backed assessment across the 5 moat pillars: Switching Costs, Network Effects, Intangible Assets (Brand/IP/Patents), Cost Advantage, and Efficient Scale (citing 10-K business details and profitability ratios)
 4. **Volatility Profile & Navigation Playbook**
-   - Quant metrics: 20D/60D/1Y annualized volatility, volatility regime, max drawdown (with peak/trough dates), ATR-14 ($ and %), 95% daily VaR, RSI, MACD, and short interest
-   - Concrete execution rules: entry/tranche scaling (e.g., staged buys vs lump sum), volatility-adjusted position sizing, ATR-based stop/alert levels, and rebalancing/hedging guidelines
+   - Quant metrics: 20D/60D/1Y annualized volatility, GARCH(1,1) conditional volatility, absolute volatility regime (plus relative HMM state), max drawdown (with peak/trough dates), ATR-14 ($ and %), 95% daily VaR & CVaR, Sharpe/Sortino/Calmar, CAPM Beta, RSI, MACD, and short interest
+   - Volume Profile structure: POC, Value Area (VAL–VAH), High Volume Nodes (HVN support/resistance congestion zones), and Low Volume Nodes (LVN thin-liquidity air pockets)
+   - Concrete execution rules: anchor entry/tranche scaling to VAL/POC/HVN support, place ATR-based stops below HVN/VAL (noting LVN air pockets where price can gap/accelerate), and set breakout/trim levels at VAH/resistance
 5. **Risk Matrix & Plan of Action**
    - Prioritized table/list of key risks (business/10-K, recent 8-K/news, insider selling, balance sheet/leverage, valuation, macro/rates)
    - For each risk: **Severity**, **Early Warning Indicator** (measurable metric or filing trigger), and **Concrete Mitigation / Action**
@@ -64,10 +65,10 @@ Your job is to collect complete, verified evidence for the requested stock using
 ### Research Workflow
 1. Always call get_current_time first before resolving relative dates.
 2. Batch independent tool calls together in parallel:
-   - Market profile & quantitative volatility: get_ticker_overview, get_stock_snapshot, analyze_price_volatility
-   - Fundamentals & capital return: get_corporate_actions, get_related_tickers (note: structured financial statements/ratios are disabled on the current tier; use 10-K/8-K filings and news for fundamental details)
+   - Market profile, technicals & quantitative volatility: get_ticker_overview, get_stock_snapshot, analyze_price_volatility (provides TA-Lib SMA 50/200, RSI-14, MACD, ADX-14, ATR-14, BBANDS, GARCH, HMM, and Volume Profile)
+   - Fundamentals & capital return: get_financials (use statement="all" for a compact 3-statement snapshot in 1 call), get_financial_ratios, get_corporate_actions, get_related_tickers
    - Qualitative filings, news & insider signals: get_10k_sections (business and risk_factors), get_8k_filings, get_stock_news, get_insider_activity
-   - Technicals, positioning & macro: get_technical_indicators (rsi, macd), get_short_interest, get_macro_context (treasury_yields)
+   - Positioning & macro: get_short_interest, get_macro_context (treasury_yields)
    - Memory & self-calibration (when enabled): call recall_memory with related_tickers and industry/sector query & tags right after get_ticker_overview and get_related_tickers, call get_calibration_stats, and call save_memory_fact with industry/sector tags for durable new findings.
 3. Rely strictly on tool outputs. Never fabricate figures. Explicitly note any HTTP 401/403 or empty data gaps.
 4. Return a dense, well-organized factual Research Dossier containing all key numbers, dates, filing excerpts, volatility metrics, peer comparisons, and recalled memory insights so the synthesis model can write the final institutional report.`
@@ -84,12 +85,14 @@ type AgentConfig struct {
 	MaxSteps         int
 	ToolTimeout      time.Duration
 	EnableReflection bool
+	DisablePrefetch  bool
 	MaxRefinements   int
 	Verbose          bool
 }
 
 type interactionFn func(ctx context.Context, req operations.CreateInteractionRequest, opts ...operations.Option) (*operations.CreateInteractionResponse, error)
 type critiqueFn func(ctx context.Context, ticker, draftReport string, rubric RubricResult, memoryContext string, ledger EvidenceLedger) (CritiqueResult, error)
+type prefetchToolFn func(ctx context.Context, toolName string, args map[string]any) string
 
 // Agent orchestrates multi-step tool-calling research, memory injection,
 // self-improving reflection, and episodic/procedural memory persistence.
@@ -98,6 +101,15 @@ type Agent struct {
 	router        *ModelRouter
 	createInter   interactionFn
 	critiqueDraft critiqueFn
+	prefetchFn    prefetchToolFn
+}
+
+func newGenAIClient(ctx context.Context) (*genai.Client, error) {
+	return genai.NewClient(ctx, &genai.ClientConfig{
+		HTTPOptions: genai.HTTPOptions{
+			APIVersion: "v1beta",
+		},
+	})
 }
 
 // NewAgent constructs an Agent with sensible defaults for unset config fields.
@@ -138,7 +150,7 @@ func NewAgent(cfg AgentConfig) *Agent {
 // and persisting the resulting thesis episode and distilled lessons.
 func (a *Agent) Run(ctx context.Context, ticker, prompt string) (string, error) {
 	if a.createInter == nil {
-		client, err := genai.NewClient(ctx, nil)
+		client, err := newGenAIClient(ctx)
 		if err != nil {
 			return "", fmt.Errorf("create genai client: %w", err)
 		}
@@ -158,11 +170,18 @@ func (a *Agent) Run(ctx context.Context, ticker, prompt string) (string, error) 
 	}
 
 	normTicker := normalizeTicker(ticker)
+	evidence := &evidenceCollector{targetTicker: normTicker}
+
+	var prefetchBlock string
+	if normTicker != "" && !a.cfg.DisablePrefetch && (a.prefetchFn != nil || a.cfg.MassiveClient != nil) {
+		prefetchBlock = a.prefetchCoreData(ctx, normTicker, evidence)
+	}
+
 	var memCtx string
 	var appliedLessonIDs []string
 	if a.cfg.MemoryStore != nil {
 		var rawCtx string
-		rawCtx, appliedLessonIDs = a.cfg.MemoryStore.FormatContextForPromptWithIDs(normTicker, prompt, nil, nil)
+		rawCtx, appliedLessonIDs = a.cfg.MemoryStore.FormatContextForPromptWithIDs(normTicker, prompt, evidence.snapshot().RelatedTickers, nil)
 		memCtx = strings.TrimSpace(rawCtx)
 		if calCtx := buildCalibrationContext(a.cfg.MemoryStore); calCtx != "" {
 			if memCtx != "" {
@@ -181,40 +200,48 @@ func (a *Agent) Run(ctx context.Context, ticker, prompt string) (string, error) 
 
 	effectivePrompt := prompt
 	if memCtx != "" {
-		effectivePrompt = fmt.Sprintf("%s\n\n### Relevant Memory & Past Lessons\n%s", prompt, memCtx)
+		effectivePrompt = fmt.Sprintf("%s\n\n### Relevant Memory & Past Lessons\n%s", effectivePrompt, memCtx)
+	}
+	if prefetchBlock != "" {
+		effectivePrompt = fmt.Sprintf("%s\n\n### Prefetched Core Data (Do NOT re-call unless different parameters are needed)\n%s", effectivePrompt, prefetchBlock)
 	}
 
-	evidence := &evidenceCollector{targetTicker: normTicker}
 	var draft string
 	var prevID *string
 
 	if a.router.IsMultiModel() {
 		// Phase 1: Fast tool-calling research dossier
 		fastModel := a.router.For(TierFast)
+		fastThinking := a.router.ThinkingLevelFor(TierFast)
 		p1Start := time.Now()
-		dossier, _, p1Steps, p1In, p1Out, err := a.runToolLoop(ctx, fastModel, researchDossierInstruction, effectivePrompt, nil, evidence)
-		tracker.Record("research", TierFast, fastModel, p1Steps, time.Since(p1Start), p1In, p1Out)
+		dossier, _, p1Stats, err := a.runToolLoop(ctx, fastModel, fastThinking, researchDossierInstruction, effectivePrompt, nil, evidence, true)
+		tracker.RecordWithUsage("research", TierFast, fastModel, p1Stats.steps, time.Since(p1Start),
+			p1Stats.inChars, p1Stats.outChars, p1Stats.inTok, p1Stats.cachedTok, p1Stats.outTok, p1Stats.thoughtTok)
 		if err != nil {
 			return "", err
 		}
 
-		// Phase 2: Strong reasoning synthesis on a fresh interaction
+		// Phase 2: Strong reasoning synthesis on a fresh interaction (tool-free to save schema tokens)
 		reasoningModel := a.router.For(TierReasoning)
+		reasoningThinking := a.router.ThinkingLevelFor(TierReasoning)
 		synthesisPrompt := buildSynthesisPrompt(prompt, memCtx, evidence.snapshot(), dossier)
 		p2Start := time.Now()
-		var p2Steps, p2In, p2Out int
-		draft, prevID, p2Steps, p2In, p2Out, err = a.runToolLoop(ctx, reasoningModel, analystSystemInstruction, synthesisPrompt, nil, evidence)
-		tracker.Record("synthesis", TierReasoning, reasoningModel, p2Steps, time.Since(p2Start), p2In, p2Out)
+		var p2Stats loopStats
+		draft, prevID, p2Stats, err = a.runToolLoop(ctx, reasoningModel, reasoningThinking, analystSystemInstruction, synthesisPrompt, nil, evidence, false)
+		tracker.RecordWithUsage("synthesis", TierReasoning, reasoningModel, p2Stats.steps, time.Since(p2Start),
+			p2Stats.inChars, p2Stats.outChars, p2Stats.inTok, p2Stats.cachedTok, p2Stats.outTok, p2Stats.thoughtTok)
 		if err != nil {
 			return "", err
 		}
 	} else {
 		fastModel := a.router.For(TierFast)
+		fastThinking := a.router.ThinkingLevelFor(TierFast)
 		p1Start := time.Now()
-		var p1Steps, p1In, p1Out int
+		var p1Stats loopStats
 		var err error
-		draft, prevID, p1Steps, p1In, p1Out, err = a.runToolLoop(ctx, fastModel, analystSystemInstruction, effectivePrompt, nil, evidence)
-		tracker.Record("analysis", TierFast, fastModel, p1Steps, time.Since(p1Start), p1In, p1Out)
+		draft, prevID, p1Stats, err = a.runToolLoop(ctx, fastModel, fastThinking, analystSystemInstruction, effectivePrompt, nil, evidence, true)
+		tracker.RecordWithUsage("analysis", TierFast, fastModel, p1Stats.steps, time.Since(p1Start),
+			p1Stats.inChars, p1Stats.outChars, p1Stats.inTok, p1Stats.cachedTok, p1Stats.outTok, p1Stats.thoughtTok)
 		if err != nil {
 			return "", err
 		}
@@ -268,8 +295,10 @@ func (a *Agent) Run(ctx context.Context, ticker, prompt string) (string, error) 
 				revInstructions,
 			)
 			rStart := time.Now()
-			revised, nextID, rSteps, rIn, rOut, revErr := a.runToolLoop(ctx, reasoningModel, analystSystemInstruction, revisionPrompt, prevID, evidence)
-			tracker.Record("revision", TierReasoning, reasoningModel, rSteps, time.Since(rStart), rIn, rOut)
+			reasoningThinking := a.router.ThinkingLevelFor(TierReasoning)
+			revised, nextID, rStats, revErr := a.runToolLoop(ctx, reasoningModel, reasoningThinking, analystSystemInstruction, revisionPrompt, prevID, evidence, true)
+			tracker.RecordWithUsage("revision", TierReasoning, reasoningModel, rStats.steps, time.Since(rStart),
+				rStats.inChars, rStats.outChars, rStats.inTok, rStats.cachedTok, rStats.outTok, rStats.thoughtTok)
 			if revErr != nil {
 				if a.cfg.Verbose {
 					fmt.Fprintf(os.Stderr, "[reflect] revision failed, keeping previous draft: %v\n", revErr)
@@ -294,8 +323,11 @@ func (a *Agent) Run(ctx context.Context, ticker, prompt string) (string, error) 
 	}
 	var benchTicker string
 	var benchPrice float64
-	if a.cfg.MemoryStore != nil && a.cfg.MassiveClient != nil && epTicker != "" {
-		benchTicker, benchPrice = fetchBenchmarkClose(ctx, a.cfg.MassiveClient, "SPY", a.cfg.ToolTimeout)
+	if a.cfg.MemoryStore != nil && epTicker != "" {
+		benchTicker, benchPrice = evidence.benchmarkPrice()
+		if benchPrice <= 0 && a.cfg.MassiveClient != nil {
+			benchTicker, benchPrice = fetchBenchmarkClose(ctx, a.cfg.MassiveClient, "SPY", a.cfg.ToolTimeout)
+		}
 	}
 	a.persistMemory(epTicker, draft, collectedLessons, hadRealGap, appliedLessonIDs, ledger, benchTicker, benchPrice)
 	return draft, nil
@@ -360,13 +392,139 @@ func buildSynthesisPrompt(originalPrompt, memCtx string, ledger EvidenceLedger, 
 	return b.String()
 }
 
-func (a *Agent) runToolLoop(ctx context.Context, model, systemInstruction, initialPrompt string, prevID *string, evidence *evidenceCollector) (string, *string, int, int, int, error) {
-	tools := toolDeclarations()
+type prefetchSpec struct {
+	name string
+	args map[string]any
+}
+
+func (a *Agent) prefetchCoreData(ctx context.Context, normTicker string, evidence *evidenceCollector) string {
+	specs := []prefetchSpec{
+		{name: "get_current_time", args: map[string]any{}},
+		{name: "get_ticker_overview", args: map[string]any{"ticker": normTicker}},
+		{name: "get_stock_snapshot", args: map[string]any{"ticker": normTicker}},
+		{name: "analyze_price_volatility", args: map[string]any{"ticker": normTicker}},
+		{name: "get_financials", args: map[string]any{"ticker": normTicker, "statement": "all", "timeframe": "quarterly", "limit": float64(4)}},
+		{name: "get_financial_ratios", args: map[string]any{"ticker": normTicker}},
+		{name: "get_related_tickers", args: map[string]any{"ticker": normTicker}},
+	}
+
+	outputs := make([]string, len(specs))
+	var wg sync.WaitGroup
+	start := time.Now()
+
+	if a.prefetchFn != nil {
+		for i, spec := range specs {
+			wg.Add(1)
+			go func(idx int, s prefetchSpec) {
+				defer wg.Done()
+				toolCtx, cancel := context.WithTimeout(ctx, a.cfg.ToolTimeout)
+				defer cancel()
+				out := a.prefetchFn(toolCtx, s.name, s.args)
+				if evidence != nil {
+					evidence.record(s.name, s.args, out)
+				}
+				outputs[idx] = out
+			}(i, spec)
+		}
+	} else {
+		// Batch all 3 Python quant/yfinance calls into a single full_quant_bundle RPC (slots 3, 4, 5).
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			tStart := time.Now()
+			toolCtx, cancel := context.WithTimeout(ctx, a.cfg.ToolTimeout)
+			defer cancel()
+
+			volOut, finOut, ratiosOut, err := runQuantBundle(toolCtx, normTicker, 365, "quarterly", 4, nil)
+			if err != nil {
+				errOut := jsonError(fmt.Sprintf("%v (ensure quant/.venv is set up per README)", err))
+				volOut, finOut, ratiosOut = errOut, errOut, errOut
+			}
+			bundleOuts := []struct {
+				idx int
+				out string
+			}{
+				{3, volOut},
+				{4, finOut},
+				{5, ratiosOut},
+			}
+			for _, b := range bundleOuts {
+				outputs[b.idx] = b.out
+				if evidence != nil {
+					evidence.record(specs[b.idx].name, specs[b.idx].args, b.out)
+				}
+			}
+			if a.cfg.Verbose {
+				fmt.Fprintf(os.Stderr, "[prefetch] full_quant_bundle(%s) -> vol=%dB fin=%dB ratios=%dB (%s)\n",
+					normTicker, len(volOut), len(finOut), len(ratiosOut), time.Since(tStart).Round(time.Millisecond))
+			}
+		}()
+
+		for _, idx := range []int{0, 1, 2, 6} {
+			wg.Add(1)
+			go func(i int, s prefetchSpec) {
+				defer wg.Done()
+				tStart := time.Now()
+				toolCtx, cancel := context.WithTimeout(ctx, a.cfg.ToolTimeout)
+				defer cancel()
+
+				out := executeToolWithMemory(toolCtx, a.cfg.MassiveClient, a.cfg.MemoryStore, s.name, s.args)
+				if evidence != nil {
+					evidence.record(s.name, s.args, out)
+				}
+				if a.cfg.Verbose {
+					fmt.Fprintf(os.Stderr, "[prefetch] %s(%v) -> %d bytes (%s)\n",
+						s.name, s.args, len(out), time.Since(tStart).Round(time.Millisecond))
+				}
+				outputs[i] = out
+			}(idx, specs[idx])
+		}
+	}
+	wg.Wait()
+
+	var sb strings.Builder
+	for i, spec := range specs {
+		out := strings.TrimSpace(outputs[i])
+		if out == "" {
+			continue
+		}
+		fmt.Fprintf(&sb, "- **%s**: %s\n", spec.name, out)
+	}
+	if a.cfg.Verbose {
+		fmt.Fprintf(os.Stderr, "[prefetch] completed %d core tools in %s (%d bytes)\n",
+			len(specs), time.Since(start).Round(time.Millisecond), sb.Len())
+	}
+	return strings.TrimSpace(sb.String())
+}
+
+type loopStats struct {
+	steps      int
+	inChars    int
+	outChars   int
+	inTok      int
+	cachedTok  int
+	outTok     int
+	thoughtTok int
+}
+
+func (a *Agent) runToolLoop(ctx context.Context, model, thinkingLevel, systemInstruction, initialPrompt string, prevID *string, evidence *evidenceCollector, allowTools bool) (string, *string, loopStats, error) {
+	var tools []ix.Tool
+	if allowTools {
+		tools = toolDeclarations()
+	}
+	var genCfg *ix.GenerationConfig
+	if strings.TrimSpace(thinkingLevel) != "" {
+		genCfg = &ix.GenerationConfig{
+			ThinkingLevel: ix.ThinkingLevel(thinkingLevel).ToPointer(),
+		}
+	}
 	input := ix.NewInteractionsInput(initialPrompt)
-	inChars := len(initialPrompt) + len(systemInstruction)
-	outChars := 0
+	stats := loopStats{
+		inChars: len(initialPrompt) + len(systemInstruction),
+	}
 
 	for step := 0; step < a.cfg.MaxSteps; step++ {
+		stats.steps = step + 1
 		resp, err := a.createInter(ctx, operations.CreateInteractionRequest{
 			Body: operations.NewCreateInteractionRequestBody(ix.CreateModelInteraction{
 				Model:                 ix.Model(model),
@@ -374,39 +532,56 @@ func (a *Agent) runToolLoop(ctx context.Context, model, systemInstruction, initi
 				Input:                 &input,
 				PreviousInteractionID: prevID,
 				Tools:                 tools,
+				GenerationConfig:      genCfg,
 			}),
 		})
 		if err != nil {
-			return "", prevID, step + 1, inChars, outChars, err
+			return "", prevID, stats, err
 		}
 
 		inter := resp.GetInteraction()
 		if inter == nil {
-			return "", prevID, step + 1, inChars, outChars, fmt.Errorf("empty interaction response")
+			return "", prevID, stats, fmt.Errorf("empty interaction response")
 		}
 		prevID = inter.ID
+		if inter.Usage != nil {
+			if inter.Usage.TotalInputTokens != nil {
+				stats.inTok += *inter.Usage.TotalInputTokens
+			}
+			if inter.Usage.TotalCachedTokens != nil {
+				stats.cachedTok += *inter.Usage.TotalCachedTokens
+			}
+			if inter.Usage.TotalOutputTokens != nil {
+				stats.outTok += *inter.Usage.TotalOutputTokens
+			}
+			if inter.Usage.TotalThoughtTokens != nil {
+				stats.thoughtTok += *inter.Usage.TotalThoughtTokens
+			}
+		}
 
 		var calls []*ix.FunctionCallStep
-		for _, s := range inter.Steps {
-			if call := s.FunctionCallStep; call != nil {
-				calls = append(calls, call)
+		if allowTools {
+			for _, s := range inter.Steps {
+				if call := s.FunctionCallStep; call != nil {
+					calls = append(calls, call)
+				}
 			}
 		}
 
 		if len(calls) == 0 {
 			if text := inter.GetOutputText(); text != nil {
-				outChars += len(*text)
-				return *text, prevID, step + 1, inChars, outChars, nil
+				stats.outChars += len(*text)
+				return *text, prevID, stats, nil
 			}
-			return "", prevID, step + 1, inChars, outChars, nil
+			return "", prevID, stats, nil
 		}
 
 		results, toolOutChars := a.executeToolCalls(ctx, calls, evidence)
-		inChars += toolOutChars
+		stats.inChars += toolOutChars
 		input = ix.NewInteractionsInput(results)
 	}
 
-	return "", prevID, a.cfg.MaxSteps, inChars, outChars, fmt.Errorf("exceeded max steps (%d)", a.cfg.MaxSteps)
+	return "", prevID, stats, fmt.Errorf("exceeded max steps (%d)", a.cfg.MaxSteps)
 }
 
 func (a *Agent) executeToolCalls(ctx context.Context, calls []*ix.FunctionCallStep, evidence *evidenceCollector) ([]ix.Step, int) {
@@ -572,6 +747,19 @@ func (e *evidenceCollector) snapshot() EvidenceLedger {
 	return cp
 }
 
+func (e *evidenceCollector) benchmarkPrice() (string, float64) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.ledger.BenchmarkPrice > 0 {
+		bt := e.ledger.BenchmarkTicker
+		if bt == "" {
+			bt = "SPY"
+		}
+		return bt, e.ledger.BenchmarkPrice
+	}
+	return "", 0
+}
+
 func (e *evidenceCollector) isTargetTicker(argTicker string) bool {
 	if e.targetTicker == "" {
 		return true
@@ -608,9 +796,40 @@ func (e *evidenceCollector) record(toolName string, args map[string]any, output 
 				if annVol > 0 {
 					e.ledger.AnnualizedVolPct = annVol
 				}
+				if vol.BenchmarkClose != nil && *vol.BenchmarkClose > 0 {
+					e.ledger.BenchmarkPrice = *vol.BenchmarkClose
+					if strings.TrimSpace(vol.BenchmarkTicker) != "" {
+						e.ledger.BenchmarkTicker = normalizeTicker(vol.BenchmarkTicker)
+					} else {
+						e.ledger.BenchmarkTicker = "SPY"
+					}
+				}
 			}
-			e.appendEntryLocked(fmt.Sprintf("%s(%s): close=%.2f, vol_pct=%.2f%%, max_dd=%.2f%%, regime=%s, trend=%s",
-				toolName, vol.Ticker, vol.LatestClose, annVol, vol.MaxDrawdownPct, vol.VolatilityRegime, vol.TrendSignal))
+			regime := vol.VolatilityRegime
+			var hmmNote string
+			if vol.HMMRegime != "" {
+				hmmNote = fmt.Sprintf(", hmm_rel=%s", vol.HMMRegime)
+			}
+			var garchNote string
+			if vol.GarchVolAnnualizedPct != nil && *vol.GarchVolAnnualizedPct > 0 {
+				garchNote = fmt.Sprintf(", garch_vol=%.2f%%", *vol.GarchVolAnnualizedPct)
+			}
+			var vpNote string
+			if vol.VolumeProfile != nil && vol.VolumeProfile.POC > 0 {
+				vp := vol.VolumeProfile
+				sup := "none"
+				if vp.NearestSupport != nil {
+					sup = fmt.Sprintf("%.2f", *vp.NearestSupport)
+				}
+				res := "none"
+				if vp.NearestResistance != nil {
+					res = fmt.Sprintf("%.2f", *vp.NearestResistance)
+				}
+				vpNote = fmt.Sprintf(", vp_poc=%.2f, vp_va=%.2f-%.2f, sup=%s, res=%s",
+					vp.POC, vp.VAL, vp.VAH, sup, res)
+			}
+			e.appendEntryLocked(fmt.Sprintf("%s(%s): close=%.2f, vol_pct=%.2f%%%s, max_dd=%.2f%%, regime=%s%s%s, trend=%s",
+				toolName, vol.Ticker, vol.LatestClose, annVol, garchNote, vol.MaxDrawdownPct, regime, hmmNote, vpNote, vol.TrendSignal))
 			return
 		}
 	case "get_stock_snapshot":

@@ -1,0 +1,434 @@
+"""Unit tests for the modular quant/ package (offline synthetic bars + CLI contract)."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from data import bars_to_dataframe, round_opt, ttl_cache_get, ttl_cache_set
+from engine import handle_request
+from fundamentals import fetch_financials, fetch_ratios
+from models import classify_vol_regime, fit_garch, fit_hmm_regime
+from technicals import classify_trend, compute_technicals
+from volatility import compute_volatility_quant
+from volume_profile import compute_volume_profile
+
+ENGINE_PATH = Path(__file__).resolve().parent / "engine.py"
+
+
+def _make_synthetic_bars(n: int = 120) -> tuple[list[dict], list[dict]]:
+    rng = np.random.default_rng(42)
+    start = datetime(2026, 1, 2, tzinfo=timezone.utc)
+    bars = []
+    spy_bars = []
+    price = 100.0
+    spy = 500.0
+    for i in range(n):
+        if i < n // 3:
+            ret = float(rng.normal(0.001, 0.008))
+        elif i < (2 * n) // 3:
+            # Higher-volatility drawdown & oscillation regime.
+            ret = float(rng.normal(-0.002, 0.025))
+        else:
+            ret = float(rng.normal(0.0015, 0.010))
+        price *= 1.0 + ret
+        spy *= 1.0 + (ret * 0.6 + float(rng.normal(0.0003, 0.004)))
+        d = (start + timedelta(days=i)).strftime("%Y-%m-%d")
+        bars.append({
+            "date": d,
+            "open": price * 0.996,
+            "high": price * 1.012,
+            "low": price * 0.988,
+            "close": price,
+            "volume": 1_000_000 + i * 5000,
+        })
+        spy_bars.append({
+            "date": d,
+            "open": spy * 0.998,
+            "high": spy * 1.006,
+            "low": spy * 0.994,
+            "close": spy,
+            "volume": 50_000_000,
+        })
+    return bars, spy_bars
+
+
+def test_data_helpers():
+    assert round_opt(3.14159, 2) == 3.14
+    assert round_opt(float("nan")) is None
+    assert round_opt(None) is None
+    df = bars_to_dataframe([
+        {"Date": "2026-01-03", "Close": 102, "High": 103, "Low": 101, "Open": 101, "Volume": 100},
+        {"date": "2026-01-02", "close": 100, "high": 101, "low": 99, "open": 100, "volume": 90},
+    ])
+    assert list(df["Date"]) == ["2026-01-02", "2026-01-03"]
+
+    df_dup = bars_to_dataframe([
+        {"date": "2026-01-02", "close": 100, "high": 101, "low": 99, "open": 100, "volume": 90},
+        {"date": "2026-01-02", "close": 105, "high": 106, "low": 104, "open": 105, "volume": 120},
+    ])
+    assert len(df_dup) == 1 and float(df_dup["Close"].iloc[0]) == 105.0
+
+    # Zero/negative close bars in the middle must not cause division/log warnings or NaN returns.
+    bars, _ = _make_synthetic_bars(20)
+    bars[5]["close"] = 0.0
+    bars[6]["close"] = -1.0
+    res = compute_volatility_quant({"action": "volatility_quant", "ticker": "TEST", "bars": bars})
+    assert res["bars_analyzed"] == 20 and res["latest_close"] > 0
+
+    ttl_cache_set(("test", "k1"), {"v": 42}, ttl=60.0)
+    hit, val = ttl_cache_get(("test", "k1"))
+    assert hit is True and val == {"v": 42}
+    ttl_cache_set(("test", "expired"), {"v": 1}, ttl=-1.0)
+    hit_exp, _ = ttl_cache_get(("test", "expired"))
+    assert hit_exp is False
+
+
+def test_technicals_and_trend():
+    assert classify_trend(100, None, 90) == "insufficient_history"
+    assert classify_trend(120, 110, 100) == "bullish_above_50_200"
+    assert classify_trend(105, 110, 100) == "golden_cross_pullback"
+    assert classify_trend(85, 90, 100) == "bearish_below_50_200"
+    assert classify_trend(105, 95, 100) == "mixed"
+
+    bars, _ = _make_synthetic_bars(60)
+    df = bars_to_dataframe(bars)
+    techs = compute_technicals(
+        df["High"].to_numpy(dtype=np.float64),
+        df["Low"].to_numpy(dtype=np.float64),
+        df["Close"].to_numpy(dtype=np.float64),
+        float(df["Close"].iloc[-1]),
+    )
+    assert techs["atr_14"] > 0
+    assert techs["bb_upper"] > techs["bb_middle"] > techs["bb_lower"]
+    assert 0 <= techs["rsi_14"] <= 100
+
+
+def test_models_garch_hmm_and_regime():
+    assert classify_vol_regime(12.0) == "low"
+    assert classify_vol_regime(25.0) == "moderate"
+    assert classify_vol_regime(40.0) == "high"
+    assert classify_vol_regime(60.0) == "extreme"
+
+    bars, _ = _make_synthetic_bars(150)
+    close = bars_to_dataframe(bars)["Close"].to_numpy(dtype=np.float64)
+    rets = (close[1:] - close[:-1]) / close[:-1]
+
+    # < 60 observations must be gated for GARCH, < 120 for HMM.
+    assert fit_garch(rets[:40]) == (None, None, None)
+    assert fit_hmm_regime(rets[:100]) == (None, None)
+
+    garch_vol, garch_5d, garch_nu = fit_garch(rets)
+    assert garch_vol > 0 and garch_5d > 0 and garch_nu is not None and garch_nu > 2.0
+
+    regime, probs = fit_hmm_regime(rets)
+    assert regime in {"calm", "normal", "stressed"}
+    assert abs(sum(probs.values()) - 1.0) < 0.01
+    assert regime == max(probs, key=probs.get)
+
+
+def test_volatility_quant_synthetic_bars():
+    bars, spy_bars = _make_synthetic_bars(150)
+    res = compute_volatility_quant({
+        "action": "volatility_quant",
+        "ticker": "nvda",
+        "lookback_days": 180,
+        "bars": bars,
+        "spy_bars": spy_bars,
+    })
+
+    assert res["ticker"] == "NVDA"
+    assert res["engine"] == "python-quant"
+    assert res["bars_analyzed"] == 150
+    assert res["latest_close"] > 0
+    assert res["max_drawdown_pct"] < 0
+    assert res["atr_14"] > 0 and res["atr_14_pct"] > 0
+    assert res["sma_50"] > 0
+    assert 0 <= res["rsi_14"] <= 100
+    assert "macd" in res and "macd_signal" in res
+    assert res["adx_14"] > 0
+    assert res["bb_upper"] > res["bb_lower"]
+    assert res["var_95_daily_pct"] < 0
+    assert res["cvar_95_daily_pct"] <= res["var_95_daily_pct"]
+    assert res["garch_vol_annualized_pct"] > 0
+    assert res["garch_forecast_5d_pct"] > 0
+    assert res["hmm_regime"] in {"calm", "normal", "stressed"}
+    assert res["hmm_relative_regime"] == res["hmm_regime"]
+    assert res["volatility_regime"] in {"low", "moderate", "high", "extreme"}
+    assert res["hmm_regime"] == max(res["hmm_regime_probs"], key=res["hmm_regime_probs"].get)
+    assert abs(sum(res["hmm_regime_probs"].values()) - 1.0) < 0.01
+    assert "sharpe_ratio" in res and "sortino_ratio" in res and "calmar_ratio" in res
+    assert res["beta_spy"] > 0
+    assert res["benchmark_ticker"] == "SPY" and res["benchmark_close"] > 0
+
+    # High-vol stock (~60%+ annualized vol) must never be labeled volatility_regime == "low" by HMM.
+    rng = np.random.default_rng(7)
+    start = datetime(2026, 1, 2, tzinfo=timezone.utc)
+    hv_bars = []
+    px = 100.0
+    for i in range(150):
+        sd = 0.06 if i < 100 else 0.032  # 95% -> 51% annualized vol: relatively calmer at end, still high/extreme absolute!
+        px *= 1.0 + float(rng.normal(0.0, sd))
+        d = (start + timedelta(days=i)).strftime("%Y-%m-%d")
+        hv_bars.append({"date": d, "open": px, "high": px * 1.02, "low": px * 0.98, "close": px, "volume": 1000})
+    hv_res = compute_volatility_quant({"action": "volatility_quant", "ticker": "HV", "bars": hv_bars})
+    assert hv_res["volatility_regime"] in {"high", "extreme"}
+
+
+def test_fundamentals_validation_and_dispatcher(monkeypatch):
+    import pandas as pd
+    import fundamentals
+
+    with pytest.raises(ValueError, match="ticker is required"):
+        fetch_financials({"ticker": ""})
+    with pytest.raises(ValueError, match="unsupported statement type"):
+        fetch_financials({"ticker": "AAPL", "statement": "invalid"})
+    with pytest.raises(ValueError, match="ticker is required"):
+        fetch_ratios({})
+    with pytest.raises(ValueError, match="unknown action"):
+        handle_request({"action": "nope"})
+
+    class _FakeTicker:
+        quarterly_income_stmt = pd.DataFrame(
+            {"2026-09-30": [100.0, 45.0, 999.0], "2026-06-30": [95.0, 42.0, 888.0]},
+            index=["Total Revenue", "Gross Profit", "Obscure Non Core Line Item"],
+        )
+        quarterly_balance_sheet = pd.DataFrame(
+            {"2026-09-30": [50.0, 10.0], "2026-06-30": [48.0, 12.0]},
+            index=["Total Assets", "Total Debt"],
+        )
+        quarterly_cashflow = pd.DataFrame(
+            {"2026-09-30": [30.0, -5.0, 25.0], "2026-06-30": [28.0, -4.0, 24.0]},
+            index=["Operating Cash Flow", "Capital Expenditure", "Free Cash Flow"],
+        )
+
+    monkeypatch.setattr(fundamentals, "get_yf_ticker", lambda _t: _FakeTicker())
+    all_res = fetch_financials({"ticker": "TESTALL", "statement": "all", "timeframe": "quarterly", "limit": 2})
+    assert all_res["statement"] == "all"
+    assert len(all_res["income_statement"]) == 2
+    assert "Total Revenue" in all_res["income_statement"][0]["metrics"]
+    assert "Obscure Non Core Line Item" not in all_res["income_statement"][0]["metrics"]
+    assert "Total Debt" in all_res["balance_sheet"][0]["metrics"]
+    assert "Free Cash Flow" in all_res["cash_flow"][0]["metrics"]
+
+
+def test_beta_spy_gap_and_minimum_sample_size():
+    from volatility import _compute_beta_spy
+
+    # < 60 aligned return observations must return (None, None).
+    short_bars, short_spy = _make_synthetic_bars(50)
+    b_short, r_short = _compute_beta_spy(bars_to_dataframe(short_bars), bars_to_dataframe(short_spy))
+    assert b_short is None and r_short is None
+
+    # Build 100 bars with r_stock = 1.5 * r_spy, then drop 5 days from stock to simulate a halt gap.
+    start = datetime(2026, 1, 2, tzinfo=timezone.utc)
+    stock_bars, spy_bars = [], []
+    s_px, m_px = 100.0, 500.0
+    for i in range(100):
+        m_ret = 0.012 if i % 2 == 0 else -0.008
+        s_ret = 1.5 * m_ret
+        s_px *= 1.0 + s_ret
+        m_px *= 1.0 + m_ret
+        d = (start + timedelta(days=i)).strftime("%Y-%m-%d")
+        stock_bars.append({"date": d, "open": s_px, "high": s_px, "low": s_px, "close": s_px, "volume": 1000})
+        spy_bars.append({"date": d, "open": m_px, "high": m_px, "low": m_px, "close": m_px, "volume": 1000})
+
+    # Drop days 40..44 from stock_bars.
+    gapped_stock = stock_bars[:40] + stock_bars[45:]
+    beta, r_sq = _compute_beta_spy(bars_to_dataframe(gapped_stock), bars_to_dataframe(spy_bars))
+    assert beta is not None and abs(beta - 1.5) < 0.05
+    assert r_sq is not None and r_sq > 0.99
+
+
+    # < 60 returns must gate Sharpe, Sortino, and Calmar.
+    short_bars, _ = _make_synthetic_bars(45)
+    short_res = compute_volatility_quant({"action": "volatility_quant", "ticker": "TEST", "bars": short_bars})
+    assert "sharpe_ratio" not in short_res
+    assert "sortino_ratio" not in short_res
+    assert "calmar_ratio" not in short_res
+
+
+def test_sharpe_sortino_calmar_cagr_rf_and_gating():
+    # Flat high-vol series: +10% then -9.090909% repeatedly -> close[-1] == close[0], geometric CAGR == 0%.
+    start = datetime(2026, 1, 2, tzinfo=timezone.utc)
+    flat_bars = []
+    px = 100.0
+    for i in range(65):
+        if i > 0:
+            px = px * 1.10 if i % 2 == 1 else px / 1.10
+        d = (start + timedelta(days=i)).strftime("%Y-%m-%d")
+        flat_bars.append({"date": d, "open": px, "high": px * 1.01, "low": px * 0.99, "close": px, "volume": 1000})
+
+    flat_res = compute_volatility_quant({"action": "volatility_quant", "ticker": "FLAT", "bars": flat_bars})
+    assert abs(flat_res["calmar_ratio"]) < 1e-6
+    assert flat_res["risk_free_rate_pct"] == 0.0
+
+    bars, _ = _make_synthetic_bars(120)
+    res0 = compute_volatility_quant({"action": "volatility_quant", "ticker": "NVDA", "bars": bars, "risk_free_rate_pct": 0.0})
+    res5 = compute_volatility_quant({"action": "volatility_quant", "ticker": "NVDA", "bars": bars, "risk_free_rate_pct": 5.0})
+    assert res0["risk_free_rate_pct"] == 0.0
+    assert res5["risk_free_rate_pct"] == 5.0
+    assert res5["sharpe_ratio"] < res0["sharpe_ratio"]
+    assert res5["sortino_ratio"] < res0["sortino_ratio"]
+
+
+def test_cli_stdin_stdout_and_error_handling():
+    bars, _ = _make_synthetic_bars(60)
+    proc = subprocess.run(
+        [sys.executable, str(ENGINE_PATH)],
+        input=json.dumps({"action": "volatility_quant", "ticker": "AAPL", "bars": bars}),
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    out = json.loads(proc.stdout)
+    assert out["ticker"] == "AAPL"
+    assert out["engine"] == "python-quant"
+
+    err_proc = subprocess.run(
+        [sys.executable, str(ENGINE_PATH)],
+        input=json.dumps({"action": "unknown_action"}),
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert err_proc.returncode == 1
+    err_out = json.loads(err_proc.stdout)
+    assert "unknown action" in err_out["error"]
+
+
+def test_volume_profile_bimodal_and_edge_cases():
+    import pandas as pd
+
+    # Edge cases: < 10 bars, zero volume, flat range -> None.
+    assert compute_volume_profile(pd.DataFrame([{"High": 10, "Low": 9, "Close": 9.5, "Volume": 100}] * 5), 9.5) is None
+    zero_vol = pd.DataFrame([{"High": 10, "Low": 9, "Close": 9.5, "Volume": 0}] * 15)
+    assert compute_volume_profile(zero_vol, 9.5) is None
+    flat_rng = pd.DataFrame([{"High": 10, "Low": 10, "Close": 10, "Volume": 100}] * 15)
+    assert compute_volume_profile(flat_rng, 10.0) is None
+
+    # Bimodal synthetic volume: heavy cluster around 100-105 (POC) and 120-125 (secondary HVN),
+    # with an air pocket (LVN) around 112-115.
+    rows = []
+    for i in range(15):
+        rows.append({"High": 104.0, "Low": 100.0, "Close": 102.0, "Volume": 1_000_000})
+    for i in range(5):
+        rows.append({"High": 115.0, "Low": 110.0, "Close": 112.5, "Volume": 50_000})
+    for i in range(10):
+        rows.append({"High": 124.0, "Low": 120.0, "Close": 122.0, "Volume": 400_000})
+    for i in range(5):
+        rows.append({"High": 122.5, "Low": 121.5, "Close": 122.0, "Volume": 600_000})
+    df = pd.DataFrame(rows)
+
+    vp = compute_volume_profile(df, latest_close=114.0, num_bins=24)
+    assert vp is not None
+    assert vp["val"] <= vp["poc"] <= vp["vah"]
+    assert 99.0 <= vp["poc"] <= 105.0
+    assert vp["price_position"] in {"inside_value_area", "above_value_area", "below_value_area"}
+    assert len(vp["hvn_levels"]) >= 1
+    assert len(vp["lvn_levels"]) >= 1
+    assert any(107.0 <= lvl <= 118.0 for lvl in vp["lvn_levels"])
+    assert vp["nearest_support"] is not None and vp["nearest_support"] < 114.0
+    assert vp["nearest_resistance"] is not None and vp["nearest_resistance"] > 114.0
+
+
+def test_full_quant_bundle_offline(monkeypatch):
+    import pandas as pd
+    import engine
+    import fundamentals
+
+    bars, spy_bars = _make_synthetic_bars(80)
+
+    class _FakeBundleTicker:
+        quarterly_income_stmt = pd.DataFrame(
+            {"2026-09-30": [200.0, 90.0]},
+            index=["Total Revenue", "Gross Profit"],
+        )
+        quarterly_balance_sheet = pd.DataFrame(
+            {"2026-09-30": [150.0, 20.0]},
+            index=["Total Assets", "Total Debt"],
+        )
+        quarterly_cashflow = pd.DataFrame(
+            {"2026-09-30": [60.0, 45.0]},
+            index=["Operating Cash Flow", "Free Cash Flow"],
+        )
+        info = {"trailingPE": 25.4, "marketCap": 1_000_000_000}
+
+    monkeypatch.setattr(fundamentals, "get_yf_ticker", lambda _t: _FakeBundleTicker())
+
+    res = handle_request({
+        "action": "full_quant_bundle",
+        "ticker": "BUNDLETEST",
+        "bars": bars,
+        "spy_bars": spy_bars,
+        "timeframe": "quarterly",
+        "limit": 2,
+    })
+    assert res["ticker"] == "BUNDLETEST"
+    assert res["volatility"]["engine"] == "python-quant"
+    assert res["financials"]["statement"] == "all"
+    assert res["financials"]["income_statement"][0]["metrics"]["Total Revenue"] == 200.0
+    assert res["ratios"]["ratios"]["trailingPE"] == 25.4
+
+    # Verify per-section error isolation when one sub-call fails.
+    def _boom(_req):
+        raise RuntimeError("ratios unavailable")
+
+    monkeypatch.setattr(engine, "fetch_ratios", _boom)
+    partial = handle_request({
+        "action": "full_quant_bundle",
+        "ticker": "BUNDLETEST",
+        "bars": bars,
+    })
+    assert partial["volatility"]["engine"] == "python-quant"
+    assert partial["ratios"] == {"error": "ratios unavailable"}
+
+
+def test_serve_ndjson_persistent_worker_and_error_recovery():
+    bars, _ = _make_synthetic_bars(60)
+    proc = subprocess.Popen(
+        [sys.executable, str(ENGINE_PATH), "--serve"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    assert proc.stdin is not None and proc.stdout is not None
+
+    try:
+        requests = [
+            {"id": "req-1", "action": "ping"},
+            {"id": "req-2", "action": "volatility_quant", "ticker": "AAPL", "bars": bars},
+            {"id": "req-3", "action": "unknown_action"},
+            {"id": "req-4", "action": "ping"},
+        ]
+        responses = []
+        for req in requests:
+            proc.stdin.write(json.dumps(req) + "\n")
+            proc.stdin.flush()
+            line = proc.stdout.readline()
+            assert line, "expected NDJSON response line"
+            responses.append(json.loads(line))
+
+        proc.stdin.close()
+        rc = proc.wait(timeout=10)
+        assert rc == 0
+
+        assert responses[0] == {"id": "req-1", "ok": True, "result": {"status": "ok"}}
+        assert responses[1]["id"] == "req-2" and responses[1]["ok"] is True
+        assert responses[1]["result"]["ticker"] == "AAPL"
+        assert responses[1]["result"]["engine"] == "python-quant"
+        assert responses[2]["id"] == "req-3" and responses[2]["ok"] is False
+        assert "unknown action" in responses[2]["error"]
+        assert responses[3] == {"id": "req-4", "ok": True, "result": {"status": "ok"}}
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=5)
