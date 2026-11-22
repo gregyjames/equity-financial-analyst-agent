@@ -1187,3 +1187,136 @@ func marshalJSON(v any) string {
 }
 
 func strSliceArg(args map[string]any, key string) []string {
+	if args == nil {
+		return nil
+	}
+	v, ok := args[key]
+	if !ok || v == nil {
+		return nil
+	}
+	switch items := v.(type) {
+	case []string:
+		return items
+	case []any:
+		out := make([]string, 0, len(items))
+		for _, item := range items {
+			if s, ok := item.(string); ok && strings.TrimSpace(s) != "" {
+				out = append(out, strings.TrimSpace(s))
+			}
+		}
+		return out
+	default:
+		return nil
+	}
+}
+
+func floatArg(args map[string]any, key string, def, minVal, maxVal float64) float64 {
+	if args == nil {
+		return def
+	}
+	v, ok := args[key]
+	if !ok || v == nil {
+		return def
+	}
+	var f float64
+	switch val := v.(type) {
+	case float64:
+		f = val
+	case int:
+		f = float64(val)
+	case int64:
+		f = float64(val)
+	default:
+		return def
+	}
+	if f < minVal {
+		return minVal
+	}
+	if f > maxVal {
+		return maxVal
+	}
+	return f
+}
+
+func computeCalibrationSummary(ticker string, episodes []Episode, stats MemoryStats) map[string]any {
+	byRating := make(map[string]*RatingStats)
+	sumReturns := make(map[string]float64)
+	evaluated := 0
+	hits := 0
+	misses := 0
+	neutrals := 0
+
+	for _, ep := range episodes {
+		if ep.EvaluatedAt == nil || ep.ActualReturnPct == nil {
+			continue
+		}
+		evaluated++
+		rating := strings.ToUpper(strings.TrimSpace(ep.Rating))
+		rs, ok := byRating[rating]
+		if !ok {
+			rs = &RatingStats{}
+			byRating[rating] = rs
+		}
+		rs.Total++
+		sumReturns[rating] += *ep.ActualReturnPct
+		switch strings.ToLower(strings.TrimSpace(ep.OutcomeStatus)) {
+		case "hit":
+			rs.Hits++
+			hits++
+		case "miss":
+			rs.Misses++
+			misses++
+		default:
+			rs.Neutrals++
+			neutrals++
+		}
+	}
+
+	finalByRating := make(map[string]RatingStats, len(byRating))
+	for rating, rs := range byRating {
+		if rs.Total > 0 {
+			rs.HitRate = float64(rs.Hits) / float64(rs.Total)
+			rs.AvgReturn = sumReturns[rating] / float64(rs.Total)
+		}
+		finalByRating[rating] = *rs
+	}
+
+	overallHitRate := 0.0
+	if evaluated > 0 {
+		overallHitRate = float64(hits) / float64(evaluated)
+	}
+
+	return map[string]any{
+		"ticker":             ticker,
+		"total_episodes":     len(episodes),
+		"evaluated_episodes": evaluated,
+		"hits":               hits,
+		"misses":             misses,
+		"neutrals":           neutrals,
+		"overall_hit_rate":   overallHitRate,
+		"by_rating":          finalByRating,
+		"memory_stats":       stats,
+	}
+}
+
+func formatAPIResponse(statusCode int, body []byte, err error) string {
+	if err != nil {
+		return jsonError(err.Error())
+	}
+	text := string(body)
+	if len(text) > maxToolResponseBytes {
+		text = text[:maxToolResponseBytes] + "\n... [truncated due to size]"
+	}
+	if statusCode < 200 || statusCode >= 300 {
+		b, _ := json.Marshal(map[string]any{
+			"error":       fmt.Sprintf("HTTP %d", statusCode),
+			"status_code": statusCode,
+			"body":        text,
+		})
+		return string(b)
+	}
+	if text == "" {
+		return "{}"
+	}
+	return text
+}
