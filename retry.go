@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"math"
@@ -9,19 +10,21 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/massive-com/client-go/v3/rest"
 	"github.com/massive-com/client-go/v3/rest/gen"
 )
 
-// RetryConfig configures exponential backoff, jitter, and concurrency limits
-// for Massive REST API requests.
+// RetryConfig configures exponential backoff, jitter, shared cooldown,
+// pacing, and concurrency limits for Massive REST API requests.
 type RetryConfig struct {
 	MaxRetries    int
 	BaseDelay     time.Duration
 	MaxDelay      time.Duration
 	MaxConcurrent int
+	MinInterval   time.Duration
 	Verbose       bool
 	Logf          func(format string, args ...any)
 }
@@ -29,10 +32,11 @@ type RetryConfig struct {
 // DefaultRetryConfig returns production defaults for Massive API rate-limit handling.
 func DefaultRetryConfig(verbose bool) RetryConfig {
 	return RetryConfig{
-		MaxRetries:    4,
-		BaseDelay:     1 * time.Second,
-		MaxDelay:      16 * time.Second,
+		MaxRetries:    6,
+		BaseDelay:     2 * time.Second,
+		MaxDelay:      32 * time.Second,
 		MaxConcurrent: 2,
+		MinInterval:   150 * time.Millisecond,
 		Verbose:       verbose,
 	}
 }
@@ -41,6 +45,10 @@ type retryTransport struct {
 	base http.RoundTripper
 	cfg  RetryConfig
 	sem  chan struct{}
+
+	mu            sync.Mutex
+	cooldownUntil time.Time
+	lastReqAt     time.Time
 }
 
 func newRetryTransport(base http.RoundTripper, cfg RetryConfig) *retryTransport {
@@ -51,10 +59,10 @@ func newRetryTransport(base http.RoundTripper, cfg RetryConfig) *retryTransport 
 		cfg.MaxRetries = 0
 	}
 	if cfg.BaseDelay <= 0 {
-		cfg.BaseDelay = 1 * time.Second
+		cfg.BaseDelay = 2 * time.Second
 	}
 	if cfg.MaxDelay <= 0 {
-		cfg.MaxDelay = 16 * time.Second
+		cfg.MaxDelay = 32 * time.Second
 	}
 	if cfg.MaxDelay < cfg.BaseDelay {
 		cfg.MaxDelay = cfg.BaseDelay
@@ -71,7 +79,8 @@ func newRetryTransport(base http.RoundTripper, cfg RetryConfig) *retryTransport 
 }
 
 // wrapMassiveClientWithRetry injects retryTransport into an existing *rest.Client
-// so all Massive API calls automatically share exponential backoff and concurrency limiting.
+// so all Massive API calls automatically share exponential backoff, global cooldown,
+// pacing, and concurrency limiting.
 func wrapMassiveClientWithRetry(c *rest.Client, cfg RetryConfig) *rest.Client {
 	if c == nil || c.ClientWithResponses == nil {
 		return c
@@ -96,17 +105,8 @@ func wrapMassiveClientWithRetry(c *rest.Client, cfg RetryConfig) *rest.Client {
 func (t *retryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	ctx := req.Context()
 
-	if t.sem != nil {
-		select {
-		case t.sem <- struct{}{}:
-			defer func() { <-t.sem }()
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
-	}
-
 	for attempt := 0; attempt <= t.cfg.MaxRetries; attempt++ {
-		if err := ctx.Err(); err != nil {
+		if err := t.waitGate(ctx); err != nil {
 			return nil, err
 		}
 
@@ -122,7 +122,7 @@ func (t *retryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 			}
 		}
 
-		resp, err := t.base.RoundTrip(attemptReq)
+		resp, err := t.doWithSemaphore(ctx, attemptReq)
 		retryable := false
 		if err != nil {
 			if ctx.Err() == nil {
@@ -137,6 +137,9 @@ func (t *retryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 
 		delay := t.computeDelay(attempt, resp)
+		if resp != nil && resp.StatusCode == http.StatusTooManyRequests {
+			t.setCooldown(delay)
+		}
 		t.logRetry(req, resp, err, delay, attempt+1)
 
 		if resp != nil && resp.Body != nil {
@@ -156,6 +159,59 @@ func (t *retryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	return nil, fmt.Errorf("unreachable retry state")
 }
 
+func (t *retryTransport) doWithSemaphore(ctx context.Context, req *http.Request) (*http.Response, error) {
+	if t.sem != nil {
+		select {
+		case t.sem <- struct{}{}:
+			defer func() { <-t.sem }()
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	return t.base.RoundTrip(req)
+}
+
+func (t *retryTransport) waitGate(ctx context.Context) error {
+	for {
+		t.mu.Lock()
+		now := time.Now()
+		readyAt := t.cooldownUntil
+		if t.cfg.MinInterval > 0 {
+			nextPace := t.lastReqAt.Add(t.cfg.MinInterval)
+			if nextPace.After(readyAt) {
+				readyAt = nextPace
+			}
+		}
+		if !readyAt.After(now) {
+			t.lastReqAt = now
+			t.mu.Unlock()
+			return nil
+		}
+		waitDur := readyAt.Sub(now)
+		t.mu.Unlock()
+
+		timer := time.NewTimer(waitDur)
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		}
+	}
+}
+
+func (t *retryTransport) setCooldown(d time.Duration) {
+	if d <= 0 {
+		return
+	}
+	t.mu.Lock()
+	until := time.Now().Add(d)
+	if until.After(t.cooldownUntil) {
+		t.cooldownUntil = until
+	}
+	t.mu.Unlock()
+}
+
 func isRetryableStatus(code int) bool {
 	switch code {
 	case http.StatusTooManyRequests,
@@ -173,8 +229,8 @@ func (t *retryTransport) computeDelay(attempt int, resp *http.Response) time.Dur
 	if resp != nil {
 		if ra, ok := parseRetryAfter(resp.Header.Get("Retry-After"), time.Now()); ok && ra > 0 {
 			capDelay := t.cfg.MaxDelay
-			if capDelay < 30*time.Second {
-				capDelay = 30 * time.Second
+			if capDelay < 32*time.Second {
+				capDelay = 32 * time.Second
 			}
 			if ra > capDelay {
 				ra = capDelay
@@ -187,7 +243,6 @@ func (t *retryTransport) computeDelay(attempt int, resp *http.Response) time.Dur
 	if exp > float64(t.cfg.MaxDelay) {
 		exp = float64(t.cfg.MaxDelay)
 	}
-	// Apply +/- 20% jitter
 	jitterFactor := 0.8 + 0.4*rand.Float64()
 	delay := time.Duration(exp * jitterFactor)
 	if delay > t.cfg.MaxDelay {

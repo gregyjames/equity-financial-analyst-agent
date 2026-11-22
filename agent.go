@@ -112,7 +112,7 @@ func NewAgent(cfg AgentConfig) *Agent {
 		cfg.MaxSteps = 25
 	}
 	if cfg.ToolTimeout <= 0 {
-		cfg.ToolTimeout = 75 * time.Second
+		cfg.ToolTimeout = 120 * time.Second
 	}
 	if cfg.MaxRefinements < 0 {
 		cfg.MaxRefinements = 0

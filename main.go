@@ -104,7 +104,7 @@ func main() {
 		MassiveClient:    massiveClient,
 		MemoryStore:      store,
 		MaxSteps:         25,
-		ToolTimeout:      75 * time.Second,
+		ToolTimeout:      120 * time.Second,
 		EnableReflection: *reflectFlag,
 		MaxRefinements:   1,
 		Verbose:          *verboseFlag,

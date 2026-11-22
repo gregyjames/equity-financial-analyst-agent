@@ -234,3 +234,67 @@ func TestRetryTransport_ConcurrencySemaphore(t *testing.T) {
 		t.Fatalf("expected max concurrent in-flight <= 2, got %d", got)
 	}
 }
+
+func TestRetryTransport_SharedGlobalCooldown(t *testing.T) {
+	var first429At atomic.Int64
+	var secondReqAt atomic.Int64
+	var reqACount atomic.Int32
+
+	base := roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+		if strings.Contains(r.URL.Path, "/reqA") {
+			if reqACount.Add(1) == 1 {
+				first429At.Store(time.Now().UnixNano())
+				return makeResp(http.StatusTooManyRequests, `{"error":"rate limited"}`, nil), nil
+			}
+			return makeResp(http.StatusOK, `{"ok":"A"}`, nil), nil
+		}
+		secondReqAt.CompareAndSwap(0, time.Now().UnixNano())
+		return makeResp(http.StatusOK, `{"ok":"B"}`, nil), nil
+	})
+
+	client := &http.Client{
+		Transport: newRetryTransport(base, RetryConfig{
+			MaxRetries:    2,
+			BaseDelay:     120 * time.Millisecond,
+			MaxDelay:      200 * time.Millisecond,
+			MaxConcurrent: 2,
+			MinInterval:   5 * time.Millisecond,
+		}),
+	}
+
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		resp, err := client.Get("https://api.massive.com/reqA")
+		if err != nil {
+			t.Errorf("reqA failed: %v", err)
+			return
+		}
+		resp.Body.Close()
+	}()
+
+	// Wait until reqA receives 429 and sets the shared cooldown
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for first429At.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(2 * time.Millisecond)
+	}
+	if first429At.Load() == 0 {
+		t.Fatal("reqA never hit 429")
+	}
+
+	// Small pause so cooldown is active when reqB starts
+	time.Sleep(10 * time.Millisecond)
+	respB, err := client.Get("https://api.massive.com/reqB")
+	if err != nil {
+		t.Fatalf("reqB failed: %v", err)
+	}
+	respB.Body.Close()
+	wg.Wait()
+
+	gap := time.Duration(secondReqAt.Load() - first429At.Load())
+	// BaseDelay 120ms * min jitter 0.8 = 96ms minimum cooldown
+	if gap < 80*time.Millisecond {
+		t.Fatalf("expected reqB to wait for shared cooldown (>=80ms), but hit server after %s", gap)
+	}
+}
