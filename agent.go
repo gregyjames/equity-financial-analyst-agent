@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -163,6 +164,13 @@ func (a *Agent) Run(ctx context.Context, ticker, prompt string) (string, error) 
 		var rawCtx string
 		rawCtx, appliedLessonIDs = a.cfg.MemoryStore.FormatContextForPromptWithIDs(normTicker, prompt, nil, nil)
 		memCtx = strings.TrimSpace(rawCtx)
+		if calCtx := buildCalibrationContext(a.cfg.MemoryStore); calCtx != "" {
+			if memCtx != "" {
+				memCtx += "\n" + calCtx
+			} else {
+				memCtx = calCtx
+			}
+		}
 		for _, lid := range appliedLessonIDs {
 			_ = a.cfg.MemoryStore.IncrementLessonApplied(lid)
 		}
@@ -176,7 +184,7 @@ func (a *Agent) Run(ctx context.Context, ticker, prompt string) (string, error) 
 		effectivePrompt = fmt.Sprintf("%s\n\n### Relevant Memory & Past Lessons\n%s", prompt, memCtx)
 	}
 
-	evidence := &evidenceCollector{}
+	evidence := &evidenceCollector{targetTicker: normTicker}
 	var draft string
 	var prevID *string
 
@@ -242,7 +250,7 @@ func (a *Agent) Run(ctx context.Context, ticker, prompt string) (string, error) 
 				}
 			}
 
-			if !rubric.Passed || (critiqueErr == nil && (!critique.Pass || len(critique.EvidenceMismatches) > 0 || len(critique.AdversarialRisks) > 0)) {
+			if !rubric.Passed || (critiqueErr == nil && (!critique.Pass || len(critique.EvidenceMismatches) > 0)) {
 				hadRealGap = true
 			}
 			if len(critique.Lessons) > 0 {
@@ -280,18 +288,52 @@ func (a *Agent) Run(ctx context.Context, ticker, prompt string) (string, error) 
 	}
 
 	ledger := evidence.snapshot()
+	epTicker := normTicker
+	if epTicker == "" {
+		epTicker = extractTickerFromReport(draft)
+	}
 	var benchTicker string
 	var benchPrice float64
-	if a.cfg.MemoryStore != nil && a.cfg.MassiveClient != nil && normTicker != "" {
-		benchTicker, benchPrice = fetchBenchmarkClose(ctx, a.cfg.MassiveClient, "SPY")
+	if a.cfg.MemoryStore != nil && a.cfg.MassiveClient != nil && epTicker != "" {
+		benchTicker, benchPrice = fetchBenchmarkClose(ctx, a.cfg.MassiveClient, "SPY", a.cfg.ToolTimeout)
 	}
-	a.persistMemory(normTicker, draft, collectedLessons, hadRealGap, appliedLessonIDs, ledger, benchTicker, benchPrice)
+	a.persistMemory(epTicker, draft, collectedLessons, hadRealGap, appliedLessonIDs, ledger, benchTicker, benchPrice)
 	return draft, nil
+}
+
+func buildCalibrationContext(store *MemoryStore) string {
+	if store == nil {
+		return ""
+	}
+	episodes := store.ListEpisodes("")
+	overallHitRate, brierScore, _, byConv := ComputeCalibrationReportStats(episodes)
+	evalCount := 0
+	for _, cs := range byConv {
+		evalCount += cs.Total
+	}
+	if evalCount < 2 {
+		return ""
+	}
+	var overconfident []string
+	for tier, cs := range byConv {
+		if cs.Total > 0 && cs.ImpliedProb-cs.HitRate > 0.20 {
+			overconfident = append(overconfident, fmt.Sprintf("%s (implied %.0f%% vs actual %.0f%% across %d calls)",
+				tier, cs.ImpliedProb*100, cs.HitRate*100, cs.Total))
+		}
+	}
+	sort.Strings(overconfident)
+	line := fmt.Sprintf("Self-Calibration Snapshot (%d evaluated calls): hit rate %.0f%%, Brier score %.3f.",
+		evalCount, overallHitRate*100, brierScore)
+	if len(overconfident) > 0 {
+		line += " Overconfidence warning on: " + strings.Join(overconfident, "; ") + ". Calibrate conviction conservatively."
+	}
+	return line
 }
 
 func buildSynthesisPrompt(originalPrompt, memCtx string, ledger EvidenceLedger, dossier string) string {
 	var b strings.Builder
 	b.WriteString(originalPrompt)
+	b.WriteString("\n\n### Synthesis Directive\nPhase 1 has already gathered tool data into the Grounded Tool Evidence Ledger and Research Dossier below. Synthesize the final 6-section report directly from these verified facts and ONLY call tools if a critical figure is missing or unverified.")
 	if memCtx != "" {
 		b.WriteString("\n\n### Relevant Memory & Past Lessons\n")
 		b.WriteString(memCtx)
@@ -420,6 +462,9 @@ func (a *Agent) persistMemory(
 
 	var episodeID string
 	snap := ExtractThesisSnapshot(ticker, report)
+	if snap.Price <= 0 && ledger.LatestPrice > 0 {
+		snap.Price = ledger.LatestPrice
+	}
 	epTicker := normalizeTicker(snap.Ticker)
 	if epTicker == "" {
 		epTicker = ticker
@@ -434,6 +479,7 @@ func (a *Agent) persistMemory(
 			ThesisSummary:    snap.ThesisSummary,
 			Sector:           snap.Sector,
 			Tags:             snap.Tags,
+			RelatedTickers:   ledger.RelatedTickers,
 			Catalysts:        snap.Catalysts,
 			RiskTriggers:     snap.RiskTriggers,
 			BenchmarkTicker:  benchTicker,
@@ -508,8 +554,9 @@ func rubricRevisionPrompt(r RubricResult) string {
 }
 
 type evidenceCollector struct {
-	mu     sync.Mutex
-	ledger EvidenceLedger
+	mu           sync.Mutex
+	targetTicker string
+	ledger       EvidenceLedger
 }
 
 func (e *evidenceCollector) snapshot() EvidenceLedger {
@@ -519,7 +566,18 @@ func (e *evidenceCollector) snapshot() EvidenceLedger {
 	if len(e.ledger.Entries) > 0 {
 		cp.Entries = append([]string(nil), e.ledger.Entries...)
 	}
+	if len(e.ledger.RelatedTickers) > 0 {
+		cp.RelatedTickers = append([]string(nil), e.ledger.RelatedTickers...)
+	}
 	return cp
+}
+
+func (e *evidenceCollector) isTargetTicker(argTicker string) bool {
+	if e.targetTicker == "" {
+		return true
+	}
+	t := normalizeTicker(argTicker)
+	return t == "" || t == e.targetTicker
 }
 
 func (e *evidenceCollector) record(toolName string, args map[string]any, output string) {
@@ -529,60 +587,97 @@ func (e *evidenceCollector) record(toolName string, args map[string]any, output 
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
+	argTicker := strArg(args, "ticker")
+	matchesTarget := e.isTargetTicker(argTicker)
+
 	switch toolName {
 	case "analyze_price_volatility":
 		var vol volatilityReport
 		if err := json.Unmarshal([]byte(output), &vol); err == nil && vol.LatestClose > 0 {
-			e.ledger.LatestPrice = vol.LatestClose
+			var annVol float64
 			switch {
 			case vol.AnnualizedVol20DPct != nil && *vol.AnnualizedVol20DPct > 0:
-				e.ledger.AnnualizedVolPct = *vol.AnnualizedVol20DPct
+				annVol = *vol.AnnualizedVol20DPct
 			case vol.AnnualizedVol60DPct != nil && *vol.AnnualizedVol60DPct > 0:
-				e.ledger.AnnualizedVolPct = *vol.AnnualizedVol60DPct
+				annVol = *vol.AnnualizedVol60DPct
 			case vol.AnnualizedVolFullPct != nil && *vol.AnnualizedVolFullPct > 0:
-				e.ledger.AnnualizedVolPct = *vol.AnnualizedVolFullPct
+				annVol = *vol.AnnualizedVolFullPct
+			}
+			if e.isTargetTicker(vol.Ticker) {
+				e.ledger.LatestPrice = vol.LatestClose
+				if annVol > 0 {
+					e.ledger.AnnualizedVolPct = annVol
+				}
 			}
 			e.appendEntryLocked(fmt.Sprintf("%s(%s): close=%.2f, vol_pct=%.2f%%, max_dd=%.2f%%, regime=%s, trend=%s",
-				toolName, vol.Ticker, vol.LatestClose, e.ledger.AnnualizedVolPct, vol.MaxDrawdownPct, vol.VolatilityRegime, vol.TrendSignal))
+				toolName, vol.Ticker, vol.LatestClose, annVol, vol.MaxDrawdownPct, vol.VolatilityRegime, vol.TrendSignal))
 			return
 		}
 	case "get_stock_snapshot":
-		var snap struct {
-			Ticker *struct {
-				Day *struct {
+		if matchesTarget {
+			var snap struct {
+				Ticker *struct {
+					Day *struct {
+						C float64 `json:"c"`
+					} `json:"day"`
+					PrevDay *struct {
+						C float64 `json:"c"`
+					} `json:"prevDay"`
+				} `json:"ticker"`
+				Results []struct {
 					C float64 `json:"c"`
-				} `json:"day"`
-				PrevDay *struct {
-					C float64 `json:"c"`
-				} `json:"prevDay"`
-			} `json:"ticker"`
-			Results []struct {
-				C float64 `json:"c"`
-			} `json:"results"`
-		}
-		if err := json.Unmarshal([]byte(output), &snap); err == nil {
-			var price float64
-			if snap.Ticker != nil {
-				if snap.Ticker.Day != nil && snap.Ticker.Day.C > 0 {
-					price = snap.Ticker.Day.C
-				} else if snap.Ticker.PrevDay != nil && snap.Ticker.PrevDay.C > 0 {
-					price = snap.Ticker.PrevDay.C
-				}
-			} else if len(snap.Results) > 0 && snap.Results[0].C > 0 {
-				price = snap.Results[0].C
+				} `json:"results"`
 			}
-			if price > 0 && e.ledger.LatestPrice == 0 {
-				e.ledger.LatestPrice = price
+			if err := json.Unmarshal([]byte(output), &snap); err == nil {
+				var price float64
+				if snap.Ticker != nil {
+					if snap.Ticker.Day != nil && snap.Ticker.Day.C > 0 {
+						price = snap.Ticker.Day.C
+					} else if snap.Ticker.PrevDay != nil && snap.Ticker.PrevDay.C > 0 {
+						price = snap.Ticker.PrevDay.C
+					}
+				} else if len(snap.Results) > 0 && snap.Results[0].C > 0 {
+					price = snap.Results[0].C
+				}
+				if price > 0 && e.ledger.LatestPrice == 0 {
+					e.ledger.LatestPrice = price
+				}
 			}
 		}
 	case "get_ticker_overview":
-		var ov struct {
-			Results *struct {
-				MarketCap float64 `json:"market_cap"`
-			} `json:"results"`
+		if matchesTarget {
+			var ov struct {
+				Results *struct {
+					MarketCap float64 `json:"market_cap"`
+				} `json:"results"`
+			}
+			if err := json.Unmarshal([]byte(output), &ov); err == nil && ov.Results != nil && ov.Results.MarketCap > 0 {
+				e.ledger.MarketCap = ov.Results.MarketCap
+			}
 		}
-		if err := json.Unmarshal([]byte(output), &ov); err == nil && ov.Results != nil && ov.Results.MarketCap > 0 {
-			e.ledger.MarketCap = ov.Results.MarketCap
+	case "get_related_tickers":
+		if matchesTarget {
+			var rel struct {
+				Results []struct {
+					Ticker string `json:"ticker"`
+				} `json:"results"`
+			}
+			if err := json.Unmarshal([]byte(output), &rel); err == nil && len(rel.Results) > 0 {
+				seen := make(map[string]struct{}, len(e.ledger.RelatedTickers))
+				for _, rt := range e.ledger.RelatedTickers {
+					seen[rt] = struct{}{}
+				}
+				for _, item := range rel.Results {
+					nt := normalizeTicker(item.Ticker)
+					if nt == "" || nt == e.targetTicker {
+						continue
+					}
+					if _, ok := seen[nt]; !ok {
+						seen[nt] = struct{}{}
+						e.ledger.RelatedTickers = append(e.ledger.RelatedTickers, nt)
+					}
+				}
+			}
 		}
 	}
 
@@ -601,11 +696,14 @@ func (e *evidenceCollector) appendEntryLocked(entry string) {
 	e.ledger.Entries = append(e.ledger.Entries, entry)
 }
 
-func fetchBenchmarkClose(ctx context.Context, c *rest.Client, ticker string) (string, float64) {
+func fetchBenchmarkClose(ctx context.Context, c *rest.Client, ticker string, timeout time.Duration) (string, float64) {
 	if c == nil || ticker == "" {
 		return "", 0
 	}
-	bCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	if timeout < 30*time.Second {
+		timeout = 30 * time.Second
+	}
+	bCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	resp, err := c.GetPreviousStocksAggregatesWithResponse(
 		bCtx,

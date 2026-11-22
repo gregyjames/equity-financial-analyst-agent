@@ -4,11 +4,11 @@ NOTE: Not Actively Reading the code here. I picked up *An Illustrated Guide to A
 
 An autonomous, self-improving equity research and risk analysis agent in Go powered by [`google.golang.org/genai`](https://pkg.go.dev/google.golang.org/genai) and [`github.com/massive-com/client-go/v3`](https://github.com/massive-com/client-go/v3).
 
-It conducts end-to-end institutional equity research using 21 live market, SEC filing, quantitative volatility, and persistent memory tools—grounded by an evidence ledger, adversarial self-critique, and benchmark-adjusted outcome calibration.
+It conducts end-to-end institutional equity research using 19 active live market, SEC filing, quantitative volatility, and persistent memory tools (with 2 additional tier-gated fundamental tools commented out for easy opt-in)—grounded by an evidence ledger, adversarial self-critique, and benchmark-adjusted outcome calibration.
 
 ## Highlights
 
-- **21 Parallel Tools + Deterministic Quant Engine**: Combines Massive REST market/fundamental/SEC/macro endpoints with a local `analytics.go` engine (20D/60D/1Y annualized volatility, volatility regime, max drawdown, ATR-14, SMA 50/200 trend signal, and 95% daily VaR) and 4 memory/calibration tools.
+- **19 Active Parallel Tools + Deterministic Quant Engine**: Combines Massive REST market/SEC/macro endpoints (wrapped with exponential backoff, jitter, shared `429` cooldown, and concurrency semaphore in `retry.go`) with a local `analytics.go` engine (20D/60D/1Y annualized volatility, volatility regime, max drawdown, ATR-14, SMA 50/200 trend signal, and 95% daily VaR) and 4 memory/calibration tools.
 - **3-Tier Local-First Memory (`A-MEM` + `FinMem` + `HippoRAG`)**: JSON-persisted `.agent_memory/` store (`episodes.json`, `facts.json`, `lessons.json`) with category-specific temporal decay, bidirectional A-MEM associative fact linking, 1-hop graph boost, and **cross-ticker / peer / sector recall** (e.g., recalling prior neocloud analyses when researching a peer).
 - **Tool-Grounded Adversarial Critique & Outcome Calibration**:
   - Captures a thread-safe `EvidenceLedger` during tool execution and verifies draft figures against it (`EvaluateReportRubricWithEvidence`).
@@ -25,7 +25,7 @@ flowchart TD
     CLI -->|"-review-outcomes"| Calibrate["Outcome Calibration (ReviewPastOutcomesWithLLM)"]
 
     Agent -->|"Inject Context + Applied Lesson IDs"| Mem[("3-Tier MemoryStore (.agent_memory/)\nepisodes.json | facts.json | lessons.json")]
-    Agent -->|"Phase 1: TierFast Research Loop"| Tools["21 Parallel Tools (tools.go)"]
+    Agent -->|"Phase 1: TierFast Research Loop"| Tools["19 Active Parallel Tools (tools.go)"]
     Tools --> Massive["Massive REST API (Market, SEC, Macro)"]
     Tools --> Quant["Quant Engine (analytics.go)"]
     Tools --> Mem
@@ -106,22 +106,22 @@ go build -o gemini-agent .
 | `-no-memory` | `false` | Disable persistent agent memory |
 | `-reflect` | `true` | Enable self-improving rubric, evidence, and adversarial critique pass |
 | `-review-outcomes` | `false` | Evaluate past `BUY`/`HOLD`/`SELL` episodes against live prices & `SPY` alpha and print calibration summary |
+| `-min-age` | `24h` | Minimum age of episodes before outcome calibration (e.g., `24h`, `168h`) |
 | `-model` | `""` | Default Gemini model (overrides `GEMINI_MODEL`, defaults to `gemini-2.5-flash`) |
 | `-fast-model` | `""` | Fast/low-cost model for Phase 1 tool-calling research (overrides `GEMINI_FAST_MODEL`) |
 | `-reasoning-model` | `""` | Strong reasoning model for Phase 2 synthesis & revisions (overrides `GEMINI_REASONING_MODEL`) |
 | `-critic-model` | `""` | Model for adversarial critique & causal post-mortems (overrides `GEMINI_CRITIC_MODEL`) |
 
-## Tools (21 Total)
+## Tools (19 Active / 21 Total)
 
 ### Core Market & Fundamentals
 - `get_current_time` — Current UTC time in RFC3339 format
 - `get_ticker_overview` — Company profile, market cap, shares outstanding, and sector details
 - `get_stock_price_history` — Historical OHLCV aggregate bars over a date range
 - `get_stock_snapshot` — Latest market snapshot (with automatic fallback to previous-day bar on lower tiers)
-- `get_financials` — Quarterly, annual, or TTM income statements, balance sheets, and cash flow statements
-- `get_financial_ratios` — Valuation, profitability, liquidity, and leverage ratios
 - `get_stock_news` — Recent news articles, summaries, and sentiment
 - `get_related_tickers` — Peer/related company tickers
+- *(Tier-gated / commented out by default for HTTP 403 plans)*: `get_financials`, `get_financial_ratios` (uncomment in `tools.go` when upgraded)
 
 ### Qualitative & SEC Filings
 - `get_10k_sections` — Plain-text extracts from annual 10-K filings (Business, Risk Factors)
@@ -140,7 +140,7 @@ go build -o gemini-agent .
 - `recall_memory` — Retrieve relevant past episodes, semantic facts, and procedural lessons (supports `related_tickers` and sector/industry `query`/`tags` for cross-company recall)
 - `save_memory_fact` — Persist a durable semantic fact (`moat`, `risk`, `valuation`, `catalyst`, `macro`) with industry/sector tags
 - `save_lesson` — Persist a reusable procedural analytical rule or heuristic
-- `get_calibration_stats` — Retrieve historical thesis hit rate and average return by rating
+- `get_calibration_stats` — Retrieve historical thesis hit rate, Brier score, per-conviction stats, and average return by rating
 
 ## Required 6-Section Report Format
 
@@ -161,9 +161,10 @@ Every `-ticker` analysis outputs a structured Markdown report containing:
 | `model_router.go` | `ModelRouter` tier fallback chains (`TierFast`, `TierReasoning`, `TierCritic`) and `PhaseTracker` telemetry |
 | `memory.go` | Thread-safe, atomic JSON `MemoryStore` (episodic, semantic with A-MEM links, procedural with Laplace utility & deprecation) |
 | `feedback.go` | `EvaluateReportRubricWithEvidence`, `CritiqueAndDistillWithEvidence`, `ExtractThesisSnapshot`, `ReviewPastOutcomesWithLLM` |
-| `tools.go` | 21 LLM tool declarations and execution handlers |
+| `tools.go` | 19 active LLM tool declarations (plus 2 commented-out tier-gated declarations) and execution handlers |
+| `retry.go` | Massive API `http.RoundTripper` with exponential backoff, jitter, shared `429` cooldown, pacing, and concurrency semaphore |
 | `analytics.go` | Local quantitative volatility, drawdown, ATR-14, SMA, and 95% VaR calculations |
-| `*_test.go` | Unit tests (`agent_test.go`, `analytics_test.go`, `feedback_test.go`, `memory_test.go`, `model_router_test.go`, `tools_test.go`) |
+| `*_test.go` | Unit tests (`agent_test.go`, `analytics_test.go`, `feedback_test.go`, `memory_test.go`, `model_router_test.go`, `retry_test.go`, `tools_test.go`) |
 
 ## Testing
 

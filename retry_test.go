@@ -9,6 +9,9 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/massive-com/client-go/v3/rest"
+	"github.com/massive-com/client-go/v3/rest/gen"
 )
 
 type roundTripperFunc func(*http.Request) (*http.Response, error)
@@ -296,5 +299,24 @@ func TestRetryTransport_SharedGlobalCooldown(t *testing.T) {
 	// BaseDelay 120ms * min jitter 0.8 = 96ms minimum cooldown
 	if gap < 80*time.Millisecond {
 		t.Fatalf("expected reqB to wait for shared cooldown (>=80ms), but hit server after %s", gap)
+	}
+}
+
+func TestWrapMassiveClientWithRetry_InstallsTransport(t *testing.T) {
+	c := wrapMassiveClientWithRetry(rest.NewWithOptions("test-key"), DefaultRetryConfig(false))
+	genClient, ok := c.ClientWithResponses.ClientInterface.(*gen.Client)
+	if !ok || genClient == nil {
+		t.Fatalf("expected *gen.Client, got %T", c.ClientWithResponses.ClientInterface)
+	}
+	hc, ok := genClient.Client.(*http.Client)
+	if !ok || hc == nil {
+		t.Fatalf("expected *http.Client, got %T", genClient.Client)
+	}
+	rt, ok := hc.Transport.(*retryTransport)
+	if !ok || rt == nil {
+		t.Fatalf("expected *retryTransport installed on gen.Client, got %T", hc.Transport)
+	}
+	if rt.cfg.MaxRetries != 6 || rt.cfg.BaseDelay != 2*time.Second || rt.cfg.MaxDelay != 32*time.Second {
+		t.Fatalf("unexpected retry config: %+v", rt.cfg)
 	}
 }

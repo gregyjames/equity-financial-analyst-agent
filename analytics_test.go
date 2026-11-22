@@ -108,3 +108,58 @@ func TestClassifyVolatilityRegime(t *testing.T) {
 		})
 	}
 }
+
+func TestClassifyTrendAndLongHistory(t *testing.T) {
+	if got := classifyTrend(100, nil, floatPtr(90)); got != "insufficient_history" {
+		t.Errorf("expected insufficient_history, got %q", got)
+	}
+	if got := classifyTrend(120, floatPtr(110), floatPtr(100)); got != "bullish_above_50_200" {
+		t.Errorf("expected bullish_above_50_200, got %q", got)
+	}
+	if got := classifyTrend(105, floatPtr(110), floatPtr(100)); got != "golden_cross_pullback" {
+		t.Errorf("expected golden_cross_pullback, got %q", got)
+	}
+	if got := classifyTrend(85, floatPtr(90), floatPtr(100)); got != "bearish_below_50_200" {
+		t.Errorf("expected bearish_below_50_200, got %q", got)
+	}
+	if got := classifyTrend(105, floatPtr(95), floatPtr(100)); got != "mixed" {
+		t.Errorf("expected mixed, got %q", got)
+	}
+
+	// >= 253 bars to exercise SMA200, 1Y return, and periodLow when bars[0].Low == 0.
+	start := time.Date(2025, 1, 2, 0, 0, 0, 0, time.UTC)
+	bars := make([]priceBar, 0, 260)
+	price := 100.0
+	for i := range 260 {
+		price *= 1.001
+		low := price * 0.99
+		if i == 0 {
+			low = 0 // Verify zero low on first bar does not stick periodLow at 0.
+		}
+		bars = append(bars, priceBar{
+			Date:   start.AddDate(0, 0, i).Format("2006-01-02"),
+			Open:   price * 0.995,
+			High:   price * 1.01,
+			Low:    low,
+			Close:  price,
+			Volume: 1_000_000,
+		})
+	}
+
+	rep, err := computeVolatilityMetrics("LONG", bars)
+	if err != nil {
+		t.Fatalf("computeVolatilityMetrics 260 bars failed: %v", err)
+	}
+	if rep.PeriodLow <= 0 {
+		t.Fatalf("expected positive PeriodLow even when bars[0].Low==0, got %v", rep.PeriodLow)
+	}
+	if rep.SMA200 == nil || *rep.SMA200 <= 0 {
+		t.Fatalf("expected SMA200 populated for 260 bars, got %v", rep.SMA200)
+	}
+	if rep.ReturnsPct.OneYear == nil || *rep.ReturnsPct.OneYear <= 0 {
+		t.Fatalf("expected positive 1Y return for 260 bars, got %v", rep.ReturnsPct.OneYear)
+	}
+	if rep.TrendSignal != "bullish_above_50_200" {
+		t.Fatalf("expected bullish_above_50_200, got %q", rep.TrendSignal)
+	}
+}

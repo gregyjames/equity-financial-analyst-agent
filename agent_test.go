@@ -121,16 +121,24 @@ func TestAgentRun_ToolLoopAndMemoryPersistence(t *testing.T) {
 			}
 			return textInteractionResponse("inter-2", sampleCompleteReport), nil
 		}
+		if step == 3 {
+			return textInteractionResponse("inter-3", sampleCompleteReport), nil
+		}
 		t.Fatalf("unexpected interaction step %d", step)
 		return nil, nil
 	}
+	critiqueStep := 0
 	agent.critiqueDraft = func(ctx context.Context, ticker, draftReport string, rubric RubricResult, memoryContext string, ledger EvidenceLedger) (CritiqueResult, error) {
-		return CritiqueResult{
-			Pass:             true,
-			Score:            95,
-			AdversarialRisks: []string{"Watch China tariff exposure."},
-			Lessons:          []string{"Always verify FCF conversion alongside net income."},
-		}, nil
+		critiqueStep++
+		if critiqueStep == 1 {
+			return CritiqueResult{
+				Pass:               false,
+				Score:              75,
+				EvidenceMismatches: []string{"Verify FCF figure against 10-K."},
+				Lessons:            []string{"Always verify FCF conversion alongside net income."},
+			}, nil
+		}
+		return CritiqueResult{Pass: true, Score: 96}, nil
 	}
 
 	out, err := agent.Run(context.Background(), "aapl", "Analyze AAPL")
@@ -154,7 +162,7 @@ func TestAgentRun_ToolLoopAndMemoryPersistence(t *testing.T) {
 
 	lessons := store.ListLessons("AAPL")
 	if len(lessons) != 1 {
-		t.Fatalf("expected 1 AAPL-scoped distilled lesson to be persisted when adversarial gap was flagged, got %d", len(lessons))
+		t.Fatalf("expected 1 AAPL-scoped distilled lesson to be persisted when real gap was flagged, got %d", len(lessons))
 	}
 	for _, l := range lessons {
 		if l.Source == "critique" && l.Confidence > 0.45 {
@@ -180,10 +188,13 @@ func TestAgentRun_EchoGapSkipsLessonWithoutRealGap(t *testing.T) {
 		return textInteractionResponse("draft-ok", sampleCompleteReport), nil
 	}
 	agent.critiqueDraft = func(ctx context.Context, ticker, draftReport string, rubric RubricResult, memoryContext string, ledger EvidenceLedger) (CritiqueResult, error) {
+		// Even when AdversarialRisks is populated, Pass=true and no rubric/evidence gaps
+		// must NOT bypass the Echo Gap guard.
 		return CritiqueResult{
-			Pass:    true,
-			Score:   98,
-			Lessons: []string{"Generic unverified self-praise lesson."},
+			Pass:             true,
+			Score:            98,
+			AdversarialRisks: []string{"Monitor macro rate sensitivity."},
+			Lessons:          []string{"Generic unverified self-praise lesson."},
 		}, nil
 	}
 
@@ -196,10 +207,15 @@ func TestAgentRun_EchoGapSkipsLessonWithoutRealGap(t *testing.T) {
 	}
 }
 
-func TestEvidenceCollector_CapturesPriceVolAndMarketCap(t *testing.T) {
-	ec := &evidenceCollector{}
-	ec.record("analyze_price_volatility", map[string]any{"ticker": "NVDA"}, `{"ticker":"NVDA","latest_close":135.50,"annualized_vol_20d_pct":48.2,"max_drawdown_pct":-18.4,"volatility_regime":"high","trend_signal":"bullish_above_50_200"}`)
-	ec.record("get_ticker_overview", map[string]any{"ticker": "NVDA"}, `{"results":{"market_cap":3300000000000}}`)
+func TestEvidenceCollector_CapturesPriceVolMarketCapAndIgnoresPeers(t *testing.T) {
+	ec := &evidenceCollector{targetTicker: "NBIS"}
+	// Peer ticker lookup must NOT overwrite target scalar anchors
+	ec.record("analyze_price_volatility", map[string]any{"ticker": "CRWV"}, `{"ticker":"CRWV","latest_close":52.00,"annualized_vol_20d_pct":75.0,"max_drawdown_pct":-30.0,"volatility_regime":"extreme","trend_signal":"mixed"}`)
+	ec.record("get_ticker_overview", map[string]any{"ticker": "CRWV"}, `{"results":{"market_cap":25000000000}}`)
+	// Target ticker lookups update scalar anchors and related tickers
+	ec.record("analyze_price_volatility", map[string]any{"ticker": "NBIS"}, `{"ticker":"NBIS","latest_close":135.50,"annualized_vol_20d_pct":48.2,"max_drawdown_pct":-18.4,"volatility_regime":"high","trend_signal":"bullish_above_50_200"}`)
+	ec.record("get_ticker_overview", map[string]any{"ticker": "NBIS"}, `{"results":{"market_cap":3300000000000}}`)
+	ec.record("get_related_tickers", map[string]any{"ticker": "NBIS"}, `{"results":[{"ticker":"CRWV"},{"ticker":"SMCI"}]}`)
 
 	snap := ec.snapshot()
 	if snap.LatestPrice != 135.50 {
@@ -211,8 +227,11 @@ func TestEvidenceCollector_CapturesPriceVolAndMarketCap(t *testing.T) {
 	if snap.MarketCap != 3300000000000 {
 		t.Errorf("expected MarketCap 3.3e12, got %.0f", snap.MarketCap)
 	}
-	if len(snap.Entries) != 2 {
-		t.Errorf("expected 2 evidence entries, got %d", len(snap.Entries))
+	if len(snap.RelatedTickers) != 2 || snap.RelatedTickers[0] != "CRWV" || snap.RelatedTickers[1] != "SMCI" {
+		t.Errorf("expected RelatedTickers [CRWV SMCI], got %v", snap.RelatedTickers)
+	}
+	if len(snap.Entries) != 5 {
+		t.Errorf("expected 5 evidence entries, got %d", len(snap.Entries))
 	}
 }
 
@@ -352,6 +371,74 @@ func TestMemoryToolsExecution(t *testing.T) {
 	}
 	if statsPayload["hits"] != float64(1) {
 		t.Fatalf("expected 1 hit in calibration stats, got %v", statsPayload)
+	}
+	if _, ok := statsPayload["brier_score"]; !ok {
+		t.Fatalf("expected brier_score in calibration stats, got %v", statsPayload)
+	}
+	if _, ok := statsPayload["by_conviction"]; !ok {
+		t.Fatalf("expected by_conviction in calibration stats, got %v", statsPayload)
+	}
+
+	// Verify save_lesson sets Source: "manual"
+	nvdaLessons := store.ListLessons("NVDA")
+	if len(nvdaLessons) != 1 || nvdaLessons[0].Source != "manual" {
+		t.Fatalf("expected manual source on save_lesson, got %+v", nvdaLessons)
+	}
+
+	// Verify save_memory_fact allows empty ticker for category=="macro" and defaults to "MACRO"
+	macroOut := executeToolWithMemory(ctx, nil, store, "save_memory_fact", map[string]any{
+		"category": "macro",
+		"content":  "10Y US Treasury yield rose above 4.5%",
+	})
+	var macroFact SemanticFact
+	if err := json.Unmarshal([]byte(macroOut), &macroFact); err != nil {
+		t.Fatalf("unmarshal macro save_memory_fact: %v (%s)", err, macroOut)
+	}
+	if macroFact.Ticker != "MACRO" {
+		t.Fatalf("expected macro fact ticker MACRO, got %q", macroFact.Ticker)
+	}
+}
+
+func TestAgentRun_InjectsCalibrationOverconfidenceWarning(t *testing.T) {
+	store, err := NewMemoryStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewMemoryStore: %v", err)
+	}
+	for i := 0; i < 2; i++ {
+		ep, err := store.RecordEpisode(Episode{
+			Ticker:          "MSFT",
+			Timestamp:       time.Now().UTC().Add(-48 * time.Hour),
+			Rating:          "BUY",
+			Conviction:      "High",
+			PriceAtAnalysis: 400.0,
+		})
+		if err != nil {
+			t.Fatalf("RecordEpisode: %v", err)
+		}
+		if err := store.UpdateEpisodeOutcome(ep.ID, time.Now().UTC(), 350.0, -12.5, "miss"); err != nil {
+			t.Fatalf("UpdateEpisodeOutcome: %v", err)
+		}
+	}
+
+	var capturedPrompt string
+	agent := NewAgent(AgentConfig{
+		MemoryStore:      store,
+		MaxSteps:         5,
+		ToolTimeout:      5 * time.Second,
+		EnableReflection: false,
+	})
+	agent.createInter = func(ctx context.Context, req operations.CreateInteractionRequest, opts ...operations.Option) (*operations.CreateInteractionResponse, error) {
+		if req.Body.CreateModelInteraction.Input != nil && req.Body.CreateModelInteraction.Input.Str != nil {
+			capturedPrompt = *req.Body.CreateModelInteraction.Input.Str
+		}
+		return textInteractionResponse("cal-1", sampleCompleteReport), nil
+	}
+
+	if _, err := agent.Run(context.Background(), "AAPL", "Analyze AAPL"); err != nil {
+		t.Fatalf("Agent.Run error: %v", err)
+	}
+	if !strings.Contains(capturedPrompt, "Self-Calibration Snapshot") || !strings.Contains(capturedPrompt, "Overconfidence warning on: High") {
+		t.Fatalf("expected calibration snapshot & High overconfidence warning in prompt, got:\n%s", capturedPrompt)
 	}
 }
 
@@ -507,6 +594,9 @@ func TestAgentRun_MultiModelTwoPhaseRouting(t *testing.T) {
 	}
 	if !strings.Contains(calls[2].prompt, "DOSSIER: AAPL") {
 		t.Errorf("expected Phase 2 synthesis prompt to include Phase 1 dossier, got %q", calls[2].prompt)
+	}
+	if !strings.Contains(calls[2].prompt, "Phase 1 has already gathered tool data") {
+		t.Errorf("expected Phase 2 synthesis directive in prompt, got %q", calls[2].prompt)
 	}
 	if calls[3].model != "gemini-2.5-pro" || calls[3].prevID == nil || *calls[3].prevID != "p2-1" {
 		t.Errorf("expected Phase 3 revision on gemini-2.5-pro chaining from p2-1, got model=%q prevID=%v", calls[3].model, calls[3].prevID)

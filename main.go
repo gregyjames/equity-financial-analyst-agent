@@ -32,6 +32,7 @@ func main() {
 	noMemoryFlag := flag.Bool("no-memory", false, "Disable persistent agent memory")
 	reflectFlag := flag.Bool("reflect", true, "Enable self-improving reflection and rubric critique pass")
 	reviewOutcomesFlag := flag.Bool("review-outcomes", false, "Evaluate past BUY/HOLD/SELL episodes against current market prices and print calibration summary")
+	minAgeFlag := flag.Duration("min-age", 24*time.Hour, "Minimum age of episodes before outcome calibration (e.g. 24h, 168h)")
 	modelFlag := flag.String("model", "", "Default Gemini model (overrides GEMINI_MODEL)")
 	fastModelFlag := flag.String("fast-model", "", "Fast/low-cost Gemini model for tool-calling research (overrides GEMINI_FAST_MODEL)")
 	reasoningModelFlag := flag.String("reasoning-model", "", "Strong Gemini model for report synthesis and revision (overrides GEMINI_REASONING_MODEL)")
@@ -75,7 +76,7 @@ func main() {
 		} else if *verboseFlag {
 			fmt.Fprintf(os.Stderr, "[review] gemini client unavailable (%v); using deterministic outcome lessons\n", err)
 		}
-		report, err := ReviewPastOutcomesWithLLM(ctx, store, massiveClient, genaiClient, router.For(TierCritic), 0)
+		report, err := ReviewPastOutcomesWithLLM(ctx, store, massiveClient, genaiClient, router.For(TierCritic), *minAgeFlag)
 		if err != nil {
 			log.Fatalf("failed to review past outcomes: %v", err)
 		}

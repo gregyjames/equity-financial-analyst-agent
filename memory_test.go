@@ -664,3 +664,342 @@ func TestMemoryBenchmarkFieldsAndAppliedLessonIDs(t *testing.T) {
 		t.Fatalf("expected AppliedLessonIDs to contain %s, got %v", l.ID, got.AppliedLessonIDs)
 	}
 }
+
+func TestMemoryAccessCountPersistenceAndBoostCap(t *testing.T) {
+	dir := t.TempDir()
+	store, err := NewMemoryStore(dir)
+	if err != nil {
+		t.Fatalf("NewMemoryStore failed: %v", err)
+	}
+
+	f1, err := store.UpsertFact(SemanticFact{
+		Ticker:     "MSFT",
+		Category:   "moat",
+		Content:    "Enterprise Office 365 seat lock-in and Azure hybrid cloud switching costs.",
+		Tags:       []string{"cloud", "enterprise"},
+		Importance: 0.9,
+		Confidence: 0.9,
+	})
+	if err != nil {
+		t.Fatalf("UpsertFact f1 failed: %v", err)
+	}
+	f2, err := store.UpsertFact(SemanticFact{
+		Ticker:     "MSFT",
+		Category:   "moat",
+		Content:    "GitHub Copilot developer ecosystem integration.",
+		Tags:       []string{"cloud", "ai"},
+		Importance: 0.9,
+		Confidence: 0.9,
+	})
+	if err != nil {
+		t.Fatalf("UpsertFact f2 failed: %v", err)
+	}
+
+	// Recall f1 multiple times to increment AccessCount and persist facts.json.
+	for range 3 {
+		_ = store.Recall(RecallQuery{Ticker: "MSFT", Query: "Office 365 switching costs", TopK: 1})
+	}
+
+	// Reload from disk: AccessCount must be persisted and f1 should outscore f2 on a neutral MSFT query.
+	reloaded, err := NewMemoryStore(dir)
+	if err != nil {
+		t.Fatalf("reload failed: %v", err)
+	}
+	rec := reloaded.Recall(RecallQuery{Ticker: "MSFT", TopK: 5})
+	if len(rec.Facts) != 2 {
+		t.Fatalf("expected 2 facts, got %d", len(rec.Facts))
+	}
+	for _, sf := range rec.Facts {
+		if sf.Score > 1.0 {
+			t.Fatalf("expected capped fact score <= 1.0, got %f for %s", sf.Score, sf.Fact.ID)
+		}
+		if sf.Fact.ID == f1.ID && sf.Fact.AccessCount < 4 {
+			t.Fatalf("expected persisted AccessCount >= 4 for f1, got %d", sf.Fact.AccessCount)
+		}
+		if sf.Fact.ID == f2.ID && sf.Fact.AccessCount < 1 {
+			t.Fatalf("expected AccessCount >= 1 for f2, got %d", sf.Fact.AccessCount)
+		}
+	}
+	if rec.Facts[0].Fact.ID != f1.ID {
+		t.Fatalf("expected higher-access f1 to outrank f2, got %s first", rec.Facts[0].Fact.ID)
+	}
+
+	// Updating f2 with a new shared domain tag ("security") should auto-link to a newly added fact or existing tag-matched fact.
+	f3, err := reloaded.UpsertFact(SemanticFact{
+		Ticker:     "CRWD",
+		Category:   "moat",
+		Content:    "Endpoint telemetry network effects.",
+		Tags:       []string{"security"},
+		Importance: 0.8,
+	})
+	if err != nil {
+		t.Fatalf("UpsertFact f3 failed: %v", err)
+	}
+	f2Updated, err := reloaded.UpsertFact(SemanticFact{
+		Ticker:   "MSFT",
+		Category: "moat",
+		Content:  "GitHub Copilot developer ecosystem integration.",
+		Tags:     []string{"security"},
+	})
+	if err != nil {
+		t.Fatalf("UpsertFact f2 update failed: %v", err)
+	}
+	if !slices.Contains(f2Updated.LinkedIDs, f3.ID) {
+		t.Fatalf("expected updated f2 to discover link to f3 (%s) via new tag, got %v", f3.ID, f2Updated.LinkedIDs)
+	}
+}
+
+func TestMemoryLessonCapacityPruningAndUtilityRanking(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
+	store, err := NewMemoryStore(dir)
+	if err != nil {
+		t.Fatalf("NewMemoryStore failed: %v", err)
+	}
+	store.nowFunc = func() time.Time { return now }
+
+	// Add 55 distinct active lessons; cap should prune/deprecate down to 50 active.
+	for i := range 55 {
+		conf := 0.50 + float64(i)*0.008
+		if conf > 1.0 {
+			conf = 1.0
+		}
+		_, err := store.AddLesson(ProceduralLesson{
+			Scope:      "global",
+			Rule:       "Heuristic" + string(rune('A'+i/26)) + string(rune('a'+i%26)) + " factor" + string(rune('0'+i%10)) + string(rune('a'+(i*3)%26)) + " metric" + string(rune('a'+(i*7)%26)),
+			Source:     "outcome",
+			Confidence: conf,
+			CreatedAt:  now.Add(-time.Duration(55-i) * 24 * time.Hour),
+		})
+		if err != nil {
+			t.Fatalf("AddLesson %d failed: %v", i, err)
+		}
+	}
+
+	stats := store.Stats()
+	if stats.TotalLessons != maxActiveLessons || stats.DeprecatedLessons != 5 {
+		t.Fatalf("expected TotalLessons=%d DeprecatedLessons=5, got %+v", maxActiveLessons, stats)
+	}
+	if active := store.ListLessons(""); len(active) != maxActiveLessons {
+		t.Fatalf("expected ListLessons to return %d active lessons, got %d", maxActiveLessons, len(active))
+	}
+
+	// Utility ranking: two lessons with identical initial confidence, one with helpful outcomes vs one with harmful.
+	dir2 := t.TempDir()
+	store2, err := NewMemoryStore(dir2)
+	if err != nil {
+		t.Fatalf("NewMemoryStore 2 failed: %v", err)
+	}
+	helpfulL, err := store2.AddLesson(ProceduralLesson{
+		Scope:      "global",
+		Rule:       "Check free cash flow conversion against net income.",
+		Source:     "outcome",
+		Confidence: 0.70,
+	})
+	if err != nil {
+		t.Fatalf("AddLesson helpfulL failed: %v", err)
+	}
+	harmfulL, err := store2.AddLesson(ProceduralLesson{
+		Scope:      "global",
+		Rule:       "Rely on adjusted EBITDA multiples without capex adjustment.",
+		Source:     "outcome",
+		Confidence: 0.70,
+	})
+	if err != nil {
+		t.Fatalf("AddLesson harmfulL failed: %v", err)
+	}
+
+	_ = store2.RecordLessonOutcome(helpfulL.ID, true)
+	_ = store2.RecordLessonOutcome(helpfulL.ID, true)
+	_ = store2.RecordLessonOutcome(harmfulL.ID, false)
+
+	rec := store2.Recall(RecallQuery{TopK: 5})
+	if len(rec.Lessons) != 2 || rec.Lessons[0].Lesson.ID != helpfulL.ID {
+		t.Fatalf("expected helpful lesson to outrank harmful lesson, got %+v", rec.Lessons)
+	}
+}
+
+func TestMemoryMultiHorizonCheckpointsAndEpisodeScoring(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
+	store, err := NewMemoryStore(dir)
+	if err != nil {
+		t.Fatalf("NewMemoryStore failed: %v", err)
+	}
+	store.nowFunc = func() time.Time { return now }
+
+	ep, err := store.RecordEpisode(Episode{
+		Ticker:          "AVGO",
+		Timestamp:       now.Add(-40 * 24 * time.Hour),
+		Rating:          "BUY",
+		Conviction:      "High",
+		PriceAtAnalysis: 170.0,
+		ThesisSummary:   "Custom AI ASICs and VMware margin expansion.",
+	})
+	if err != nil {
+		t.Fatalf("RecordEpisode failed: %v", err)
+	}
+
+	if due7 := store.ListEpisodesDueForHorizon("7d", 7*24*time.Hour); len(due7) != 1 {
+		t.Fatalf("expected 1 due for 7d, got %d", len(due7))
+	}
+	if due30 := store.ListEpisodesDueForHorizon("30d", 30*24*time.Hour); len(due30) != 1 {
+		t.Fatalf("expected 1 due for 30d, got %d", len(due30))
+	}
+	if due90 := store.ListEpisodesDueForHorizon("90d", 90*24*time.Hour); len(due90) != 0 {
+		t.Fatalf("expected 0 due for 90d, got %d", len(due90))
+	}
+
+	bench := 590.0
+	excess := 5.0
+	if err := store.RecordEpisodeCheckpoint(ep.ID, "7d", OutcomeCheckpoint{
+		EvaluatedAt:         now.Add(-33 * 24 * time.Hour),
+		EvaluatedPrice:      182.0,
+		ActualReturnPct:     7.06,
+		EvaluatedBenchPrice: &bench,
+		ExcessReturnPct:     &excess,
+		OutcomeStatus:       "hit",
+	}); err != nil {
+		t.Fatalf("RecordEpisodeCheckpoint failed: %v", err)
+	}
+
+	if due7 := store.ListEpisodesDueForHorizon("7d", 7*24*time.Hour); len(due7) != 0 {
+		t.Fatalf("expected 0 due for 7d after checkpoint, got %d", len(due7))
+	}
+	if due30 := store.ListEpisodesDueForHorizon("30d", 30*24*time.Hour); len(due30) != 1 {
+		t.Fatalf("expected 30d still due, got %d", len(due30))
+	}
+
+	reloaded, err := NewMemoryStore(dir)
+	if err != nil {
+		t.Fatalf("reload failed: %v", err)
+	}
+	reloaded.nowFunc = func() time.Time { return now }
+	eps := reloaded.ListEpisodes("AVGO")
+	if len(eps) != 1 || eps[0].Checkpoints == nil || eps[0].Checkpoints["7d"].OutcomeStatus != "hit" {
+		t.Fatalf("expected persisted 7d checkpoint, got %+v", eps)
+	}
+	ctx := reloaded.FormatContextForPrompt("AVGO")
+	if !strings.Contains(ctx, "alpha +5.00%") {
+		t.Fatalf("expected alpha in formatted episode context, got:\n%s", ctx)
+	}
+
+	// Miss episode with High conviction should outrank a Low conviction neutral episode of same age.
+	_, _ = reloaded.RecordEpisode(Episode{
+		Ticker:          "INTC",
+		Timestamp:       now.Add(-10 * 24 * time.Hour),
+		Rating:          "HOLD",
+		Conviction:      "Low",
+		PriceAtAnalysis: 25.0,
+		ThesisSummary:   "Foundry execution uncertainty.",
+		OutcomeStatus:   "neutral",
+	})
+	missEp, _ := reloaded.RecordEpisode(Episode{
+		Ticker:          "INTC",
+		Timestamp:       now.Add(-10 * 24 * time.Hour),
+		Rating:          "BUY",
+		Conviction:      "High",
+		PriceAtAnalysis: 30.0,
+		ThesisSummary:   "Foundry turnaround thesis.",
+		OutcomeStatus:   "miss",
+	})
+	intcRec := reloaded.Recall(RecallQuery{Ticker: "INTC", TopK: 5})
+	if len(intcRec.Episodes) != 2 || intcRec.Episodes[0].Episode.ID != missEp.ID {
+		t.Fatalf("expected High-conviction miss episode to rank first, got %+v", intcRec.Episodes)
+	}
+	if intcRec.Episodes[0].Score <= 0.75 {
+		t.Fatalf("expected redistributed non-query score > 0.75, got %f", intcRec.Episodes[0].Score)
+	}
+}
+
+func TestMemoryConsolidateLessonsAndBiTemporalSupersede(t *testing.T) {
+	dir := t.TempDir()
+	store, err := NewMemoryStore(dir)
+	if err != nil {
+		t.Fatalf("NewMemoryStore failed: %v", err)
+	}
+
+	// 1. Overlapping rules (Jaccard = 8/12 = 0.667, between 0.60 and 0.75) should merge on ConsolidateLessons.
+	_, _ = store.AddLesson(ProceduralLesson{
+		Scope:      "global",
+		Rule:       "Verify free cash flow conversion against net income before rating.",
+		Source:     "manual",
+		Confidence: 0.70,
+	})
+	_, _ = store.AddLesson(ProceduralLesson{
+		Scope:      "global",
+		Rule:       "Verify free cash flow conversion against net income after guidance.",
+		Source:     "outcome",
+		Confidence: 0.80,
+	})
+
+	// 2. Opposing polarity rules in same scope, including high-Jaccard opposing rules (5/7 = 0.71 >= 0.60)
+	// that must NOT be merged in Pass 1 and instead must be caught as contradictions in Pass 2.
+	_, _ = store.AddLesson(ProceduralLesson{
+		Scope:      "NVDA",
+		Rule:       "Avoid buying high valuation momentum stocks.",
+		Source:     "manual",
+		Confidence: 0.60,
+	})
+	strongPos, _ := store.AddLesson(ProceduralLesson{
+		Scope:        "NVDA",
+		Rule:         "Prefer buying high valuation momentum stocks.",
+		Source:       "outcome",
+		Confidence:   0.85,
+		HelpfulCount: 3,
+	})
+
+	merged, deprecated, err := store.ConsolidateLessons()
+	if err != nil {
+		t.Fatalf("ConsolidateLessons failed: %v", err)
+	}
+	if merged != 1 || deprecated != 1 {
+		t.Fatalf("expected merged=1 deprecated=1, got merged=%d deprecated=%d", merged, deprecated)
+	}
+	nvdaLessons := store.ListLessons("NVDA")
+	if len(nvdaLessons) != 1 || nvdaLessons[0].ID != strongPos.ID {
+		t.Fatalf("expected strongPos lesson %s to survive contradiction check, got %+v", strongPos.ID, nvdaLessons)
+	}
+
+	// 3. Bi-temporal fact superseding & UpsertFact newer content preference.
+	fOld, err := store.UpsertFact(SemanticFact{
+		Ticker:     "META",
+		Category:   "valuation",
+		Content:    "Reality Labs annual operating losses exceed $16B with no near-term breakeven timeline.",
+		Confidence: 0.75,
+		Importance: 0.8,
+	})
+	if err != nil {
+		t.Fatalf("UpsertFact fOld failed: %v", err)
+	}
+	// Dedup with shorter but higher-confidence content should update Content.
+	fUpdated, err := store.UpsertFact(SemanticFact{
+		Ticker:     "META",
+		Category:   "valuation",
+		Content:    "Reality Labs annual operating losses exceed $16B with no breakeven timeline.",
+		Confidence: 0.85,
+	})
+	if err != nil {
+		t.Fatalf("UpsertFact update failed: %v", err)
+	}
+	if fUpdated.ID != fOld.ID || fUpdated.Content != "Reality Labs annual operating losses exceed $16B with no breakeven timeline." {
+		t.Fatalf("expected newer higher-confidence content to win, got %+v", fUpdated)
+	}
+
+	// SupersedeFact replaces fOld with a completely new fact and hides fOld from Recall.
+	fNew, err := store.SupersedeFact(fOld.ID, SemanticFact{
+		Content:    "Reality Labs losses narrowed below $10B after hardware restructuring.",
+		Confidence: 0.90,
+	})
+	if err != nil {
+		t.Fatalf("SupersedeFact failed: %v", err)
+	}
+	rec := store.Recall(RecallQuery{Ticker: "META", Query: "Reality Labs", TopK: 5})
+	if len(rec.Facts) != 1 || rec.Facts[0].Fact.ID != fNew.ID {
+		t.Fatalf("expected only superseding fact %s in Recall, got %+v", fNew.ID, rec.Facts)
+	}
+	stats := store.Stats()
+	if stats.TotalFacts != 1 || stats.SupersededFacts != 1 {
+		t.Fatalf("expected TotalFacts=1 SupersededFacts=1, got %+v", stats)
+	}
+}
