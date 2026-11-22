@@ -1,4 +1,4 @@
-NOTE: Not Actively Reading the code here. I picked up *An Illustrated Guide to AI Agents* these week and wanted to build something useful + check out the new antigravity features. If you see any problems feel free to open up an issue. 
+NOTE: Not Actively Reading the code here. I picked up *An Illustrated Guide to AI Agents* these week and wanted to build something useful + check out the new antigravity features. If you see any problems feel free to open up an issue. I am a little skeptical of its Vol/Regime calculations so will be reviewing this and potentially rewriting manually in Python. 
 
 # Equity Financial Analyst Agent (Go)
 
