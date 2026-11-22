@@ -217,7 +217,7 @@ func TestEvidenceCollector_CapturesPriceVolMarketCapAndIgnoresPeers(t *testing.T
 	ec.record("analyze_price_volatility", map[string]any{"ticker": "NBIS"}, `{"ticker":"NBIS","latest_close":135.50,"annualized_vol_20d_pct":48.2,"max_drawdown_pct":-18.4,"volatility_regime":"extreme","hmm_regime":"calm","trend_signal":"bullish_above_50_200","benchmark_ticker":"SPY","benchmark_close":595.25,"volume_profile":{"poc":130.00,"vah":138.00,"val":122.00,"price_position":"inside_value_area","nearest_support":130.00,"nearest_resistance":138.00}}`)
 	ec.record("get_ticker_overview", map[string]any{"ticker": "NBIS"}, `{"results":{"market_cap":3300000000000}}`)
 	ec.record("get_related_tickers", map[string]any{"ticker": "NBIS"}, `{"results":[{"ticker":"CRWV"},{"ticker":"SMCI"}]}`)
-	ec.record("get_valuation_analysis", map[string]any{"ticker": "NBIS"}, `{"ticker":"NBIS","wacc":{"wacc_pct":9.25},"dcf":{"dcf_applicable":true,"dcf_base_value":148.00,"dcf_zero_terminal_value":118.50},"reverse_dcf_implied_cagr_pct":18.4}`)
+	ec.record("get_valuation_analysis", map[string]any{"ticker": "NBIS"}, `{"ticker":"NBIS","gaap_ttm_pe":42.15,"wacc":{"wacc_pct":9.25},"dcf":{"dcf_applicable":true,"dcf_base_value":148.00,"dcf_zero_terminal_value":118.50,"terminal_growth_matrix":{"base_wacc":{"tg_0.0":118.50,"tg_1.5":134.20,"tg_2.5":148.00}}},"reverse_dcf_implied_cagr_pct":null,"reverse_dcf_10y_implied_cagr_pct":31.8,"peer_multiples":{"aligned_peer_medians":{"pe":28.50,"ev_to_ebitda":18.40}}}`)
 	ec.record("get_options_iv", map[string]any{"ticker": "NBIS"}, `{"ticker":"NBIS","available":true,"atm_iv_pct":54.0,"iv_to_garch_ratio":1.22,"iv_regime":"rich_options","suggested_strategy":"cash_secured_put_or_wide_collar","put_call_skew_pct":4.15,"implied_move_pct":7.80,"suggested_collar":{"expiry":"2026-12-18","dte":26,"put_strike":120.00,"put_mid":3.40,"call_strike":150.00,"call_mid":3.30,"net_cost":0.10,"downside_floor_pct":-11.44,"upside_cap_pct":10.70}}`)
 
 	snap := ec.snapshot()
@@ -236,8 +236,8 @@ func TestEvidenceCollector_CapturesPriceVolMarketCapAndIgnoresPeers(t *testing.T
 	if snap.WACCPct == nil || *snap.WACCPct != 9.25 {
 		t.Errorf("expected WACCPct 9.25, got %v", snap.WACCPct)
 	}
-	if snap.ReverseDCFImpliedCAGRPct == nil || *snap.ReverseDCFImpliedCAGRPct != 18.4 {
-		t.Errorf("expected ReverseDCFImpliedCAGRPct 18.4, got %v", snap.ReverseDCFImpliedCAGRPct)
+	if snap.ReverseDCFImpliedCAGRPct == nil || *snap.ReverseDCFImpliedCAGRPct != 31.8 {
+		t.Errorf("expected ReverseDCFImpliedCAGRPct 31.8 (10Y fallback), got %v", snap.ReverseDCFImpliedCAGRPct)
 	}
 	if snap.DCFBaseValue == nil || *snap.DCFBaseValue != 148.00 {
 		t.Errorf("expected DCFBaseValue 148.00, got %v", snap.DCFBaseValue)
@@ -275,7 +275,13 @@ func TestEvidenceCollector_CapturesPriceVolMarketCapAndIgnoresPeers(t *testing.T
 			strings.Contains(entry, "collar=$120.00P/$150.00C exp=2026-12-18 net=$0.10") {
 			foundCollar = true
 		}
-		if strings.Contains(entry, "get_valuation_analysis(NBIS)") && strings.Contains(entry, "tg0=$118.50") {
+		if strings.Contains(entry, "get_valuation_analysis(NBIS)") &&
+			strings.Contains(entry, "tg0=$118.50") &&
+			strings.Contains(entry, "tg1.5=$134.20") &&
+			strings.Contains(entry, "tg2.5=$148.00") &&
+			strings.Contains(entry, "gaap_pe=42.15") &&
+			strings.Contains(entry, "rev_dcf_10y=31.80%") &&
+			strings.Contains(entry, "aligned_peers=[ev_to_ebitda=18.40 pe=28.50]") {
 			foundTG0 = true
 		}
 	}
@@ -283,7 +289,7 @@ func TestEvidenceCollector_CapturesPriceVolMarketCapAndIgnoresPeers(t *testing.T
 		t.Errorf("expected NBIS get_options_iv entry to include strat and suggested_collar strikes, got %v", snap.Entries)
 	}
 	if !foundTG0 {
-		t.Errorf("expected NBIS get_valuation_analysis entry to include tg0=$118.50, got %v", snap.Entries)
+		t.Errorf("expected NBIS get_valuation_analysis entry to include tg0/tg1.5/tg2.5, gaap_pe, rev_dcf_10y, and aligned_peers, got %v", snap.Entries)
 	}
 }
 
@@ -926,5 +932,19 @@ func TestParseTreasuryYields(t *testing.T) {
 	}
 	if a, b := parseTreasuryYields(`not-json`); a != nil || b != nil {
 		t.Fatalf("expected nil yields on invalid JSON, got %v, %v", a, b)
+	}
+}
+
+func TestParseTopRelatedTickers(t *testing.T) {
+	raw := `{"results":[{"ticker":"tsla"},{"ticker":"F"},{"ticker":"gm"},{"ticker":"RIVN"},{"ticker":"F"},{"ticker":"LCID"},{"ticker":"NIO"},{"ticker":"XPEV"}]}`
+	peers := parseTopRelatedTickers(raw, "TSLA", 5)
+	want := []string{"F", "GM", "RIVN", "LCID", "NIO"}
+	if len(peers) != len(want) {
+		t.Fatalf("expected %d peers, got %v", len(want), peers)
+	}
+	for i := range want {
+		if peers[i] != want[i] {
+			t.Errorf("peer[%d] = %q, want %q", i, peers[i], want[i])
+		}
 	}
 }

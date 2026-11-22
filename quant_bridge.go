@@ -59,7 +59,7 @@ type quantBundleResult struct {
 
 // runQuantBundle executes a single batched "full_quant_bundle" RPC to fetch
 // volatility_quant, financials (statement="all"), ratios, valuation, and options_iv in one round-trip.
-func runQuantBundle(ctx context.Context, ticker string, lookbackDays int, timeframe string, limit int, riskFreeRatePct, waccRiskFreeRatePct *float64, peers ...string) (quantBundleResult, error) {
+func runQuantBundle(ctx context.Context, ticker string, lookbackDays int, timeframe string, limit int, riskFreeRatePct, waccRiskFreeRatePct *float64, peers []string) (quantBundleResult, error) {
 	raw, err := runQuantPython(ctx, quantRequest{
 		Action:              "full_quant_bundle",
 		Ticker:              ticker,

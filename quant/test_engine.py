@@ -712,6 +712,79 @@ def test_uber_audit_margins_net_debt_pro_forma_peers_tg_and_options_strategy(mon
     assert fair["suggested_strategy"] == "zero_cost_collar"
 
 
+def test_tsla_fixes_gaap_pe_10y_reverse_dcf_and_bundle_peers(monkeypatch):
+    import pandas as pd
+    import engine
+    import fundamentals
+    import valuation
+
+    class _FakeTSLATicker:
+        quarterly_income_stmt = pd.DataFrame(
+            {
+                "2026-09-30": [25_000.0, 4_500.0, 2_000.0, 1_500.0],
+                "2026-06-30": [24_000.0, 4_200.0, 1_800.0, 1_200.0],
+                "2026-03-31": [23_000.0, 4_000.0, 1_500.0, 1_100.0],
+                "2025-12-31": [25_000.0, 4_300.0, 1_700.0, 1_200.0],
+            },
+            index=["Total Revenue", "Gross Profit", "Operating Income", "Net Income"],
+        )
+        quarterly_cashflow = pd.DataFrame(
+            {
+                "2026-09-30": [4_000.0, -2_500.0],
+                "2026-06-30": [3_500.0, -2_000.0],
+                "2026-03-31": [3_000.0, -2_000.0],
+                "2025-12-31": [4_500.0, -2_500.0],
+            },
+            index=["Operating Cash Flow", "Capital Expenditure"],
+        )
+        quarterly_balance_sheet = pd.DataFrame(
+            {"2026-09-30": [8_000.0, 30_000.0]},
+            index=["Total Debt", "Cash And Cash Equivalents"],
+        )
+        info = {
+            "currentPrice": 350.0,
+            "marketCap": 1_100_000.0,  # TTM NI = 5,000 -> gaap_ttm_pe = 220.0 (vs stale info 180.0)
+            "trailingPE": 180.0,
+            "totalDebt": 8_000.0,
+            "totalCash": 30_000.0,
+            "sharesOutstanding": 3_142.85,
+            "beta": 1.5,
+            "revenueGrowth": 0.15,
+            "grossMargins": 0.18,
+        }
+
+    class _FakePeer:
+        info = {"trailingPE": 15.0, "grossMargins": 0.16}
+
+    def _get_ticker(sym: str):
+        return _FakeTSLATicker() if sym == "TSLA_TEST" else _FakePeer()
+
+    monkeypatch.setattr(valuation, "get_yf_ticker", _get_ticker)
+    monkeypatch.setattr(fundamentals, "get_yf_ticker", _get_ticker)
+
+    val_res = valuation.compute_valuation("TSLA_TEST", peers=["GM_P"], risk_free_rate_pct=4.5)
+    assert val_res["gaap_ttm_net_income"] == 5_000.0
+    assert val_res["gaap_ttm_pe"] == 220.0
+    assert val_res["yf_info_pe"] == 180.0
+    assert val_res["peer_multiples"]["target"]["pe"] == 220.0
+    # Hyper-growth implied CAGR > 80% -> 5Y returns None, 10Y fallback populates!
+    assert "reverse_dcf_implied_cagr_pct" not in val_res
+    assert val_res["reverse_dcf_10y_implied_cagr_pct"] is not None
+    assert val_res["reverse_dcf_10y_implied_cagr_pct"] > 20.0
+
+    # Verify full_quant_bundle passes peers into compute_valuation.
+    bars, spy_bars = _make_synthetic_bars(80)
+    bundle = engine.handle_full_quant_bundle({
+        "action": "full_quant_bundle",
+        "ticker": "TSLA_TEST",
+        "bars": bars,
+        "spy_bars": spy_bars,
+        "peers": ["GM_P"],
+        "wacc_risk_free_rate_pct": 4.5,
+    })
+    assert bundle["valuation"]["peer_multiples"]["aligned_peer_medians"]["pe"] == 15.0
+
+
 def test_serve_ndjson_persistent_worker_and_error_recovery():
     bars, _ = _make_synthetic_bars(60)
     proc = subprocess.Popen(

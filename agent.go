@@ -494,27 +494,67 @@ func (a *Agent) prefetchCoreData(ctx context.Context, normTicker string, evidenc
 			}(i, spec)
 		}
 	} else {
-		// Fetch Fed treasury_yields first inside the quant worker goroutine so yield_10_year
-		// and yield_3_month feed directly into full_quant_bundle (zero WACC vs macro rate drift).
+		// Fetch Fed treasury_yields and related_tickers in parallel first inside the quant worker
+		// goroutine so yield_10_year, yield_3_month, and top 5 peers feed directly into full_quant_bundle.
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			var yield3M, yield10Y *float64
-			macroIdx := 9
-			macroSpec := specs[macroIdx]
+			var peers []string
+			var preWg sync.WaitGroup
+
 			if a.cfg.MassiveClient != nil {
-				mStart := time.Now()
-				mCtx, mCancel := context.WithTimeout(ctx, a.cfg.ToolTimeout)
-				macroOut := executeToolWithMemory(mCtx, a.cfg.MassiveClient, a.cfg.MemoryStore, macroSpec.name, macroSpec.args)
-				mCancel()
-				outputs[macroIdx] = macroOut
+				preWg.Add(2)
+
+				go func() {
+					defer preWg.Done()
+					macroIdx := 9
+					macroSpec := specs[macroIdx]
+					mStart := time.Now()
+					mCtx, mCancel := context.WithTimeout(ctx, a.cfg.ToolTimeout)
+					macroOut := executeToolWithMemory(mCtx, a.cfg.MassiveClient, a.cfg.MemoryStore, macroSpec.name, macroSpec.args)
+					mCancel()
+					outputs[macroIdx] = macroOut
+					if evidence != nil {
+						evidence.record(macroSpec.name, macroSpec.args, macroOut)
+					}
+					yield3M, yield10Y = parseTreasuryYields(macroOut)
+					if a.cfg.Verbose {
+						fmt.Fprintf(os.Stderr, "[prefetch] %s(%v) -> %d bytes (%s)\n",
+							macroSpec.name, macroSpec.args, len(macroOut), time.Since(mStart).Round(time.Millisecond))
+					}
+				}()
+
+				go func() {
+					defer preWg.Done()
+					relIdx := 8
+					relSpec := specs[relIdx]
+					rStart := time.Now()
+					rCtx, rCancel := context.WithTimeout(ctx, a.cfg.ToolTimeout)
+					relOut := executeToolWithMemory(rCtx, a.cfg.MassiveClient, a.cfg.MemoryStore, relSpec.name, relSpec.args)
+					rCancel()
+					outputs[relIdx] = relOut
+					if evidence != nil {
+						evidence.record(relSpec.name, relSpec.args, relOut)
+					}
+					peers = parseTopRelatedTickers(relOut, normTicker, 5)
+					if a.cfg.Verbose {
+						fmt.Fprintf(os.Stderr, "[prefetch] %s(%v) -> %d bytes (%s)\n",
+							relSpec.name, relSpec.args, len(relOut), time.Since(rStart).Round(time.Millisecond))
+					}
+				}()
+
+				preWg.Wait()
+			} else {
+				// Without MassiveClient, still run get_related_tickers so outputs[8] records the expected error/status once.
+				relIdx := 8
+				relSpec := specs[relIdx]
+				rCtx, rCancel := context.WithTimeout(ctx, a.cfg.ToolTimeout)
+				relOut := executeToolWithMemory(rCtx, a.cfg.MassiveClient, a.cfg.MemoryStore, relSpec.name, relSpec.args)
+				rCancel()
+				outputs[relIdx] = relOut
 				if evidence != nil {
-					evidence.record(macroSpec.name, macroSpec.args, macroOut)
-				}
-				yield3M, yield10Y = parseTreasuryYields(macroOut)
-				if a.cfg.Verbose {
-					fmt.Fprintf(os.Stderr, "[prefetch] %s(%v) -> %d bytes (%s)\n",
-						macroSpec.name, macroSpec.args, len(macroOut), time.Since(mStart).Round(time.Millisecond))
+					evidence.record(relSpec.name, relSpec.args, relOut)
 				}
 			}
 
@@ -522,7 +562,7 @@ func (a *Agent) prefetchCoreData(ctx context.Context, normTicker string, evidenc
 			toolCtx, cancel := context.WithTimeout(ctx, a.cfg.ToolTimeout)
 			defer cancel()
 
-			bundle, err := runQuantBundle(toolCtx, normTicker, 365, "quarterly", 4, yield3M, yield10Y)
+			bundle, err := runQuantBundle(toolCtx, normTicker, 365, "quarterly", 4, yield3M, yield10Y, peers)
 			var volOut, finOut, ratiosOut, valOut, optOut string
 			if err != nil {
 				errOut := jsonError(fmt.Sprintf("%v (ensure quant/.venv is set up per README)", err))
@@ -559,7 +599,7 @@ func (a *Agent) prefetchCoreData(ctx context.Context, normTicker string, evidenc
 			}
 		}()
 
-		for _, idx := range []int{0, 1, 2, 8} {
+		for _, idx := range []int{0, 1, 2} {
 			wg.Add(1)
 			go func(i int, s prefetchSpec) {
 				defer wg.Done()
@@ -1016,28 +1056,50 @@ func (e *evidenceCollector) record(toolName string, args map[string]any, output 
 			}
 		}
 	case "get_valuation_analysis":
-		wacc, revCAGR, dcfBase, dcfZeroTG, valTicker := parseValuationAnchors(output)
+		va := parseValuationAnchors(output)
+		valTicker := va.ticker
 		if valTicker == "" {
 			valTicker = argTicker
 		}
 		if e.isTargetTicker(valTicker) {
-			if wacc != nil {
-				e.ledger.WACCPct = wacc
+			if va.wacc != nil {
+				e.ledger.WACCPct = va.wacc
 			}
-			if revCAGR != nil {
-				e.ledger.ReverseDCFImpliedCAGRPct = revCAGR
+			if va.revCAGR != nil {
+				e.ledger.ReverseDCFImpliedCAGRPct = va.revCAGR
+			} else if va.revCAGR10Y != nil {
+				e.ledger.ReverseDCFImpliedCAGRPct = va.revCAGR10Y
 			}
-			if dcfBase != nil {
-				e.ledger.DCFBaseValue = dcfBase
+			if va.dcfBase != nil {
+				e.ledger.DCFBaseValue = va.dcfBase
 			}
 		}
-		if wacc != nil || revCAGR != nil || dcfBase != nil || dcfZeroTG != nil {
-			var tg0Note string
-			if dcfZeroTG != nil {
-				tg0Note = fmt.Sprintf(", tg0=$%.2f", *dcfZeroTG)
+		if va.wacc != nil || va.revCAGR != nil || va.revCAGR10Y != nil || va.dcfBase != nil || va.tg0 != nil || va.tg15 != nil || va.tg25 != nil || va.gaapPE != nil || va.alignedPeersSummary != "" {
+			var extras []string
+			if va.tg0 != nil {
+				extras = append(extras, fmt.Sprintf("tg0=$%.2f", *va.tg0))
 			}
-			e.appendEntryLocked(fmt.Sprintf("%s(%s): wacc=%s%%, dcf_base=$%s%s, rev_dcf_cagr=%s%%",
-				toolName, normalizeTicker(valTicker), formatOptFloat(wacc), formatOptFloat(dcfBase), tg0Note, formatOptFloat(revCAGR)))
+			if va.tg15 != nil {
+				extras = append(extras, fmt.Sprintf("tg1.5=$%.2f", *va.tg15))
+			}
+			if va.tg25 != nil {
+				extras = append(extras, fmt.Sprintf("tg2.5=$%.2f", *va.tg25))
+			}
+			if va.gaapPE != nil {
+				extras = append(extras, fmt.Sprintf("gaap_pe=%.2f", *va.gaapPE))
+			}
+			if va.revCAGR != nil {
+				extras = append(extras, fmt.Sprintf("rev_dcf_cagr=%.2f%%", *va.revCAGR))
+			} else if va.revCAGR10Y != nil {
+				extras = append(extras, fmt.Sprintf("rev_dcf_10y=%.2f%%", *va.revCAGR10Y))
+			} else {
+				extras = append(extras, "rev_dcf_cagr=n/a")
+			}
+			if va.alignedPeersSummary != "" {
+				extras = append(extras, fmt.Sprintf("aligned_peers=[%s]", va.alignedPeersSummary))
+			}
+			e.appendEntryLocked(fmt.Sprintf("%s(%s): wacc=%s%%, dcf_base=$%s, %s",
+				toolName, normalizeTicker(valTicker), formatOptFloat(va.wacc), formatOptFloat(va.dcfBase), strings.Join(extras, ", ")))
 			return
 		}
 	case "get_options_iv":
@@ -1116,16 +1178,31 @@ func (e *evidenceCollector) appendEntryLocked(entry string) {
 	e.ledger.Entries = append(e.ledger.Entries, entry)
 }
 
-func parseValuationAnchors(output string) (wacc, revCAGR, dcfBase, dcfZeroTG *float64, ticker string) {
+type valuationAnchors struct {
+	ticker              string
+	wacc                *float64
+	revCAGR             *float64
+	revCAGR10Y          *float64
+	dcfBase             *float64
+	tg0                 *float64
+	tg15                *float64
+	tg25                *float64
+	gaapPE              *float64
+	alignedPeersSummary string
+}
+
+func parseValuationAnchors(output string) valuationAnchors {
 	var raw struct {
-		Ticker                   string   `json:"ticker"`
-		WACCPct                  *float64 `json:"wacc_pct"`
-		ReverseDCFImpliedCAGRPct *float64 `json:"reverse_dcf_implied_cagr_pct"`
-		ImpliedFCFCAGRPct        *float64 `json:"implied_fcf_cagr_pct"`
-		DCFBaseValue             *float64 `json:"dcf_base_value"`
-		DCFZeroTerminalValue     *float64 `json:"dcf_zero_terminal_value"`
-		BaseIntrinsicValue       *float64 `json:"base_intrinsic_value"`
-		WACC                     *struct {
+		Ticker                      string   `json:"ticker"`
+		WACCPct                     *float64 `json:"wacc_pct"`
+		GAAPTtmPE                   *float64 `json:"gaap_ttm_pe"`
+		ReverseDCFImpliedCAGRPct    *float64 `json:"reverse_dcf_implied_cagr_pct"`
+		ReverseDCF10YImpliedCAGRPct *float64 `json:"reverse_dcf_10y_implied_cagr_pct"`
+		ImpliedFCFCAGRPct           *float64 `json:"implied_fcf_cagr_pct"`
+		DCFBaseValue                *float64 `json:"dcf_base_value"`
+		DCFZeroTerminalValue        *float64 `json:"dcf_zero_terminal_value"`
+		BaseIntrinsicValue          *float64 `json:"base_intrinsic_value"`
+		WACC                        *struct {
 			WACCPct *float64 `json:"wacc_pct"`
 		} `json:"wacc"`
 		ReverseDCF *struct {
@@ -1140,7 +1217,14 @@ func parseValuationAnchors(output string) (wacc, revCAGR, dcfBase, dcfZeroTG *fl
 			BasePerShare         *float64 `json:"base_per_share"`
 			IntrinsicValueBase   *float64 `json:"intrinsic_value_base"`
 			BaseIntrinsicValue   *float64 `json:"base_intrinsic_value"`
-			Scenarios            *struct {
+			TerminalGrowthMatrix *struct {
+				BaseWACC *struct {
+					TG0  *float64 `json:"tg_0.0"`
+					TG15 *float64 `json:"tg_1.5"`
+					TG25 *float64 `json:"tg_2.5"`
+				} `json:"base_wacc"`
+			} `json:"terminal_growth_matrix"`
+			Scenarios *struct {
 				Base *struct {
 					IntrinsicValuePerShare *float64 `json:"intrinsic_value_per_share"`
 					ValuePerShare          *float64 `json:"value_per_share"`
@@ -1148,34 +1232,90 @@ func parseValuationAnchors(output string) (wacc, revCAGR, dcfBase, dcfZeroTG *fl
 				} `json:"base"`
 			} `json:"scenarios"`
 		} `json:"dcf"`
+		PeerMultiples *struct {
+			AlignedPeerMedians map[string]float64 `json:"aligned_peer_medians"`
+		} `json:"peer_multiples"`
 	}
 	if err := json.Unmarshal([]byte(output), &raw); err != nil {
-		return nil, nil, nil, nil, ""
+		return valuationAnchors{}
 	}
-	ticker = raw.Ticker
-	wacc = firstFloatPtr(raw.WACCPct)
-	if wacc == nil && raw.WACC != nil {
-		wacc = raw.WACC.WACCPct
+	va := valuationAnchors{
+		ticker:     raw.Ticker,
+		wacc:       firstFloatPtr(raw.WACCPct),
+		revCAGR:    firstFloatPtr(raw.ReverseDCFImpliedCAGRPct, raw.ImpliedFCFCAGRPct),
+		revCAGR10Y: raw.ReverseDCF10YImpliedCAGRPct,
+		dcfBase:    firstFloatPtr(raw.DCFBaseValue, raw.BaseIntrinsicValue),
+		tg0:        firstFloatPtr(raw.DCFZeroTerminalValue),
+		gaapPE:     raw.GAAPTtmPE,
 	}
-	revCAGR = firstFloatPtr(raw.ReverseDCFImpliedCAGRPct, raw.ImpliedFCFCAGRPct)
-	if revCAGR == nil && raw.ReverseDCF != nil {
-		revCAGR = firstFloatPtr(raw.ReverseDCF.ReverseDCFImpliedCAGRPct, raw.ReverseDCF.ImpliedFCFCAGRPct, raw.ReverseDCF.ImpliedCAGRPct)
+	if va.wacc == nil && raw.WACC != nil {
+		va.wacc = raw.WACC.WACCPct
 	}
-	dcfBase = firstFloatPtr(raw.DCFBaseValue, raw.BaseIntrinsicValue)
-	dcfZeroTG = firstFloatPtr(raw.DCFZeroTerminalValue)
+	if va.revCAGR == nil && raw.ReverseDCF != nil {
+		va.revCAGR = firstFloatPtr(raw.ReverseDCF.ReverseDCFImpliedCAGRPct, raw.ReverseDCF.ImpliedFCFCAGRPct, raw.ReverseDCF.ImpliedCAGRPct)
+	}
 	if raw.DCF != nil {
-		if dcfBase == nil {
-			dcfBase = firstFloatPtr(raw.DCF.DCFBaseValue, raw.DCF.BaseValue, raw.DCF.BasePerShare, raw.DCF.IntrinsicValueBase, raw.DCF.BaseIntrinsicValue)
-			if dcfBase == nil && raw.DCF.Scenarios != nil && raw.DCF.Scenarios.Base != nil {
+		if va.dcfBase == nil {
+			va.dcfBase = firstFloatPtr(raw.DCF.DCFBaseValue, raw.DCF.BaseValue, raw.DCF.BasePerShare, raw.DCF.IntrinsicValueBase, raw.DCF.BaseIntrinsicValue)
+			if va.dcfBase == nil && raw.DCF.Scenarios != nil && raw.DCF.Scenarios.Base != nil {
 				b := raw.DCF.Scenarios.Base
-				dcfBase = firstFloatPtr(b.IntrinsicValuePerShare, b.ValuePerShare, b.PerShare)
+				va.dcfBase = firstFloatPtr(b.IntrinsicValuePerShare, b.ValuePerShare, b.PerShare)
 			}
 		}
-		if dcfZeroTG == nil {
-			dcfZeroTG = raw.DCF.DCFZeroTerminalValue
+		if raw.DCF.TerminalGrowthMatrix != nil && raw.DCF.TerminalGrowthMatrix.BaseWACC != nil {
+			bw := raw.DCF.TerminalGrowthMatrix.BaseWACC
+			if va.tg0 == nil {
+				va.tg0 = bw.TG0
+			}
+			va.tg15 = bw.TG15
+			va.tg25 = bw.TG25
+		}
+		if va.tg0 == nil {
+			va.tg0 = raw.DCF.DCFZeroTerminalValue
 		}
 	}
-	return wacc, revCAGR, dcfBase, dcfZeroTG, ticker
+	if raw.PeerMultiples != nil && len(raw.PeerMultiples.AlignedPeerMedians) > 0 {
+		keys := make([]string, 0, len(raw.PeerMultiples.AlignedPeerMedians))
+		for k := range raw.PeerMultiples.AlignedPeerMedians {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		parts := make([]string, 0, len(keys))
+		for _, k := range keys {
+			parts = append(parts, fmt.Sprintf("%s=%.2f", k, raw.PeerMultiples.AlignedPeerMedians[k]))
+		}
+		va.alignedPeersSummary = strings.Join(parts, " ")
+	}
+	return va
+}
+
+func parseTopRelatedTickers(output, targetTicker string, maxPeers int) []string {
+	var rel struct {
+		Results []struct {
+			Ticker string `json:"ticker"`
+		} `json:"results"`
+	}
+	if err := json.Unmarshal([]byte(output), &rel); err != nil || len(rel.Results) == 0 {
+		return nil
+	}
+	normTarget := normalizeTicker(targetTicker)
+	seen := make(map[string]struct{})
+	var peers []string
+	for _, item := range rel.Results {
+		nt := normalizeTicker(item.Ticker)
+		if nt == "" || nt == normTarget {
+			continue
+		}
+		if _, ok := seen[nt]; ok {
+			continue
+		}
+		seen[nt] = struct{}{}
+		peers = append(peers, nt)
+		if maxPeers > 0 && len(peers) >= maxPeers {
+			break
+		}
+	}
+	return peers
 }
 
 func firstFloatPtr(ptrs ...*float64) *float64 {

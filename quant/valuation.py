@@ -219,7 +219,7 @@ def compute_reverse_dcf(
             return -target_price
         return ps - target_price
 
-    lo, hi = -0.30, 0.80
+    lo, hi = -0.30, (1.00 if years >= 10 else 0.80)
     f_lo = _objective(lo)
     f_hi = _objective(hi)
     if f_lo * f_hi > 0.0:
@@ -272,15 +272,17 @@ def compute_ttm_fcf_from_cashflow(cf_df: pd.DataFrame | None) -> dict[str, float
 
 
 def compute_ttm_margins_from_income(inc_df: pd.DataFrame | None) -> dict[str, float | None]:
-    """Compute GAAP TTM revenue, gross profit, gross margin %, and operating margin %."""
+    """Compute GAAP TTM revenue, gross profit, net income, gross margin %, and operating margin %."""
     rev = _sum_ttm_row(inc_df, ["Total Revenue", "Operating Revenue"], max_quarters=4)
     gp = _sum_ttm_row(inc_df, ["Gross Profit"], max_quarters=4)
     op_inc = _sum_ttm_row(inc_df, ["Operating Income", "EBIT"], max_quarters=4)
+    ni = _sum_ttm_row(inc_df, ["Net Income Common Stockholders", "Net Income"], max_quarters=4)
     gm_pct = (gp / rev * 100.0) if (rev and rev > 0 and gp is not None) else None
     om_pct = (op_inc / rev * 100.0) if (rev and rev > 0 and op_inc is not None) else None
     return {
         "gaap_ttm_revenue": rev,
         "gaap_ttm_gross_profit": gp,
+        "gaap_ttm_net_income": ni,
         "gaap_gross_margin_pct": gm_pct,
         "gaap_operating_margin_pct": om_pct,
     }
@@ -311,13 +313,19 @@ def extract_ttm_interest_expense(t_obj: Any) -> float:
     return 0.0
 
 
-def _extract_peer_row(symbol: str, info: dict[str, Any], fcf_override: float | None = None) -> dict[str, Any]:
+def _extract_peer_row(
+    symbol: str,
+    info: dict[str, Any],
+    fcf_override: float | None = None,
+    pe_override: float | None = None,
+) -> dict[str, Any]:
     mcap = info.get("marketCap")
     fcf = fcf_override if fcf_override is not None else info.get("freeCashflow")
     p_fcf = (float(mcap) / float(fcf)) if (mcap and fcf and float(fcf) > 0) else None
+    pe_val = pe_override if pe_override is not None else info.get("trailingPE")
     return {
         "ticker": symbol,
-        "pe": round_opt(info.get("trailingPE"), 2),
+        "pe": round_opt(pe_val, 2),
         "forward_pe": round_opt(info.get("forwardPE"), 2),
         "ev_to_ebitda": round_opt(info.get("enterpriseToEbitda"), 2),
         "ev_to_sales": round_opt(info.get("enterpriseToRevenue"), 2),
@@ -333,6 +341,7 @@ def fetch_peer_multiples(
     peers: list[str] | None,
     target_fcf_override: float | None = None,
     target_gross_margin_pct: float | None = None,
+    target_pe_override: float | None = None,
 ) -> dict[str, Any]:
     """Fetch valuation & profitability multiples for target and up to 5 peers, plus all & margin-aligned medians."""
     norm_target = ticker.strip().upper()
@@ -347,7 +356,12 @@ def fetch_peer_multiples(
             break
 
     target_info = get_yf_ticker(norm_target).info or {}
-    target_row = _extract_peer_row(norm_target, target_info, fcf_override=target_fcf_override)
+    target_row = _extract_peer_row(
+        norm_target,
+        target_info,
+        fcf_override=target_fcf_override,
+        pe_override=target_pe_override,
+    )
     t_gm = target_gross_margin_pct if target_gross_margin_pct is not None else target_row.get("gross_margin_pct")
 
     peer_rows: list[dict[str, Any]] = []
@@ -515,12 +529,29 @@ def compute_valuation(
         shares=shares,
         net_debt=net_debt_used,
         wacc_pct=wacc_pct,
+        years=5,
     )
+    reverse_cagr_10y: float | None = None
+    if reverse_cagr is None:
+        reverse_cagr_10y = compute_reverse_dcf(
+            target_price=float(spot) if spot is not None else None,
+            base_fcf=fcff_ttm,
+            shares=shares,
+            net_debt=net_debt_used,
+            wacc_pct=wacc_pct,
+            years=10,
+        )
+
+    gaap_ttm_ni = inc_margins["gaap_ttm_net_income"]
+    gaap_ttm_pe = (float(mcap) / float(gaap_ttm_ni)) if (mcap and gaap_ttm_ni and float(gaap_ttm_ni) > 0) else None
+    yf_info_pe = info.get("trailingPE")
+
     peer_info = fetch_peer_multiples(
         norm,
         peers,
         target_fcf_override=levered_fcf,
         target_gross_margin_pct=inc_margins["gaap_gross_margin_pct"],
+        target_pe_override=gaap_ttm_pe,
     )
 
     out: dict[str, Any] = {
@@ -538,6 +569,9 @@ def compute_valuation(
         "p_fcf_sbc_adj": round_opt(p_fcf_sbc_adj, 2),
         "gaap_ttm_revenue": round_opt(inc_margins["gaap_ttm_revenue"], 0),
         "gaap_ttm_gross_profit": round_opt(inc_margins["gaap_ttm_gross_profit"], 0),
+        "gaap_ttm_net_income": round_opt(gaap_ttm_ni, 0),
+        "gaap_ttm_pe": round_opt(gaap_ttm_pe, 2),
+        "yf_info_pe": round_opt(yf_info_pe, 2),
         "gaap_gross_margin_pct": round_opt(inc_margins["gaap_gross_margin_pct"], 2),
         "gaap_operating_margin_pct": round_opt(inc_margins["gaap_operating_margin_pct"], 2),
         "info_net_debt": round_opt(info_net_debt, 0),
@@ -550,6 +584,7 @@ def compute_valuation(
         "wacc": wacc_info,
         "dcf": dcf_info,
         "reverse_dcf_implied_cagr_pct": reverse_cagr,
+        "reverse_dcf_10y_implied_cagr_pct": reverse_cagr_10y,
         "peer_multiples": peer_info,
     }
     res = {k: v for k, v in out.items() if v is not None}
