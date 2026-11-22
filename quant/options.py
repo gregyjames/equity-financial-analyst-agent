@@ -79,6 +79,8 @@ def analyze_option_chain_df(
         otm_calls = calls[calls["strike"] > spot]
 
     skew_pct: float | None = None
+    otm_put_iv: float | None = None
+    otm_call_iv: float | None = None
     if not otm_puts.empty and not otm_calls.empty:
         put_target_idx = int((otm_puts["strike"] - 0.925 * spot).abs().idxmin())
         call_target_idx = int((otm_calls["strike"] - 1.075 * spot).abs().idxmin())
@@ -180,6 +182,13 @@ def analyze_option_chain_df(
         "suggested_strategy": suggested_strategy,
         "put_call_skew_pct": round_opt(skew_pct, 2),
         "put_call_skew_unit": "iv_percentage_points" if skew_pct is not None else None,
+        "put_call_skew_definition": (
+            "OTM Put IV (5-10% OTM) - OTM Call IV (5-10% OTM), in IV percentage points"
+            if skew_pct is not None
+            else None
+        ),
+        "otm_put_iv_pct": round_opt(otm_put_iv, 2),
+        "otm_call_iv_pct": round_opt(otm_call_iv, 2),
         "skew_direction": skew_direction,
         "implied_move_pct": round_opt(implied_move_pct, 2),
         "put_call_oi_ratio": round_opt(put_call_oi_ratio, 2),

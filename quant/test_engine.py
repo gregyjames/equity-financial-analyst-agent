@@ -963,6 +963,86 @@ def test_edge_guards_breakeven_pe_net_cash_proforma_ev_ebitda_and_skew_units(mon
     assert opt["put_call_skew_unit"] == "iv_percentage_points"
 
 
+def test_jpm_bank_mode_pretax_margin_and_otm_skew_definition(monkeypatch):
+    import pandas as pd
+    import valuation
+    from options import analyze_option_chain_df
+
+    class _FakeJPM:
+        quarterly_income_stmt = pd.DataFrame(
+            {
+                "2026-09-30": [45_000.0, 18_000.0, 14_000.0],
+                "2026-06-30": [44_000.0, 17_500.0, 13_500.0],
+                "2026-03-31": [43_000.0, 17_000.0, 13_000.0],
+                "2025-12-31": [42_000.0, 16_500.0, 12_500.0],
+            },
+            index=["Total Revenue", "Pretax Income", "Net Income"],
+        )
+        quarterly_cashflow = pd.DataFrame()
+        quarterly_balance_sheet = pd.DataFrame(
+            {"2026-09-30": [400_000.0, 320_000.0, 280_000.0, 900_000.0]},
+            index=["Total Debt", "Stockholders Equity", "Tangible Book Value", "Cash And Cash Equivalents"],
+        )
+        info = {
+            "sector": "Financial Services",
+            "currentPrice": 240.0,
+            "marketCap": 696_000.0,
+            "enterpriseValue": 250_000.0,
+            "totalDebt": 400_000.0,
+            "totalCash": 900_000.0,
+            "sharesOutstanding": 2_900.0,
+            "beta": 1.1,
+            "priceToBook": 2.18,
+            "enterpriseToRevenue": 1.5,
+            "enterpriseToEbitda": 8.0,
+        }
+
+    class _FakeBankPeer:
+        info = {
+            "trailingPE": 14.0,
+            "priceToSalesTrailing12Months": 3.5,
+            "priceToBook": 1.8,
+        }
+
+    monkeypatch.setattr(
+        valuation,
+        "get_yf_ticker",
+        lambda sym: _FakeJPM() if sym == "JPM_TEST" else _FakeBankPeer(),
+    )
+
+    res = valuation.compute_valuation("JPM_TEST", peers=["BAC_P"], risk_free_rate_pct=4.5)
+    assert res["is_financial_sector"] is True
+    assert "enterprise_value" not in res
+    assert "net_cash" not in res
+    assert "info_net_debt" not in res
+    assert "gaap_ttm_ev_ebitda" not in res
+    assert "ev_to_sales" not in res["peer_multiples"]["target"]
+    assert "ev_to_ebitda" not in res["peer_multiples"]["target"]
+    # Revenue = 174,000; Pretax = 69,000 -> 39.66%
+    assert res["gaap_ttm_pretax_income"] == 69_000.0
+    assert abs(res["gaap_ttm_pretax_margin"] - (69_000.0 / 174_000.0 * 100.0)) < 0.05
+    # P/S = 696,000 / 174,000 = 4.00; P/B = 2.18; P/TBV = 696,000 / 280,000 = 2.49
+    assert res["price_to_sales"] == 4.0
+    assert res["price_to_book"] == 2.18
+    assert abs(res["price_to_tangible_book"] - 2.49) <= 0.01
+    assert res["peer_multiples"]["aligned_peer_medians"]["price_to_book"] == 1.8
+
+    # OTM skew definition + component IVs reconcile exactly
+    calls = pd.DataFrame([
+        {"strike": 100.0, "impliedVolatility": 0.30, "bid": 3.8, "ask": 4.2},
+        {"strike": 107.0, "impliedVolatility": 0.24, "bid": 1.2, "ask": 1.4},
+    ])
+    puts = pd.DataFrame([
+        {"strike": 92.5, "impliedVolatility": 0.34, "bid": 1.6, "ask": 1.8},
+        {"strike": 100.0, "impliedVolatility": 0.27, "bid": 3.4, "ask": 3.8},
+    ])
+    opt = analyze_option_chain_df(calls, puts, spot=100.0, expiry="2026-12-18", dte=28)
+    assert opt["otm_put_iv_pct"] == 34.0
+    assert opt["otm_call_iv_pct"] == 24.0
+    assert opt["put_call_skew_pct"] == 10.0
+    assert "OTM Put IV" in opt["put_call_skew_definition"]
+
+
 def test_serve_ndjson_persistent_worker_and_error_recovery():
     bars, _ = _make_synthetic_bars(60)
     proc = subprocess.Popen(

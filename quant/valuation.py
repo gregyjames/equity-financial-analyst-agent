@@ -272,10 +272,11 @@ def compute_ttm_fcf_from_cashflow(cf_df: pd.DataFrame | None) -> dict[str, float
 
 
 def compute_ttm_margins_from_income(inc_df: pd.DataFrame | None) -> dict[str, float | None]:
-    """Compute GAAP TTM revenue, gross profit, net income, EBITDA, and margin %."""
+    """Compute GAAP TTM revenue, gross profit, net income, pretax income, EBITDA, and margin %."""
     rev = _sum_ttm_row(inc_df, ["Total Revenue", "Operating Revenue"], max_quarters=4)
     gp = _sum_ttm_row(inc_df, ["Gross Profit"], max_quarters=4)
     op_inc = _sum_ttm_row(inc_df, ["Operating Income", "EBIT"], max_quarters=4)
+    pretax = _sum_ttm_row(inc_df, ["Pretax Income"], max_quarters=4)
     ni = _sum_ttm_row(inc_df, ["Net Income Common Stockholders", "Net Income"], max_quarters=4)
     ebitda = _sum_ttm_row(inc_df, ["EBITDA", "Normalized EBITDA"], max_quarters=4)
     if ebitda is None and op_inc is not None:
@@ -284,10 +285,13 @@ def compute_ttm_margins_from_income(inc_df: pd.DataFrame | None) -> dict[str, fl
             ebitda = op_inc + abs(dep)
     gm_pct = (gp / rev * 100.0) if (rev and rev > 0 and gp is not None) else None
     om_pct = (op_inc / rev * 100.0) if (rev and rev > 0 and op_inc is not None) else None
+    pm_pct = (pretax / rev * 100.0) if (rev and rev > 0 and pretax is not None) else None
     return {
         "gaap_ttm_revenue": rev,
         "gaap_ttm_gross_profit": gp,
         "gaap_ttm_net_income": ni,
+        "gaap_ttm_pretax_income": pretax,
+        "gaap_ttm_pretax_margin": pm_pct,
         "gaap_ttm_ebitda": ebitda,
         "gaap_gross_margin_pct": gm_pct,
         "gaap_operating_margin_pct": om_pct,
@@ -327,6 +331,10 @@ def _extract_peer_row(
     force_none_pe: bool = False,
     ev_ebitda_override: float | None = None,
     force_none_ev_ebitda: bool = False,
+    force_none_ev_sales: bool = False,
+    rev_override: float | None = None,
+    equity_override: float | None = None,
+    tbv_override: float | None = None,
 ) -> dict[str, Any]:
     mcap = info.get("marketCap")
     fcf = fcf_override if fcf_override is not None else info.get("freeCashflow")
@@ -345,12 +353,32 @@ def _extract_peer_row(
     else:
         ev_ebitda_val = info.get("enterpriseToEbitda")
 
+    ev_sales_val = None if force_none_ev_sales else info.get("enterpriseToRevenue")
+
+    if mcap and float(mcap) > 0 and rev_override and float(rev_override) > 0:
+        p_s_val = float(mcap) / float(rev_override)
+    else:
+        p_s_val = info.get("priceToSalesTrailing12Months")
+
+    p_b_val = info.get("priceToBook")
+    if p_b_val is None and mcap and float(mcap) > 0 and equity_override and float(equity_override) > 0:
+        p_b_val = float(mcap) / float(equity_override)
+
+    p_tbv_val = (
+        (float(mcap) / float(tbv_override))
+        if (mcap and float(mcap) > 0 and tbv_override and float(tbv_override) > 0)
+        else None
+    )
+
     return {
         "ticker": symbol,
         "pe": round_opt(pe_val, 2),
         "forward_pe": round_opt(info.get("forwardPE"), 2),
         "ev_to_ebitda": round_opt(ev_ebitda_val, 2),
-        "ev_to_sales": round_opt(info.get("enterpriseToRevenue"), 2),
+        "ev_to_sales": round_opt(ev_sales_val, 2),
+        "price_to_sales": round_opt(p_s_val, 2),
+        "price_to_book": round_opt(p_b_val, 2),
+        "price_to_tangible_book": round_opt(p_tbv_val, 2),
         "price_to_fcf": round_opt(p_fcf, 2),
         "gross_margin_pct": round_opt(info["grossMargins"] * 100.0, 2) if info.get("grossMargins") is not None else None,
         "operating_margin_pct": round_opt(info["operatingMargins"] * 100.0, 2) if info.get("operatingMargins") is not None else None,
@@ -367,6 +395,10 @@ def fetch_peer_multiples(
     force_none_target_pe: bool = False,
     target_ev_ebitda_override: float | None = None,
     force_none_target_ev_ebitda: bool = False,
+    force_none_target_ev_sales: bool = False,
+    target_rev_override: float | None = None,
+    target_equity_override: float | None = None,
+    target_tbv_override: float | None = None,
 ) -> dict[str, Any]:
     """Fetch valuation & profitability multiples for target and up to 5 peers, plus all & margin-aligned medians."""
     norm_target = ticker.strip().upper()
@@ -389,6 +421,10 @@ def fetch_peer_multiples(
         force_none_pe=force_none_target_pe,
         ev_ebitda_override=target_ev_ebitda_override,
         force_none_ev_ebitda=force_none_target_ev_ebitda,
+        force_none_ev_sales=force_none_target_ev_sales,
+        rev_override=target_rev_override,
+        equity_override=target_equity_override,
+        tbv_override=target_tbv_override,
     )
     t_gm = target_gross_margin_pct if target_gross_margin_pct is not None else target_row.get("gross_margin_pct")
 
@@ -409,6 +445,7 @@ def fetch_peer_multiples(
 
     metric_keys = [
         "pe", "forward_pe", "ev_to_ebitda", "ev_to_sales",
+        "price_to_sales", "price_to_book", "price_to_tangible_book",
         "price_to_fcf", "gross_margin_pct", "operating_margin_pct", "roe_pct",
     ]
 
@@ -589,6 +626,9 @@ def compute_valuation(
             gaap_ttm_pe = raw_pe
     yf_info_pe = info.get("trailingPE")
 
+    sector = str(info.get("sector") or "").strip()
+    is_financial_sector = sector.lower() in {"financial services", "financials", "financial"}
+
     ev_val = info.get("enterpriseValue")
     if ev_val is None and mcap and float(mcap) > 0:
         ev_val = float(mcap) + info_net_debt
@@ -610,7 +650,23 @@ def compute_valuation(
         pro_forma_ev_ebitda = (float(ev_val) + extra_nd) / float(gaap_ttm_ebitda)
     yf_info_ev_ebitda = info.get("enterpriseToEbitda")
 
-    net_cash = round_opt(-info_net_debt, 2) if info_net_debt < 0.0 else None
+    net_cash: float | None = round_opt(-info_net_debt, 2) if info_net_debt < 0.0 else None
+    info_net_debt_out: float | None = info_net_debt
+    bs_net_debt_out: float | None = bs_nd["balance_sheet_net_debt"]
+    force_none_ev_sales = False
+
+    if is_financial_sector:
+        ev_val = None
+        gaap_ttm_ev_ebitda = None
+        pro_forma_ev_ebitda = None
+        net_cash = None
+        info_net_debt_out = None
+        bs_net_debt_out = None
+        force_none_ev_ebitda = True
+        force_none_ev_sales = True
+
+    tbv = _sum_ttm_row(bs_df, ["Tangible Book Value"], max_quarters=1)
+    st_eq = _sum_ttm_row(bs_df, ["Stockholders Equity", "Common Stock Equity"], max_quarters=1)
 
     peer_info = fetch_peer_multiples(
         norm,
@@ -621,11 +677,17 @@ def compute_valuation(
         force_none_target_pe=force_none_pe,
         target_ev_ebitda_override=gaap_ttm_ev_ebitda,
         force_none_target_ev_ebitda=force_none_ev_ebitda,
+        force_none_target_ev_sales=force_none_ev_sales,
+        target_rev_override=inc_margins["gaap_ttm_revenue"],
+        target_equity_override=st_eq,
+        target_tbv_override=tbv,
     )
+    target_row = peer_info.get("target", {})
 
     out: dict[str, Any] = {
         "ticker": norm,
         "source": "yfinance",
+        "is_financial_sector": is_financial_sector,
         "current_price": round_opt(spot, 2),
         "fcf_source": fcf_source,
         "gaap_ttm_fcf": round_opt(cf_ttm["gaap_ttm_fcf"], 0),
@@ -636,9 +698,14 @@ def compute_valuation(
         "yf_info_fcf": round_opt(yf_info_fcf, 0),
         "p_fcf_gaap": round_opt(p_fcf_gaap, 2),
         "p_fcf_sbc_adj": round_opt(p_fcf_sbc_adj, 2),
+        "price_to_sales": target_row.get("price_to_sales"),
+        "price_to_book": target_row.get("price_to_book"),
+        "price_to_tangible_book": target_row.get("price_to_tangible_book"),
         "gaap_ttm_revenue": round_opt(inc_margins["gaap_ttm_revenue"], 0),
         "gaap_ttm_gross_profit": round_opt(inc_margins["gaap_ttm_gross_profit"], 0),
         "gaap_ttm_net_income": round_opt(gaap_ttm_ni, 0),
+        "gaap_ttm_pretax_income": round_opt(inc_margins["gaap_ttm_pretax_income"], 0),
+        "gaap_ttm_pretax_margin": round_opt(inc_margins["gaap_ttm_pretax_margin"], 2),
         "gaap_ttm_pe": round_opt(gaap_ttm_pe, 2),
         "pe_status": pe_status,
         "yf_info_pe": round_opt(yf_info_pe, 2),
@@ -646,13 +713,14 @@ def compute_valuation(
         "gaap_ttm_ev_ebitda": round_opt(gaap_ttm_ev_ebitda, 2),
         "pro_forma_ev_ebitda": round_opt(pro_forma_ev_ebitda, 2),
         "yf_info_ev_ebitda": round_opt(yf_info_ev_ebitda, 2),
+        "enterprise_value": round_opt(ev_val, 0),
         "gaap_gross_margin_pct": round_opt(inc_margins["gaap_gross_margin_pct"], 2),
         "gaap_operating_margin_pct": round_opt(inc_margins["gaap_operating_margin_pct"], 2),
-        "info_net_debt": round_opt(info_net_debt, 0),
+        "info_net_debt": round_opt(info_net_debt_out, 0),
         "net_cash": net_cash,
         "balance_sheet_total_debt": round_opt(bs_nd["balance_sheet_total_debt"], 0),
         "balance_sheet_cash": round_opt(bs_nd["balance_sheet_cash"], 0),
-        "balance_sheet_net_debt": round_opt(bs_nd["balance_sheet_net_debt"], 0),
+        "balance_sheet_net_debt": round_opt(bs_net_debt_out, 0),
         "net_debt_lease_delta": round_opt(net_debt_lease_delta, 0),
         "pro_forma_extra_net_debt": round_opt(extra_nd, 0) if extra_nd != 0.0 else None,
         "net_debt_used": round_opt(net_debt_used, 0),

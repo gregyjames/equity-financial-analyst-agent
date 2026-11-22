@@ -1027,7 +1027,71 @@ func TestEvidenceCollector_EdgeGuardsDebtHeavyExtremePEProFormaAndSkewPP(t *test
 	}
 
 	optEntry := snap.Entries[1]
-	if !strings.Contains(optEntry, "skew=-3.16pp (call_skewed)") {
-		t.Errorf("expected options entry to include skew=-3.16pp (call_skewed), got: %s", optEntry)
+	if !strings.Contains(optEntry, "otm_skew=-3.16pp (call_skewed)") {
+		t.Errorf("expected options entry to include otm_skew=-3.16pp (call_skewed), got: %s", optEntry)
+	}
+}
+
+func TestEvidenceCollector_BankModeAndOTMSkew(t *testing.T) {
+	ec := &evidenceCollector{targetTicker: "JPM"}
+	ec.record("get_valuation_analysis", map[string]any{"ticker": "JPM"}, `{
+		"ticker": "JPM",
+		"is_financial_sector": true,
+		"gaap_ttm_net_income": 55000000000.0,
+		"gaap_ttm_pe": 12.80,
+		"gaap_ttm_pretax_income": 71000000000.0,
+		"gaap_ttm_pretax_margin": 41.25,
+		"net_cash": null,
+		"gaap_ttm_ev_ebitda": null,
+		"wacc": {"wacc_pct": 9.80},
+		"peer_multiples": {
+			"target": {"price_to_sales": 3.95, "price_to_book": 2.15, "price_to_tangible_book": 2.65},
+			"aligned_peers": ["BAC", "C", "WFC"],
+			"aligned_peer_medians": {"pe": 11.40, "price_to_sales": 2.90, "price_to_book": 1.45}
+		}
+	}`)
+	ec.record("get_options_iv", map[string]any{"ticker": "JPM"}, `{
+		"ticker": "JPM",
+		"available": true,
+		"atm_iv_pct": 24.50,
+		"iv_to_garch_ratio": 1.10,
+		"iv_regime": "fair",
+		"suggested_strategy": "zero_cost_collar",
+		"put_call_skew_pct": 9.72,
+		"put_call_skew_unit": "iv_percentage_points",
+		"put_call_skew_definition": "OTM Put IV (~5-10% OTM) - OTM Call IV (~5-10% OTM), in IV percentage points",
+		"otm_put_iv_pct": 29.80,
+		"otm_call_iv_pct": 20.08,
+		"skew_direction": "put_skewed",
+		"implied_move_pct": 3.60
+	}`)
+
+	snap := ec.snapshot()
+	if len(snap.Entries) != 2 {
+		t.Fatalf("expected 2 evidence entries, got %d", len(snap.Entries))
+	}
+	valEntry := snap.Entries[0]
+	for _, forbidden := range []string{"net_cash=", "gaap_ev_ebitda=", "pro_forma_ev_ebitda="} {
+		if strings.Contains(valEntry, forbidden) {
+			t.Errorf("expected bank mode NOT to log %q, got: %s", forbidden, valEntry)
+		}
+	}
+	for _, want := range []string{
+		"sector=FinancialServices (EV/NetCash suppressed)",
+		"gaap_pretax_margin=41.25%",
+		"gaap_pe=12.80",
+		"p_s=3.95x",
+		"p_b=2.15x",
+		"p_tbv=2.65x",
+		"aligned_peers(BAC,C,WFC)=[pe=11.40 price_to_book=1.45 price_to_sales=2.90]",
+	} {
+		if !strings.Contains(valEntry, want) {
+			t.Errorf("expected %q in bank EvidenceLedger entry, got: %s", want, valEntry)
+		}
+	}
+
+	optEntry := snap.Entries[1]
+	if !strings.Contains(optEntry, "otm_skew=+9.72pp (put_skewed; OTM Put 29.80% - OTM Call 20.08%)") {
+		t.Errorf("expected OTM skew label with component IVs, got: %s", optEntry)
 	}
 }
