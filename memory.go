@@ -478,3 +478,484 @@ func (s *MemoryStore) AddLesson(lesson ProceduralLesson) (ProceduralLesson, erro
 	lesson.Rule = rule
 	lesson.Rationale = strings.TrimSpace(lesson.Rationale)
 	lesson.SourceEpisodeID = strings.TrimSpace(lesson.SourceEpisodeID)
+	lesson.Source = strings.ToLower(strings.TrimSpace(lesson.Source))
+	lesson.Scope = normalizeScope(lesson.Scope)
+	lesson.Confidence = clampUnitDefault(lesson.Confidence, 0.7)
+	if lesson.Source == "critique" && lesson.Confidence > 0.45 {
+		lesson.Confidence = 0.45
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	newTokens := tokenize(lesson.Rule)
+	for i := range s.lessons {
+		existing := &s.lessons[i]
+		if existing.Deprecated || existing.Scope != lesson.Scope {
+			continue
+		}
+		if strings.EqualFold(existing.Rule, lesson.Rule) || jaccardSimilarity(newTokens, tokenize(existing.Rule)) >= 0.75 {
+			prev := *existing
+			baseConf := math.Max(existing.Confidence, lesson.Confidence)
+			existing.Confidence = math.Min(1.0, baseConf+0.05)
+			if lesson.Source == "outcome" {
+				existing.Source = "outcome"
+			} else if existing.Source == "" && lesson.Source != "" {
+				existing.Source = lesson.Source
+			}
+			// Enforce Echo Gap cap: critique-only lessons stay capped at 0.45 unless outcome-verified.
+			if existing.Source == "critique" && existing.Confidence > 0.45 {
+				existing.Confidence = 0.45
+			}
+			if len(lesson.Rationale) > len(existing.Rationale) {
+				existing.Rationale = lesson.Rationale
+			}
+			if lesson.SourceEpisodeID != "" && existing.SourceEpisodeID == "" {
+				existing.SourceEpisodeID = lesson.SourceEpisodeID
+			}
+			if lesson.TimesApplied > 0 {
+				existing.TimesApplied += lesson.TimesApplied
+			}
+
+			if err := s.persistLessonsLocked(); err != nil {
+				s.lessons[i] = prev
+				return ProceduralLesson{}, err
+			}
+			return *existing, nil
+		}
+	}
+
+	if strings.TrimSpace(lesson.ID) == "" {
+		lesson.ID = generateID("lesson")
+	}
+	if lesson.CreatedAt.IsZero() {
+		lesson.CreatedAt = s.now()
+	} else {
+		lesson.CreatedAt = lesson.CreatedAt.UTC()
+	}
+
+	s.lessons = append(s.lessons, lesson)
+	if err := s.persistLessonsLocked(); err != nil {
+		s.lessons = s.lessons[:len(s.lessons)-1]
+		return ProceduralLesson{}, err
+	}
+	return lesson, nil
+}
+
+// ListLessons returns lessons (filtered by scope if non-empty), sorted by confidence then recency.
+func (s *MemoryStore) ListLessons(scope string) []ProceduralLesson {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	hasScopeFilter := strings.TrimSpace(scope) != ""
+	normScope := normalizeScope(scope)
+
+	var out []ProceduralLesson
+	for _, l := range s.lessons {
+		if l.Deprecated {
+			continue
+		}
+		if hasScopeFilter && l.Scope != normScope {
+			continue
+		}
+		out = append(out, l)
+	}
+
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Confidence != out[j].Confidence {
+			return out[i].Confidence > out[j].Confidence
+		}
+		if !out[i].CreatedAt.Equal(out[j].CreatedAt) {
+			return out[i].CreatedAt.After(out[j].CreatedAt)
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out
+}
+
+// IncrementLessonApplied increments the TimesApplied counter for a lesson.
+func (s *MemoryStore) IncrementLessonApplied(lessonID string) error {
+	id := strings.TrimSpace(lessonID)
+	if id == "" {
+		return errors.New("lesson id is required")
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	for i := range s.lessons {
+		if s.lessons[i].ID == id {
+			s.lessons[i].TimesApplied++
+			if err := s.persistLessonsLocked(); err != nil {
+				s.lessons[i].TimesApplied--
+				return err
+			}
+			return nil
+		}
+	}
+	return fmt.Errorf("lesson %q not found", id)
+}
+
+// RecordLessonOutcome updates a lesson's helpful/harmful counts, confidence, and Laplace utility deprecation.
+func (s *MemoryStore) RecordLessonOutcome(lessonID string, helpful bool) error {
+	id := strings.TrimSpace(lessonID)
+	if id == "" {
+		return errors.New("lesson id is required")
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	for i := range s.lessons {
+		if s.lessons[i].ID != id {
+			continue
+		}
+		prev := s.lessons[i]
+		l := &s.lessons[i]
+		if helpful {
+			l.HelpfulCount++
+			l.Confidence = math.Min(1.0, l.Confidence+0.05)
+		} else {
+			l.HarmfulCount++
+			l.Confidence = math.Max(0.05, l.Confidence-0.10)
+		}
+		total := l.HelpfulCount + l.HarmfulCount
+		utility := float64(l.HelpfulCount+1) / float64(total+2)
+		if (total >= 4 && utility < 0.35) || l.Confidence < 0.25 {
+			l.Deprecated = true
+		}
+		if err := s.persistLessonsLocked(); err != nil {
+			s.lessons[i] = prev
+			return err
+		}
+		return nil
+	}
+	return fmt.Errorf("lesson %q not found", id)
+}
+
+// Recall performs hybrid multi-tier retrieval combining lexical overlap, ticker/peer/tag match,
+// importance/confidence, temporal decay, and A-MEM 1-hop associative linking.
+func (s *MemoryStore) Recall(q RecallQuery) RecallResult {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	topK := q.TopK
+	if topK <= 0 {
+		topK = defaultRecallTopK
+	}
+	normTicker := normalizeTicker(q.Ticker)
+	relatedSet := make(map[string]struct{}, len(q.RelatedTickers))
+	for _, rt := range q.RelatedTickers {
+		if nt := normalizeTicker(rt); nt != "" && nt != normTicker {
+			relatedSet[nt] = struct{}{}
+		}
+	}
+	qTokens := tokenize(q.Query)
+	qTags := dedupeStrings(q.Tags, normalizeTag)
+	now := s.now()
+
+	res := RecallResult{}
+
+	// 1. Score Episodic Memory.
+	for _, ep := range s.episodes {
+		epText := strings.Join([]string{
+			ep.Ticker, ep.Rating, ep.Sector, ep.ThesisSummary,
+			strings.Join(ep.Tags, " "),
+			strings.Join(ep.RelatedTickers, " "),
+			strings.Join(ep.Catalysts, " "),
+			strings.Join(ep.RiskTriggers, " "),
+		}, " ")
+		lex := lexicalScore(qTokens, tokenize(epText))
+		tMatch := tagMatchScore(qTags, append(append([]string(nil), ep.Tags...), ep.Sector))
+		_, isPeer := relatedSet[ep.Ticker]
+		if !isPeer && normTicker != "" {
+			for _, rt := range ep.RelatedTickers {
+				if rt == normTicker {
+					isPeer = true
+					break
+				}
+			}
+		}
+
+		if normTicker != "" && ep.Ticker != normTicker && !isPeer && lex == 0 && tMatch == 0 {
+			continue
+		}
+
+		tickerScore := 0.0
+		if normTicker != "" {
+			if ep.Ticker == normTicker {
+				tickerScore = 0.45
+			} else if isPeer {
+				tickerScore = 0.28
+			}
+		} else if isPeer {
+			tickerScore = 0.28
+		}
+		recency := temporalDecay(now.Sub(ep.Timestamp), episodeHalfLifeDay)
+		score := tickerScore + 0.15*tMatch + 0.25*lex + 0.15*recency
+		if normTicker == "" && len(qTokens) == 0 && len(qTags) == 0 && len(relatedSet) == 0 {
+			score = 0.25 * recency
+		}
+		res.Episodes = append(res.Episodes, ScoredEpisode{
+			Episode: cloneEpisode(ep),
+			Score:   score,
+		})
+	}
+	sort.Slice(res.Episodes, func(i, j int) bool {
+		if res.Episodes[i].Score != res.Episodes[j].Score {
+			return res.Episodes[i].Score > res.Episodes[j].Score
+		}
+		return res.Episodes[i].Episode.Timestamp.After(res.Episodes[j].Episode.Timestamp)
+	})
+	if len(res.Episodes) > topK {
+		res.Episodes = res.Episodes[:topK]
+	}
+
+	// 2. Score Semantic Memory (+ 1-hop A-MEM associative boost).
+	factScores := make(map[string]float64, len(s.facts))
+	factIdxByID := make(map[string]int, len(s.facts))
+	for i, f := range s.facts {
+		factIdxByID[f.ID] = i
+		fText := strings.Join([]string{f.Ticker, f.Category, f.Content, strings.Join(f.Tags, " ")}, " ")
+		lex := lexicalScore(qTokens, tokenize(fText))
+		tMatch := tagMatchScore(qTags, f.Tags)
+		_, isPeer := relatedSet[f.Ticker]
+
+		if normTicker != "" && f.Ticker != normTicker && !isPeer && f.Ticker != "" && f.Ticker != "MACRO" && lex == 0 && tMatch == 0 {
+			continue
+		}
+
+		tickerScore := 0.0
+		if normTicker != "" {
+			if f.Ticker == normTicker {
+				tickerScore = 0.35
+			} else if isPeer {
+				tickerScore = 0.28
+			} else if f.Ticker == "" || f.Ticker == "MACRO" {
+				tickerScore = 0.15
+			}
+		} else if isPeer {
+			tickerScore = 0.28
+		}
+		impConf := f.Importance * f.Confidence
+		recency := temporalDecay(now.Sub(f.UpdatedAt), factHalfLifeDays(f.Category))
+		score := tickerScore + 0.20*tMatch + 0.25*lex + 0.10*impConf + 0.10*recency
+		factScores[f.ID] = score
+	}
+
+	// Apply 1-hop associative boost from top-scoring facts to their linked neighbors.
+	if len(factScores) > 0 {
+		type idScore struct {
+			id    string
+			score float64
+		}
+		seeds := make([]idScore, 0, len(factScores))
+		for id, sc := range factScores {
+			seeds = append(seeds, idScore{id: id, score: sc})
+		}
+		sort.Slice(seeds, func(i, j int) bool { return seeds[i].score > seeds[j].score })
+		limit := min(3, len(seeds))
+		for _, seed := range seeds[:limit] {
+			if idx, ok := factIdxByID[seed.id]; ok {
+				f := s.facts[idx]
+				boost := 0.25 * seed.score
+				for _, linkedID := range f.LinkedIDs {
+					if linkedIdx, exists := factIdxByID[linkedID]; exists {
+						linkedFact := s.facts[linkedIdx]
+						if prev, ok := factScores[linkedID]; ok {
+							factScores[linkedID] = prev + boost
+						} else {
+							// Surface linked neighbor even if it had no direct ticker/query match.
+							recency := temporalDecay(now.Sub(linkedFact.UpdatedAt), factHalfLifeDays(linkedFact.Category))
+							factScores[linkedID] = boost + 0.05*linkedFact.Importance + 0.05*recency
+						}
+					}
+				}
+			}
+		}
+	}
+
+	for id, score := range factScores {
+		res.Facts = append(res.Facts, ScoredFact{
+			Fact:  cloneFact(s.facts[factIdxByID[id]]),
+			Score: score,
+		})
+	}
+	sort.Slice(res.Facts, func(i, j int) bool {
+		if res.Facts[i].Score != res.Facts[j].Score {
+			return res.Facts[i].Score > res.Facts[j].Score
+		}
+		return res.Facts[i].Fact.UpdatedAt.After(res.Facts[j].Fact.UpdatedAt)
+	})
+	if len(res.Facts) > topK {
+		res.Facts = res.Facts[:topK]
+	}
+	for i := range res.Facts {
+		if idx, ok := factIdxByID[res.Facts[i].Fact.ID]; ok {
+			s.facts[idx].AccessCount++
+			res.Facts[i].Fact.AccessCount = s.facts[idx].AccessCount
+		}
+	}
+
+	// 3. Score Procedural Memory.
+	for _, l := range s.lessons {
+		if l.Deprecated {
+			continue
+		}
+		lText := strings.Join([]string{l.Scope, l.Rule, l.Rationale}, " ")
+		lex := lexicalScore(qTokens, tokenize(lText))
+		_, isPeer := relatedSet[l.Scope]
+		tagScopeMatch := false
+		for _, qt := range qTags {
+			if strings.Contains(strings.ToLower(l.Scope), qt) {
+				tagScopeMatch = true
+				break
+			}
+		}
+
+		if normTicker != "" && l.Scope != normTicker && l.Scope != "global" && !isPeer && !tagScopeMatch && lex == 0 {
+			continue
+		}
+
+		scopeScore := 0.0
+		if normTicker != "" && l.Scope == normTicker {
+			scopeScore = 0.40
+		} else if isPeer || tagScopeMatch {
+			scopeScore = 0.28
+		} else if l.Scope == "global" {
+			scopeScore = 0.25
+		}
+
+		usage := math.Min(1.0, float64(l.TimesApplied)/5.0)
+		confUsage := 0.7*l.Confidence + 0.3*usage
+		recency := temporalDecay(now.Sub(l.CreatedAt), lessonHalfLifeDay)
+		score := scopeScore + 0.25*lex + 0.25*confUsage + 0.10*recency
+
+		res.Lessons = append(res.Lessons, ScoredLesson{
+			Lesson: l,
+			Score:  score,
+		})
+	}
+	sort.Slice(res.Lessons, func(i, j int) bool {
+		if res.Lessons[i].Score != res.Lessons[j].Score {
+			return res.Lessons[i].Score > res.Lessons[j].Score
+		}
+		return res.Lessons[i].Lesson.CreatedAt.After(res.Lessons[j].Lesson.CreatedAt)
+	})
+	if len(res.Lessons) > topK {
+		res.Lessons = res.Lessons[:topK]
+	}
+
+	return res
+}
+
+// FormatContextForPrompt builds a compact Markdown memory block for prompt injection.
+func (s *MemoryStore) FormatContextForPrompt(ticker string) string {
+	ctx, _ := s.FormatContextForPromptWithIDs(ticker, "", nil, nil)
+	return ctx
+}
+
+// FormatContextForPromptWithQuery builds a compact Markdown memory block using query, peer tickers, and tags,
+// and includes a 1-line index of previously analyzed tickers so cross-company memory is discoverable.
+func (s *MemoryStore) FormatContextForPromptWithQuery(ticker, query string, relatedTickers, tags []string) string {
+	ctx, _ := s.FormatContextForPromptWithIDs(ticker, query, relatedTickers, tags)
+	return ctx
+}
+
+// FormatContextForPromptWithIDs builds a compact Markdown memory block and returns the IDs of included procedural lessons.
+func (s *MemoryStore) FormatContextForPromptWithIDs(ticker, query string, relatedTickers, tags []string) (string, []string) {
+	normTicker := normalizeTicker(ticker)
+	res := s.Recall(RecallQuery{
+		Ticker:         normTicker,
+		Query:          query,
+		RelatedTickers: relatedTickers,
+		Tags:           tags,
+		TopK:           defaultRecallTopK,
+	})
+
+	analyzedIndex := s.formatAnalyzedTickersIndex(normTicker, 10)
+	if len(res.Episodes) == 0 && len(res.Facts) == 0 && len(res.Lessons) == 0 && analyzedIndex == "" {
+		return "", nil
+	}
+
+	var b strings.Builder
+	if normTicker != "" {
+		fmt.Fprintf(&b, "### Agent Memory Context for %s\n", normTicker)
+	} else {
+		b.WriteString("### Agent Memory Context\n")
+	}
+	if analyzedIndex != "" {
+		fmt.Fprintf(&b, "**Previously Analyzed Tickers:** %s\n", analyzedIndex)
+	}
+
+	if len(res.Episodes) > 0 {
+		b.WriteString("**Past Analyses (Episodic):**\n")
+		for _, se := range res.Episodes {
+			ep := se.Episode
+			outcome := "pending"
+			if ep.OutcomeStatus != "" && ep.ActualReturnPct != nil {
+				outcome = fmt.Sprintf("%s (%+.2f%%)", ep.OutcomeStatus, *ep.ActualReturnPct)
+			} else if ep.OutcomeStatus != "" {
+				outcome = ep.OutcomeStatus
+			}
+			fmt.Fprintf(&b, "- [%s] %s %s (%s conviction) @ $%.2f | Outcome: %s | Thesis: %s\n",
+				ep.Timestamp.Format("2006-01-02"),
+				ep.Ticker,
+				ep.Rating,
+				nonEmptyOr(ep.Conviction, "unspecified"),
+				ep.PriceAtAnalysis,
+				outcome,
+				truncateText(ep.ThesisSummary, 180),
+			)
+		}
+	}
+
+	if len(res.Facts) > 0 {
+		b.WriteString("**Key Durable Facts (Semantic):**\n")
+		for _, sf := range res.Facts {
+			f := sf.Fact
+			scope := f.Ticker
+			if scope == "" {
+				scope = "GENERAL"
+			}
+			fmt.Fprintf(&b, "- [%s | %s | imp:%.2f] %s\n",
+				scope,
+				f.Category,
+				f.Importance,
+				truncateText(f.Content, 200),
+			)
+		}
+	}
+
+	var appliedLessonIDs []string
+	if len(res.Lessons) > 0 {
+		b.WriteString("**Analytical Lessons (Procedural):**\n")
+		for _, sl := range res.Lessons {
+			l := sl.Lesson
+			appliedLessonIDs = append(appliedLessonIDs, l.ID)
+			if l.Rationale != "" {
+				fmt.Fprintf(&b, "- [%s | conf:%.2f] %s (Rationale: %s)\n",
+					l.Scope, l.Confidence, truncateText(l.Rule, 160), truncateText(l.Rationale, 120))
+			} else {
+				fmt.Fprintf(&b, "- [%s | conf:%.2f] %s\n",
+					l.Scope, l.Confidence, truncateText(l.Rule, 180))
+			}
+		}
+	}
+
+	return strings.TrimSpace(b.String()), appliedLessonIDs
+}
+
+// Stats returns summary counts for all memory tiers.
+func (s *MemoryStore) Stats() MemoryStats {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	stats := MemoryStats{
+		TotalEpisodes: len(s.episodes),
+		TotalFacts:    len(s.facts),
+		TotalLessons:  len(s.lessons),
+	}
+	for _, ep := range s.episodes {
+		if ep.EvaluatedAt == nil {
+			stats.PendingEpisodes++
