@@ -204,3 +204,64 @@ func TestCompactNewsAnd10KResponses(t *testing.T) {
 		t.Fatalf("expected compact10KResponse to cap section text at 15KB, len=%d", len(compacted10K))
 	}
 }
+
+func TestCompactTabularMassiveAnd8KResponses(t *testing.T) {
+	insiderRaw := `{"status":"OK","request_id":"req-123","next_url":"https://api.massive.com/next","results":[` +
+		`{"id":"id-1","cik":"0000320193","filing_date":"2026-11-15","transaction_date":"2026-11-14","ticker":"AAPL","insider_name":"Tim Cook","title":"CEO","transaction_code":"S","shares":50000,"price_per_share":210.25,"total_value":10512500},` +
+		`{"id":"id-2","cik":"0000320193","filing_date":"2026-11-10","transaction_date":"2026-11-09","ticker":"AAPL","insider_name":"Luca Maestri","title":"CFO","transaction_code":"S","shares":25000,"price_per_share":208.10,"total_value":5202500}` +
+		`]}`
+	insiderTable := string(compactInsiderResponse([]byte(insiderRaw)))
+	if !strings.HasPrefix(insiderTable, "| filing_date | transaction_date | ticker | insider_name |") {
+		t.Fatalf("expected Markdown table header for insider activity, got:\n%s", insiderTable)
+	}
+	if strings.Contains(insiderTable, "request_id") || strings.Contains(insiderTable, "next_url") || strings.Contains(insiderTable, "0000320193") {
+		t.Fatalf("expected metadata stripped from insider table, got:\n%s", insiderTable)
+	}
+	if len(insiderTable) >= len(insiderRaw) {
+		t.Fatalf("expected insider Markdown table to save bytes (%d >= %d)", len(insiderTable), len(insiderRaw))
+	}
+
+	shortRaw := `{"status":"OK","request_id":"req-456","next_url":"https://api.massive.com/next","results":[` +
+		`{"settlement_date":"2026-11-15","ticker":"AAPL","short_interest":120500000,"avg_daily_volume":45000000,"days_to_cover":2.68},` +
+		`{"settlement_date":"2026-10-31","ticker":"AAPL","short_interest":118000000,"avg_daily_volume":44000000,"days_to_cover":2.68}` +
+		`]}`
+	shortTable := string(compactShortInterestResponse([]byte(shortRaw)))
+	if !strings.Contains(shortTable, "| settlement_date | ticker | short_interest | avg_daily_volume | days_to_cover |") {
+		t.Fatalf("expected short interest Markdown table header, got:\n%s", shortTable)
+	}
+	if len(shortTable) >= len(shortRaw) {
+		t.Fatalf("expected short interest table to save bytes (%d >= %d)", len(shortTable), len(shortRaw))
+	}
+
+	divRaw := `{"status":"OK","request_id":"req-789","next_url":"https://api.massive.com/next","results":[` +
+		`{"id":"div-1","ex_dividend_date":"2026-11-08","pay_date":"2026-11-14","ticker":"AAPL","cash_amount":0.25,"currency":"USD","dividend_type":"CD","frequency":4}` +
+		`]}`
+	divTable := string(compactCorporateActionsResponse([]byte(divRaw)))
+	if !strings.Contains(divTable, "| ex_dividend_date | pay_date | ticker | cash_amount |") {
+		t.Fatalf("expected dividends Markdown table header, got:\n%s", divTable)
+	}
+	if len(divTable) >= len(divRaw) {
+		t.Fatalf("expected dividends table to save bytes (%d >= %d)", len(divTable), len(divRaw))
+	}
+
+	disclosuresRaw := `{"status":"OK","request_id":"req-8k","results":[` +
+		`{"accession_number":"0001","filing_date":"2026-11-01","ticker":"AAPL","item_code":"2.02","item_title":"Results of Operations","description":"Q4 earnings release | beat consensus"}` +
+		`]}`
+	disclosuresTable := string(compact8KDisclosuresResponse([]byte(disclosuresRaw)))
+	if !strings.Contains(disclosuresTable, "| filing_date | ticker | item_code | item_title | description |") || !strings.Contains(disclosuresTable, `\| beat consensus`) {
+		t.Fatalf("expected 8-K disclosures Markdown table with escaped pipe, got:\n%s", disclosuresTable)
+	}
+
+	long8K := strings.Repeat("C", 12000)
+	eightKTextRaw := `{"request_id":"r1","next_url":"https://next","results":[{"ticker":"AAPL","filing_date":"2026-11-01","text":"` + long8K + `"}]}`
+	compacted8KText := string(compact8KTextResponse([]byte(eightKTextRaw)))
+	if !strings.Contains(compacted8KText, "[truncated]") || len(compacted8KText) >= len(eightKTextRaw) {
+		t.Fatalf("expected compact8KTextResponse to cap text at 8KB, len=%d", len(compacted8KText))
+	}
+
+	// Verify graceful fallback on non-JSON
+	malformed := []byte("not-json")
+	if string(compactInsiderResponse(malformed)) != "not-json" {
+		t.Fatalf("expected malformed JSON to return unchanged")
+	}
+}

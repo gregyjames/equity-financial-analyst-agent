@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -708,6 +709,9 @@ func executeToolWithMemory(ctx context.Context, c *rest.Client, store *MemorySto
 			if err != nil {
 				return formatAPIResponse(0, nil, err)
 			}
+			if resp.StatusCode() >= 200 && resp.StatusCode() < 300 {
+				return formatAPIResponse(resp.StatusCode(), compact8KTextResponse(resp.Body), nil)
+			}
 			return formatAPIResponse(resp.StatusCode(), resp.Body, nil)
 		case "disclosures":
 			limit := intArg(args, "limit", 10, 1, 25)
@@ -719,6 +723,9 @@ func executeToolWithMemory(ctx context.Context, c *rest.Client, store *MemorySto
 			})
 			if err != nil {
 				return formatAPIResponse(0, nil, err)
+			}
+			if resp.StatusCode() >= 200 && resp.StatusCode() < 300 {
+				return formatAPIResponse(resp.StatusCode(), compact8KDisclosuresResponse(resp.Body), nil)
 			}
 			return formatAPIResponse(resp.StatusCode(), resp.Body, nil)
 		default:
@@ -748,6 +755,9 @@ func executeToolWithMemory(ctx context.Context, c *rest.Client, store *MemorySto
 			if err != nil {
 				return formatAPIResponse(0, nil, err)
 			}
+			if resp.StatusCode() >= 200 && resp.StatusCode() < 300 {
+				return formatAPIResponse(resp.StatusCode(), compactInsiderResponse(resp.Body), nil)
+			}
 			return formatAPIResponse(resp.StatusCode(), resp.Body, nil)
 		case "form4":
 			txCodePtr := strPtrIfNonEmpty(strings.ToUpper(strArg(args, "transaction_code")))
@@ -759,6 +769,9 @@ func executeToolWithMemory(ctx context.Context, c *rest.Client, store *MemorySto
 			})
 			if err != nil {
 				return formatAPIResponse(0, nil, err)
+			}
+			if resp.StatusCode() >= 200 && resp.StatusCode() < 300 {
+				return formatAPIResponse(resp.StatusCode(), compactInsiderResponse(resp.Body), nil)
 			}
 			return formatAPIResponse(resp.StatusCode(), resp.Body, nil)
 		default:
@@ -818,6 +831,9 @@ func executeToolWithMemory(ctx context.Context, c *rest.Client, store *MemorySto
 			if err != nil {
 				return formatAPIResponse(0, nil, err)
 			}
+			if resp.StatusCode() >= 200 && resp.StatusCode() < 300 {
+				return formatAPIResponse(resp.StatusCode(), compactShortInterestResponse(resp.Body), nil)
+			}
 			return formatAPIResponse(resp.StatusCode(), resp.Body, nil)
 		case "volume":
 			resp, err := c.GetStocksV1ShortVolumeWithResponse(ctx, &gen.GetStocksV1ShortVolumeParams{
@@ -826,6 +842,9 @@ func executeToolWithMemory(ctx context.Context, c *rest.Client, store *MemorySto
 			})
 			if err != nil {
 				return formatAPIResponse(0, nil, err)
+			}
+			if resp.StatusCode() >= 200 && resp.StatusCode() < 300 {
+				return formatAPIResponse(resp.StatusCode(), compactShortInterestResponse(resp.Body), nil)
 			}
 			return formatAPIResponse(resp.StatusCode(), resp.Body, nil)
 		default:
@@ -851,6 +870,9 @@ func executeToolWithMemory(ctx context.Context, c *rest.Client, store *MemorySto
 			if err != nil {
 				return formatAPIResponse(0, nil, err)
 			}
+			if resp.StatusCode() >= 200 && resp.StatusCode() < 300 {
+				return formatAPIResponse(resp.StatusCode(), compactCorporateActionsResponse(resp.Body), nil)
+			}
 			return formatAPIResponse(resp.StatusCode(), resp.Body, nil)
 		case "splits":
 			resp, err := c.GetStocksV1SplitsWithResponse(ctx, &gen.GetStocksV1SplitsParams{
@@ -860,6 +882,9 @@ func executeToolWithMemory(ctx context.Context, c *rest.Client, store *MemorySto
 			})
 			if err != nil {
 				return formatAPIResponse(0, nil, err)
+			}
+			if resp.StatusCode() >= 200 && resp.StatusCode() < 300 {
+				return formatAPIResponse(resp.StatusCode(), compactCorporateActionsResponse(resp.Body), nil)
 			}
 			return formatAPIResponse(resp.StatusCode(), resp.Body, nil)
 		default:
@@ -1175,6 +1200,8 @@ func formatAPIResponse(statusCode int, body []byte, err error) string {
 const (
 	maxNewsDescriptionChars = 280
 	max10KSectionTextBytes  = 15000
+	max8KTextBytes          = 8000
+	maxTableCellChars       = 240
 )
 
 func compactNewsResponse(body []byte) []byte {
@@ -1250,4 +1277,156 @@ func compact10KResponse(body []byte) []byte {
 		return body
 	}
 	return out
+}
+
+func compact8KTextResponse(body []byte) []byte {
+	var raw struct {
+		Results []map[string]any `json:"results"`
+	}
+	if err := json.Unmarshal(body, &raw); err != nil || raw.Results == nil {
+		return body
+	}
+	for _, item := range raw.Results {
+		delete(item, "request_id")
+		delete(item, "next_url")
+		if text, ok := item["text"].(string); ok && len(text) > max8KTextBytes {
+			item["text"] = text[:max8KTextBytes] + "\n... [truncated]"
+		}
+	}
+	out, err := json.Marshal(map[string]any{"results": raw.Results})
+	if err != nil {
+		return body
+	}
+	return out
+}
+
+func compact8KDisclosuresResponse(body []byte) []byte {
+	return formatTabularMassiveResponse(body, []string{
+		"filing_date", "period_end", "ticker", "form_type",
+		"item_code", "item_title", "category", "description", "summary", "text",
+	})
+}
+
+func compactInsiderResponse(body []byte) []byte {
+	return formatTabularMassiveResponse(body, []string{
+		"filing_date", "transaction_date", "ticker", "insider_name", "name",
+		"reporting_owner_name", "title", "officer_title", "security_title",
+		"transaction_code", "transaction_type", "acquisition_or_disposition",
+		"shares", "transaction_shares", "price_per_share", "transaction_price_per_share",
+		"total_value", "shares_owned_following_transaction",
+	})
+}
+
+func compactShortInterestResponse(body []byte) []byte {
+	return formatTabularMassiveResponse(body, []string{
+		"settlement_date", "date", "ticker", "short_interest", "avg_daily_volume",
+		"days_to_cover", "short_volume", "total_volume", "short_volume_ratio",
+		"exempt_volume", "non_exempt_volume",
+	})
+}
+
+func compactCorporateActionsResponse(body []byte) []byte {
+	return formatTabularMassiveResponse(body, []string{
+		"ex_dividend_date", "declaration_date", "record_date", "pay_date",
+		"execution_date", "ticker", "cash_amount", "currency",
+		"dividend_type", "frequency", "split_from", "split_to",
+	})
+}
+
+var skippedTableMetaKeys = map[string]bool{
+	"id":               true,
+	"request_id":       true,
+	"next_url":         true,
+	"cik":              true,
+	"accession_number": true,
+	"filing_url":       true,
+}
+
+func formatTabularMassiveResponse(body []byte, preferredCols []string) []byte {
+	var raw struct {
+		Results []map[string]any `json:"results"`
+	}
+	if err := json.Unmarshal(body, &raw); err != nil || raw.Results == nil {
+		return body
+	}
+	if len(raw.Results) == 0 {
+		return []byte(`{"results":[]}`)
+	}
+
+	present := make(map[string]bool)
+	for _, row := range raw.Results {
+		for k, v := range row {
+			if v != nil && fmt.Sprintf("%v", v) != "" {
+				present[k] = true
+			}
+		}
+	}
+
+	var cols []string
+	seen := make(map[string]bool)
+	for _, col := range preferredCols {
+		if present[col] {
+			cols = append(cols, col)
+			seen[col] = true
+		}
+	}
+
+	var extra []string
+	for k := range present {
+		if !seen[k] && !skippedTableMetaKeys[k] {
+			extra = append(extra, k)
+		}
+	}
+	sort.Strings(extra)
+	cols = append(cols, extra...)
+
+	if len(cols) == 0 {
+		return body
+	}
+
+	var sb strings.Builder
+	sb.WriteString("| ")
+	sb.WriteString(strings.Join(cols, " | "))
+	sb.WriteString(" |\n|")
+	for range cols {
+		sb.WriteString(" --- |")
+	}
+	sb.WriteString("\n")
+
+	for _, row := range raw.Results {
+		sb.WriteString("| ")
+		for i, col := range cols {
+			if i > 0 {
+				sb.WriteString(" | ")
+			}
+			sb.WriteString(formatTableCell(row[col]))
+		}
+		sb.WriteString(" |\n")
+	}
+	return []byte(strings.TrimSpace(sb.String()))
+}
+
+func formatTableCell(v any) string {
+	if v == nil {
+		return ""
+	}
+	var s string
+	switch val := v.(type) {
+	case string:
+		s = val
+	case float64, bool, int, int64:
+		s = fmt.Sprintf("%v", val)
+	default:
+		if b, err := json.Marshal(val); err == nil {
+			s = string(b)
+		} else {
+			s = fmt.Sprintf("%v", val)
+		}
+	}
+	s = strings.Join(strings.Fields(s), " ")
+	s = strings.ReplaceAll(s, "|", `\|`)
+	if len(s) > maxTableCellChars {
+		s = s[:maxTableCellChars] + "..."
+	}
+	return s
 }
