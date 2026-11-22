@@ -6,6 +6,7 @@ import math
 from typing import Any
 
 import numpy as np
+import pandas as pd
 from scipy.optimize import brentq
 
 from data import fetch_yf_risk_free_rate_pct, get_yf_ticker, round_opt, ttl_cache_get, ttl_cache_set
@@ -188,9 +189,47 @@ def compute_reverse_dcf(
         return None
 
 
-def _extract_peer_row(symbol: str, info: dict[str, Any]) -> dict[str, Any]:
+def compute_ttm_fcf_from_cashflow(cf_df: pd.DataFrame | None) -> dict[str, float | None]:
+    """Compute GAAP TTM FCF (OCF - |CapEx|) and SBC-adjusted FCF from quarterly_cashflow."""
+    if cf_df is None or cf_df.empty:
+        return {"gaap_ttm_fcf": None, "sbc_adjusted_fcf": None, "ttm_sbc": None}
+
+    cols = list(cf_df.columns)[:4]
+
+    def _sum_row(names: list[str]) -> float | None:
+        for name in names:
+            if name not in cf_df.index:
+                continue
+            vals = []
+            for col in cols:
+                v = cf_df.loc[name, col]
+                if v is not None and pd.notna(v) and math.isfinite(float(v)):
+                    vals.append(float(v))
+            if vals:
+                return float(sum(vals))
+        return None
+
+    ocf = _sum_row(["Operating Cash Flow", "Cash Flow From Continuing Operating Activities"])
+    capex = _sum_row(["Capital Expenditure", "Purchase Of PPE"])
+    if ocf is not None and capex is not None:
+        gaap_fcf: float | None = ocf - abs(capex)
+    else:
+        gaap_fcf = _sum_row(["Free Cash Flow"])
+
+    raw_sbc = _sum_row(["Stock Based Compensation"])
+    ttm_sbc = abs(raw_sbc) if raw_sbc is not None else None
+    sbc_adj = (gaap_fcf - ttm_sbc) if (gaap_fcf is not None and ttm_sbc is not None) else None
+
+    return {
+        "gaap_ttm_fcf": gaap_fcf,
+        "sbc_adjusted_fcf": sbc_adj,
+        "ttm_sbc": ttm_sbc,
+    }
+
+
+def _extract_peer_row(symbol: str, info: dict[str, Any], fcf_override: float | None = None) -> dict[str, Any]:
     mcap = info.get("marketCap")
-    fcf = info.get("freeCashflow")
+    fcf = fcf_override if fcf_override is not None else info.get("freeCashflow")
     p_fcf = (float(mcap) / float(fcf)) if (mcap and fcf and float(fcf) > 0) else None
     return {
         "ticker": symbol,
@@ -205,7 +244,11 @@ def _extract_peer_row(symbol: str, info: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def fetch_peer_multiples(ticker: str, peers: list[str] | None) -> dict[str, Any]:
+def fetch_peer_multiples(
+    ticker: str,
+    peers: list[str] | None,
+    target_fcf_override: float | None = None,
+) -> dict[str, Any]:
     """Fetch valuation & profitability multiples for target and up to 5 peers, plus peer medians."""
     norm_target = ticker.strip().upper()
     clean_peers: list[str] = []
@@ -219,7 +262,7 @@ def fetch_peer_multiples(ticker: str, peers: list[str] | None) -> dict[str, Any]
             break
 
     target_info = get_yf_ticker(norm_target).info or {}
-    target_row = _extract_peer_row(norm_target, target_info)
+    target_row = _extract_peer_row(norm_target, target_info, fcf_override=target_fcf_override)
 
     peer_rows: list[dict[str, Any]] = []
     for sym in clean_peers:
@@ -270,7 +313,8 @@ def compute_valuation(
     if hit:
         return cached
 
-    info = get_yf_ticker(norm).info or {}
+    t_obj = get_yf_ticker(norm)
+    info = t_obj.info or {}
     rf = float(risk_free_rate_pct) if risk_free_rate_pct is not None else fetch_yf_risk_free_rate_pct()
     beta_val = beta if beta is not None else info.get("beta")
 
@@ -280,7 +324,15 @@ def compute_valuation(
     total_cash = float(info.get("totalCash") or 0.0)
     net_debt = total_debt - total_cash
     shares = info.get("sharesOutstanding") or info.get("impliedSharesOutstanding")
-    base_fcf = info.get("freeCashflow")
+
+    cf_ttm = compute_ttm_fcf_from_cashflow(getattr(t_obj, "quarterly_cashflow", None))
+    yf_info_fcf = info.get("freeCashflow")
+    if cf_ttm["gaap_ttm_fcf"] is not None:
+        base_fcf = cf_ttm["gaap_ttm_fcf"]
+        fcf_source = "quarterly_cashflow_gaap"
+    else:
+        base_fcf = yf_info_fcf
+        fcf_source = "yfinance_info"
 
     rev_growth = info.get("revenueGrowth")
     if rev_growth is not None and math.isfinite(float(rev_growth)):
@@ -311,12 +363,17 @@ def compute_valuation(
         net_debt=net_debt,
         wacc_pct=wacc_pct,
     )
-    peer_info = fetch_peer_multiples(norm, peers)
+    peer_info = fetch_peer_multiples(norm, peers, target_fcf_override=base_fcf)
 
     out: dict[str, Any] = {
         "ticker": norm,
         "source": "yfinance",
         "current_price": round_opt(spot, 2),
+        "fcf_source": fcf_source,
+        "gaap_ttm_fcf": round_opt(cf_ttm["gaap_ttm_fcf"], 0),
+        "sbc_adjusted_fcf": round_opt(cf_ttm["sbc_adjusted_fcf"], 0),
+        "ttm_sbc": round_opt(cf_ttm["ttm_sbc"], 0),
+        "yf_info_fcf": round_opt(yf_info_fcf, 0),
         "wacc": wacc_info,
         "dcf": dcf_info,
         "reverse_dcf_implied_cagr_pct": reverse_cagr,

@@ -461,6 +461,56 @@ def test_options_chain_iv_skew_and_implied_move():
     assert res["put_call_oi_ratio"] == 1.5
 
 
+def test_gaap_ttm_fcf_and_sbc_adjustment(monkeypatch):
+    import pandas as pd
+    import valuation
+
+    cf_df = pd.DataFrame(
+        {
+            "2026-09-30": [30_000.0, -3_000.0, 3_000.0],
+            "2026-06-30": [28_000.0, -2_500.0, 3_100.0],
+            "2026-03-31": [26_000.0, -2_500.0, 2_900.0],
+            "2025-12-31": [36_000.0, -3_000.0, 3_000.0],
+        },
+        index=["Operating Cash Flow", "Capital Expenditure", "Stock Based Compensation"],
+    )
+    ttm = valuation.compute_ttm_fcf_from_cashflow(cf_df)
+    # OCF = 120,000; CapEx = 11,000 -> GAAP TTM FCF = 109,000; SBC = 12,000 -> SBC-adj = 97,000
+    assert ttm["gaap_ttm_fcf"] == 109_000.0
+    assert ttm["ttm_sbc"] == 12_000.0
+    assert ttm["sbc_adjusted_fcf"] == 97_000.0
+
+    class _FakeValTicker:
+        quarterly_cashflow = cf_df
+        info = {
+            "currentPrice": 200.0,
+            "marketCap": 3_000_000.0,
+            "totalDebt": 100_000.0,
+            "totalCash": 50_000.0,
+            "sharesOutstanding": 15_000.0,
+            "freeCashflow": 99_999.0,  # Should be superseded by GAAP TTM FCF 109,000
+            "beta": 1.1,
+            "revenueGrowth": 0.08,
+        }
+
+    monkeypatch.setattr(valuation, "get_yf_ticker", lambda _t: _FakeValTicker())
+    res = valuation.compute_valuation("AAPL_TEST", risk_free_rate_pct=4.2)
+    assert res["fcf_source"] == "quarterly_cashflow_gaap"
+    assert res["gaap_ttm_fcf"] == 109_000.0
+    assert res["sbc_adjusted_fcf"] == 97_000.0
+    assert res["yf_info_fcf"] == 99_999.0
+    assert res["dcf"]["base_fcf"] == 109_000.0
+
+    # Fallback to info["freeCashflow"] when quarterly_cashflow is empty.
+    class _FakeEmptyCFTicker(_FakeValTicker):
+        quarterly_cashflow = pd.DataFrame()
+
+    monkeypatch.setattr(valuation, "get_yf_ticker", lambda _t: _FakeEmptyCFTicker())
+    res_fb = valuation.compute_valuation("AAPL_FB_TEST", risk_free_rate_pct=4.2)
+    assert res_fb["fcf_source"] == "yfinance_info"
+    assert res_fb["dcf"]["base_fcf"] == 99_999.0
+
+
 def test_serve_ndjson_persistent_worker_and_error_recovery():
     bars, _ = _make_synthetic_bars(60)
     proc = subprocess.Popen(
