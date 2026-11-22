@@ -592,3 +592,334 @@ func executeToolWithMemory(ctx context.Context, c *rest.Client, store *MemorySto
 				Tickers:   rest.Ptr(ticker),
 				Timeframe: rest.Ptr(timeframe),
 				Limit:     rest.Ptr(limit),
+				Sort:      sortOrder,
+			})
+			if err != nil {
+				return formatAPIResponse(0, nil, err)
+			}
+			return formatAPIResponse(resp.StatusCode(), resp.Body, nil)
+
+		case "balance_sheet":
+			if timeframe != "quarterly" && timeframe != "annual" {
+				timeframe = "quarterly"
+			}
+			resp, err := c.GetStocksFinancialsV1BalanceSheetsWithResponse(ctx, &gen.GetStocksFinancialsV1BalanceSheetsParams{
+				Tickers:   rest.Ptr(ticker),
+				Timeframe: rest.Ptr(timeframe),
+				Limit:     rest.Ptr(limit),
+				Sort:      sortOrder,
+			})
+			if err != nil {
+				return formatAPIResponse(0, nil, err)
+			}
+			return formatAPIResponse(resp.StatusCode(), resp.Body, nil)
+
+		case "cash_flow":
+			resp, err := c.GetStocksFinancialsV1CashFlowStatementsWithResponse(ctx, &gen.GetStocksFinancialsV1CashFlowStatementsParams{
+				Tickers:   rest.Ptr(ticker),
+				Timeframe: rest.Ptr(timeframe),
+				Limit:     rest.Ptr(limit),
+				Sort:      sortOrder,
+			})
+			if err != nil {
+				return formatAPIResponse(0, nil, err)
+			}
+			return formatAPIResponse(resp.StatusCode(), resp.Body, nil)
+
+		default:
+			return jsonError(fmt.Sprintf("invalid statement %q: expected income_statement, balance_sheet, or cash_flow", statement))
+		}
+
+	case "get_financial_ratios":
+		if c == nil {
+			return jsonError("MASSIVE_API_KEY is not set")
+		}
+		ticker := normalizeTicker(strArg(args, "ticker"))
+		if ticker == "" {
+			return jsonError("missing required parameter: ticker")
+		}
+		limit := intArg(args, "limit", 4, 1, 20)
+		resp, err := c.GetStocksFinancialsV1RatiosWithResponse(ctx, &gen.GetStocksFinancialsV1RatiosParams{
+			Ticker: rest.Ptr(ticker),
+			Limit:  rest.Ptr(limit),
+		})
+		if err != nil {
+			return formatAPIResponse(0, nil, err)
+		}
+		return formatAPIResponse(resp.StatusCode(), resp.Body, nil)
+
+	case "get_stock_news":
+		if c == nil {
+			return jsonError("MASSIVE_API_KEY is not set")
+		}
+		ticker := normalizeTicker(strArg(args, "ticker"))
+		var tickerPtr *string
+		if ticker != "" {
+			tickerPtr = rest.Ptr(ticker)
+		}
+		limit := intArg(args, "limit", 10, 1, 25)
+		resp, err := c.ListNewsWithResponse(ctx, &gen.ListNewsParams{
+			Ticker: tickerPtr,
+			Limit:  rest.Ptr(limit),
+			Order:  rest.Ptr(gen.ListNewsParamsOrder("desc")),
+			Sort:   rest.Ptr(gen.ListNewsParamsSort("published_utc")),
+		})
+		if err != nil {
+			return formatAPIResponse(0, nil, err)
+		}
+		return formatAPIResponse(resp.StatusCode(), resp.Body, nil)
+
+	case "get_related_tickers":
+		if c == nil {
+			return jsonError("MASSIVE_API_KEY is not set")
+		}
+		ticker := normalizeTicker(strArg(args, "ticker"))
+		if ticker == "" {
+			return jsonError("missing required parameter: ticker")
+		}
+		resp, err := c.GetRelatedCompaniesWithResponse(ctx, ticker)
+		if err != nil {
+			return formatAPIResponse(0, nil, err)
+		}
+		return formatAPIResponse(resp.StatusCode(), resp.Body, nil)
+
+	case "get_10k_sections":
+		if c == nil {
+			return jsonError("MASSIVE_API_KEY is not set")
+		}
+		ticker := normalizeTicker(strArg(args, "ticker"))
+		if ticker == "" {
+			return jsonError("missing required parameter: ticker")
+		}
+		section := strings.ToLower(strings.TrimSpace(strArg(args, "section")))
+		var sectionPtr *gen.GetStocksFilings10KVXSectionsParamsSection
+		switch section {
+		case "":
+		case string(gen.GetStocksFilings10KVXSectionsParamsSectionBusiness),
+			string(gen.GetStocksFilings10KVXSectionsParamsSectionRiskFactors):
+			s := gen.GetStocksFilings10KVXSectionsParamsSection(section)
+			sectionPtr = &s
+		default:
+			return jsonError(fmt.Sprintf("invalid section %q: expected business or risk_factors", section))
+		}
+		limit := intArg(args, "limit", 2, 1, 10)
+		resp, err := c.GetStocksFilings10KVXSectionsWithResponse(ctx, &gen.GetStocksFilings10KVXSectionsParams{
+			Ticker:  rest.Ptr(ticker),
+			Section: sectionPtr,
+			Limit:   rest.Ptr(limit),
+			Sort:    rest.Ptr("period_end.desc"),
+		})
+		if err != nil {
+			return formatAPIResponse(0, nil, err)
+		}
+		return formatAPIResponse(resp.StatusCode(), resp.Body, nil)
+
+	case "get_8k_filings":
+		if c == nil {
+			return jsonError("MASSIVE_API_KEY is not set")
+		}
+		ticker := normalizeTicker(strArg(args, "ticker"))
+		if ticker == "" {
+			return jsonError("missing required parameter: ticker")
+		}
+		mode := strings.ToLower(strings.TrimSpace(strArg(args, "mode")))
+		if mode == "" {
+			mode = "text"
+		}
+		datePtr := strPtrIfNonEmpty(strArg(args, "filing_date_gte"))
+		switch mode {
+		case "text":
+			limit := intArg(args, "limit", 3, 1, 25)
+			resp, err := c.GetStocksFilings8KVXTextWithResponse(ctx, &gen.GetStocksFilings8KVXTextParams{
+				Ticker:        rest.Ptr(ticker),
+				FilingDateGte: datePtr,
+				Limit:         rest.Ptr(limit),
+				Sort:          rest.Ptr("filing_date.desc"),
+			})
+			if err != nil {
+				return formatAPIResponse(0, nil, err)
+			}
+			return formatAPIResponse(resp.StatusCode(), resp.Body, nil)
+		case "disclosures":
+			limit := intArg(args, "limit", 10, 1, 25)
+			resp, err := c.GetStocksFilings8KVXDisclosuresWithResponse(ctx, &gen.GetStocksFilings8KVXDisclosuresParams{
+				Tickers:       rest.Ptr(ticker),
+				FilingDateGte: datePtr,
+				Limit:         rest.Ptr(limit),
+				Sort:          rest.Ptr("filing_date.desc"),
+			})
+			if err != nil {
+				return formatAPIResponse(0, nil, err)
+			}
+			return formatAPIResponse(resp.StatusCode(), resp.Body, nil)
+		default:
+			return jsonError(fmt.Sprintf("invalid mode %q: expected text or disclosures", mode))
+		}
+
+	case "get_insider_activity":
+		if c == nil {
+			return jsonError("MASSIVE_API_KEY is not set")
+		}
+		ticker := normalizeTicker(strArg(args, "ticker"))
+		if ticker == "" {
+			return jsonError("missing required parameter: ticker")
+		}
+		mode := strings.ToLower(strings.TrimSpace(strArg(args, "mode")))
+		if mode == "" {
+			mode = "activity"
+		}
+		limit := intArg(args, "limit", 15, 1, 50)
+		switch mode {
+		case "activity":
+			resp, err := c.GetStocksInsidersVXActivityWithResponse(ctx, &gen.GetStocksInsidersVXActivityParams{
+				Tickers: rest.Ptr(ticker),
+				Limit:   rest.Ptr(limit),
+				Sort:    rest.Ptr("transaction_date.desc"),
+			})
+			if err != nil {
+				return formatAPIResponse(0, nil, err)
+			}
+			return formatAPIResponse(resp.StatusCode(), resp.Body, nil)
+		case "form4":
+			txCodePtr := strPtrIfNonEmpty(strings.ToUpper(strArg(args, "transaction_code")))
+			resp, err := c.GetStocksFilingsVXForm4WithResponse(ctx, &gen.GetStocksFilingsVXForm4Params{
+				Tickers:         rest.Ptr(ticker),
+				TransactionCode: txCodePtr,
+				Limit:           rest.Ptr(limit),
+				Sort:            rest.Ptr("filing_date.desc"),
+			})
+			if err != nil {
+				return formatAPIResponse(0, nil, err)
+			}
+			return formatAPIResponse(resp.StatusCode(), resp.Body, nil)
+		default:
+			return jsonError(fmt.Sprintf("invalid mode %q: expected activity or form4", mode))
+		}
+
+	case "get_13f_holdings":
+		if c == nil {
+			return jsonError("MASSIVE_API_KEY is not set")
+		}
+		filerCIK := normalizeCIK(strArg(args, "filer_cik"))
+		if filerCIK == "" {
+			return jsonError("missing required parameter: filer_cik")
+		}
+		datePtr := strPtrIfNonEmpty(strArg(args, "filing_date_gte"))
+		limit := intArg(args, "limit", 20, 1, 100)
+		resp, err := c.GetStocksFilingsVX13FWithResponse(ctx, &gen.GetStocksFilingsVX13FParams{
+			FilerCik:      rest.Ptr(filerCIK),
+			FilingDateGte: datePtr,
+			Limit:         rest.Ptr(limit),
+			Sort:          rest.Ptr("filing_date.desc"),
+		})
+		if err != nil {
+			return formatAPIResponse(0, nil, err)
+		}
+		return formatAPIResponse(resp.StatusCode(), resp.Body, nil)
+
+	case "analyze_price_volatility":
+		if c == nil {
+			return jsonError("MASSIVE_API_KEY is not set")
+		}
+		ticker := normalizeTicker(strArg(args, "ticker"))
+		if ticker == "" {
+			return jsonError("missing required parameter: ticker")
+		}
+		lookback := intArg(args, "lookback_days", 365, 30, 1095)
+		return runPriceVolatilityAnalysis(ctx, c, ticker, lookback)
+
+	case "get_technical_indicators":
+		if c == nil {
+			return jsonError("MASSIVE_API_KEY is not set")
+		}
+		ticker := normalizeTicker(strArg(args, "ticker"))
+		indicator := strings.ToLower(strings.TrimSpace(strArg(args, "indicator")))
+		if ticker == "" || indicator == "" {
+			return jsonError("missing required parameters: ticker and indicator are required")
+		}
+		timespan := strings.ToLower(strings.TrimSpace(strArg(args, "timespan")))
+		if timespan == "" {
+			timespan = "day"
+		}
+		limit := intArg(args, "limit", 10, 1, 50)
+		adjusted := rest.Ptr(true)
+
+		switch indicator {
+		case "sma":
+			window := intArg(args, "window", 50, 2, 200)
+			ts := gen.GetStocksSMAParamsTimespan(timespan)
+			ord := gen.GetStocksSMAParamsOrder("desc")
+			st := gen.GetStocksSMAParamsSeriesType("close")
+			resp, err := c.GetStocksSMAWithResponse(ctx, ticker, &gen.GetStocksSMAParams{
+				Timespan:   &ts,
+				Adjusted:   adjusted,
+				Window:     rest.Ptr(window),
+				SeriesType: &st,
+				Order:      &ord,
+				Limit:      rest.Ptr(limit),
+			})
+			if err != nil {
+				return formatAPIResponse(0, nil, err)
+			}
+			return formatAPIResponse(resp.StatusCode(), resp.Body, nil)
+
+		case "ema":
+			window := intArg(args, "window", 50, 2, 200)
+			ts := gen.GetStocksEMAParamsTimespan(timespan)
+			ord := gen.GetStocksEMAParamsOrder("desc")
+			st := gen.GetStocksEMAParamsSeriesType("close")
+			resp, err := c.GetStocksEMAWithResponse(ctx, ticker, &gen.GetStocksEMAParams{
+				Timespan:   &ts,
+				Adjusted:   adjusted,
+				Window:     rest.Ptr(window),
+				SeriesType: &st,
+				Order:      &ord,
+				Limit:      rest.Ptr(limit),
+			})
+			if err != nil {
+				return formatAPIResponse(0, nil, err)
+			}
+			return formatAPIResponse(resp.StatusCode(), resp.Body, nil)
+
+		case "rsi":
+			window := intArg(args, "window", 14, 2, 200)
+			ts := gen.GetStocksRSIParamsTimespan(timespan)
+			ord := gen.GetStocksRSIParamsOrder("desc")
+			st := gen.GetStocksRSIParamsSeriesType("close")
+			resp, err := c.GetStocksRSIWithResponse(ctx, ticker, &gen.GetStocksRSIParams{
+				Timespan:   &ts,
+				Adjusted:   adjusted,
+				Window:     rest.Ptr(window),
+				SeriesType: &st,
+				Order:      &ord,
+				Limit:      rest.Ptr(limit),
+			})
+			if err != nil {
+				return formatAPIResponse(0, nil, err)
+			}
+			return formatAPIResponse(resp.StatusCode(), resp.Body, nil)
+
+		case "macd":
+			ts := gen.GetStocksMACDParamsTimespan(timespan)
+			ord := gen.GetStocksMACDParamsOrder("desc")
+			st := gen.GetStocksMACDParamsSeriesType("close")
+			resp, err := c.GetStocksMACDWithResponse(ctx, ticker, &gen.GetStocksMACDParams{
+				Timespan:     &ts,
+				Adjusted:     adjusted,
+				ShortWindow:  rest.Ptr(12),
+				LongWindow:   rest.Ptr(26),
+				SignalWindow: rest.Ptr(9),
+				SeriesType:   &st,
+				Order:        &ord,
+				Limit:        rest.Ptr(limit),
+			})
+			if err != nil {
+				return formatAPIResponse(0, nil, err)
+			}
+			return formatAPIResponse(resp.StatusCode(), resp.Body, nil)
+
+		default:
+			return jsonError(fmt.Sprintf("invalid indicator %q: expected sma, ema, rsi, or macd", indicator))
+		}
+
+	case "get_short_interest":
