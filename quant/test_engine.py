@@ -169,6 +169,34 @@ def test_fundamentals_validation_and_dispatcher():
         handle_request({"action": "nope"})
 
 
+def test_beta_spy_gap_and_minimum_sample_size():
+    from volatility import _compute_beta_spy
+
+    # < 60 aligned return observations must return (None, None).
+    short_bars, short_spy = _make_synthetic_bars(50)
+    b_short, r_short = _compute_beta_spy(bars_to_dataframe(short_bars), bars_to_dataframe(short_spy))
+    assert b_short is None and r_short is None
+
+    # Build 100 bars with r_stock = 1.5 * r_spy, then drop 5 days from stock to simulate a halt gap.
+    start = datetime(2026, 1, 2, tzinfo=timezone.utc)
+    stock_bars, spy_bars = [], []
+    s_px, m_px = 100.0, 500.0
+    for i in range(100):
+        m_ret = 0.012 if i % 2 == 0 else -0.008
+        s_ret = 1.5 * m_ret
+        s_px *= 1.0 + s_ret
+        m_px *= 1.0 + m_ret
+        d = (start + timedelta(days=i)).strftime("%Y-%m-%d")
+        stock_bars.append({"date": d, "open": s_px, "high": s_px, "low": s_px, "close": s_px, "volume": 1000})
+        spy_bars.append({"date": d, "open": m_px, "high": m_px, "low": m_px, "close": m_px, "volume": 1000})
+
+    # Drop days 40..44 from stock_bars.
+    gapped_stock = stock_bars[:40] + stock_bars[45:]
+    beta, r_sq = _compute_beta_spy(bars_to_dataframe(gapped_stock), bars_to_dataframe(spy_bars))
+    assert beta is not None and abs(beta - 1.5) < 0.05
+    assert r_sq is not None and r_sq > 0.99
+
+
 def test_cli_stdin_stdout_and_error_handling():
     bars, _ = _make_synthetic_bars(60)
     proc = subprocess.run(

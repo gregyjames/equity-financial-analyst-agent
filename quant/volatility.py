@@ -19,23 +19,34 @@ def _annualized_vol(arr: np.ndarray) -> float | None:
     return float(np.std(arr, ddof=1) * math.sqrt(252.0) * 100.0)
 
 
-def _compute_beta_spy(df: pd.DataFrame, spy_df: pd.DataFrame) -> float | None:
-    if spy_df.empty or len(spy_df) < 20:
-        return None
+def _compute_beta_spy(df: pd.DataFrame, spy_df: pd.DataFrame) -> tuple[float | None, float | None]:
+    if df.empty or spy_df.empty or len(df) < 61 or len(spy_df) < 61:
+        return None, None
+    s_df = df[["Date", "Close"]].copy()
+    m_df = spy_df[["Date", "Close"]].copy()
+    s_df["s_prev"] = s_df["Date"].shift(1)
+    m_df["m_prev"] = m_df["Date"].shift(1)
+    s_df["s_ret"] = pd.to_numeric(s_df["Close"], errors="coerce").pct_change()
+    m_df["m_ret"] = pd.to_numeric(m_df["Close"], errors="coerce").pct_change()
     merged = pd.merge(
-        df[["Date", "Close"]],
-        spy_df[["Date", "Close"]].rename(columns={"Close": "SPY_Close"}),
+        s_df[["Date", "s_prev", "s_ret"]].dropna(),
+        m_df[["Date", "m_prev", "m_ret"]].dropna(),
         on="Date",
         how="inner",
     )
-    if len(merged) < 21:
-        return None
-    s_ret = merged["Close"].pct_change().dropna().to_numpy(dtype=np.float64)
-    m_ret = merged["SPY_Close"].pct_change().dropna().to_numpy(dtype=np.float64)
+    merged = merged[merged["s_prev"] == merged["m_prev"]]
+    if len(merged) < 60:
+        return None, None
+    s_ret = merged["s_ret"].to_numpy(dtype=np.float64)
+    m_ret = merged["m_ret"].to_numpy(dtype=np.float64)
     m_var = float(np.var(m_ret, ddof=1))
+    s_var = float(np.var(s_ret, ddof=1))
     if m_var <= 1e-12:
-        return None
-    return float(np.cov(s_ret, m_ret, ddof=1)[0, 1] / m_var)
+        return None, None
+    cov = float(np.cov(s_ret, m_ret, ddof=1)[0, 1])
+    beta = cov / m_var
+    r_sq = (cov * cov) / (s_var * m_var) if s_var > 1e-12 else None
+    return beta, r_sq
 
 
 def compute_volatility_quant(req: dict[str, Any]) -> dict[str, Any]:
@@ -133,7 +144,7 @@ def compute_volatility_quant(req: dict[str, Any]) -> dict[str, Any]:
     ann_return_pct = mean_ret * 252.0 * 100.0
     calmar = (ann_return_pct / abs(max_dd_pct)) if max_dd_pct < -1e-6 else None
 
-    beta_spy = _compute_beta_spy(df, spy_df)
+    beta_spy, r_sq_spy = _compute_beta_spy(df, spy_df)
     garch_vol, garch_5d = fit_garch(simple_rets)
     hmm_regime, hmm_probs = fit_hmm_regime(simple_rets)
 
@@ -176,6 +187,7 @@ def compute_volatility_quant(req: dict[str, Any]) -> dict[str, Any]:
         "sortino_ratio": round_opt(sortino, 2),
         "calmar_ratio": round_opt(calmar, 2),
         "beta_spy": round_opt(beta_spy, 2),
+        "r_squared_spy": round_opt(r_sq_spy, 3),
         "positive_days_pct": round_opt(float(np.mean(simple_rets > 0.0)) * 100.0, 2),
     }
     return {k: v for k, v in out.items() if v is not None}
