@@ -68,7 +68,7 @@ GEMINI_CRITIC_MODEL=gemini-4-argon
 
 *(If only `GEMINI_MODEL` is set, all tiers fall back to that single model in a 1-phase loop with zero extra round-trips.)*
 
-### 2. Set Up Python Quant Sidecar (Recommended)
+### 2. Set Up Python Quant Sidecar (Required for Quant & Fundamentals)
 
 Install `ta-lib` C headers and build the Python 3.12 virtual environment (`quant/.venv`) using `uv`:
 
@@ -78,7 +78,7 @@ uv venv --python 3.12 quant/.venv
 TA_INCLUDE_PATH=/opt/homebrew/include TA_LIBRARY_PATH=/opt/homebrew/lib uv pip install --python quant/.venv/bin/python -e "quant[dev]"
 ```
 
-*(If `quant/.venv` is absent, `analyze_price_volatility` gracefully falls back to `analytics.go` with Massive bars.)*
+*(Required for `analyze_price_volatility`, `get_financials`, and `get_financial_ratios`.)*
 
 ### 2. Run an Analysis
 
@@ -131,8 +131,8 @@ go build -o gemini-agent .
 - `get_ticker_overview` — Company profile, market cap, shares outstanding, and sector details
 - `get_stock_price_history` — Historical OHLCV aggregate bars over a date range
 - `get_stock_snapshot` — Latest market snapshot (with automatic fallback to previous-day bar on lower tiers)
-- `get_financials` — Quarterly, annual, or TTM income statements, balance sheets, and cash flow statements (`yfinance` with Massive fallback)
-- `get_financial_ratios` — Valuation, profitability, liquidity, and leverage ratios (`yfinance` with Massive fallback)
+- `get_financials` — Quarterly, annual, or TTM income statements, balance sheets, and cash flow statements (`yfinance`)
+- `get_financial_ratios` — Valuation, profitability, liquidity, and leverage ratios (`yfinance`)
 - `get_stock_news` — Recent news articles, summaries, and sentiment
 - `get_related_tickers` — Peer/related company tickers
 
@@ -176,10 +176,10 @@ Every `-ticker` analysis outputs a structured Markdown report containing:
 | `feedback.go` | `EvaluateReportRubricWithEvidence`, `CritiqueAndDistillWithEvidence`, `ExtractThesisSnapshot`, `ReviewPastOutcomesWithLLM` |
 | `tools.go` | 21 LLM tool declarations and execution handlers |
 | `quant_bridge.go` | Go-to-Python JSON stdin/stdout bridge (`quant/engine.py`) |
-| `quant/engine.py` | Python quant sidecar (`yfinance`, `TA-Lib`, `arch` GARCH(1,1), `hmmlearn` HMM, `scipy`/`numpy`/`pandas`) |
+| `quant/engine.py` | Modular Python quant sidecar (`data.py`, `technicals.py`, `models.py`, `volatility.py`, `fundamentals.py`) |
 | `retry.go` | Massive API `http.RoundTripper` with exponential backoff, jitter, shared `429` cooldown, pacing, and concurrency semaphore |
-| `analytics.go` | Fallback local quantitative volatility, drawdown, ATR-14, SMA, and 95% VaR calculations |
-| `*_test.go` | Unit tests (`agent_test.go`, `analytics_test.go`, `feedback_test.go`, `memory_test.go`, `model_router_test.go`, `quant_bridge_test.go`, `retry_test.go`, `tools_test.go`) |
+| `analytics.go` | Quant response types, Python sidecar invocation, and shared rounding helpers |
+| `*_test.go` | Unit tests (`agent_test.go`, `feedback_test.go`, `memory_test.go`, `model_router_test.go`, `quant_bridge_test.go`, `retry_test.go`, `tools_test.go`) |
 
 ## Testing
 

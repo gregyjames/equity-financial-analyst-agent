@@ -86,12 +86,14 @@ func TestRunQuantPython_OfflineSyntheticBars(t *testing.T) {
 	}
 }
 
-func TestRunPriceVolatilityAnalysis_FallsBackToGoWhenPythonMissing(t *testing.T) {
-	// Point QUANT_PYTHON to a nonexistent binary in a temp dir check?
-	// runPriceVolatilityAnalysis with nil Massive client and disabled Python returns MASSIVE_API_KEY error.
+func TestRunPriceVolatilityAnalysis_ErrorsWhenPythonMissing(t *testing.T) {
 	t.Setenv("QUANT_PYTHON", "/nonexistent/python")
-	out := runPriceVolatilityAnalysis(context.Background(), nil, "AAPL", 365)
-	if !strings.Contains(out, "error") {
-		t.Fatalf("expected error JSON when both Massive and Python fail/nil, got %q", out)
+	out := runPriceVolatilityAnalysis(context.Background(), "AAPL", 365)
+	var payload map[string]string
+	if err := json.Unmarshal([]byte(out), &payload); err != nil {
+		t.Fatalf("expected JSON error, got %q: %v", out, err)
+	}
+	if !strings.Contains(payload["error"], "quant") {
+		t.Fatalf("expected clear quant setup error, got %q", payload["error"])
 	}
 }

@@ -91,7 +91,7 @@ func toolDeclarations() []ix.Tool {
 		}),
 		ix.NewTool(ix.Function{
 			Name:        genai.Ptr("get_financials"),
-			Description: genai.Ptr("Retrieve company financial statements (income statement, balance sheet, or cash flow statement) sorted most recent first, powered by yfinance (with Massive fallback)."),
+			Description: genai.Ptr("Retrieve company financial statements (income statement, balance sheet, or cash flow statement) sorted most recent first, powered by Python yfinance."),
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -119,7 +119,7 @@ func toolDeclarations() []ix.Tool {
 		}),
 		ix.NewTool(ix.Function{
 			Name:        genai.Ptr("get_financial_ratios"),
-			Description: genai.Ptr("Retrieve valuation, profitability, liquidity, and leverage ratios for a stock ticker, powered by yfinance (with Massive fallback)."),
+			Description: genai.Ptr("Retrieve valuation, profitability, liquidity, and leverage ratios for a stock ticker, powered by Python yfinance."),
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -580,92 +580,37 @@ func executeToolWithMemory(ctx context.Context, c *rest.Client, store *MemorySto
 		if timeframe == "" {
 			timeframe = "quarterly"
 		}
-		limit := intArg(args, "limit", 4, 1, 20)
-		if quantAvailable() {
-			if out, err := runQuantPython(ctx, quantRequest{
-				Action:    "financials",
-				Ticker:    ticker,
-				Statement: statement,
-				Timeframe: timeframe,
-				Limit:     limit,
-			}); err == nil {
-				return out
-			}
-		}
-		if c == nil {
-			return jsonError("MASSIVE_API_KEY is not set")
-		}
-		sortOrder := rest.Ptr("period_end.desc")
-
 		switch statement {
-		case "income_statement":
-			resp, err := c.GetStocksFinancialsV1IncomeStatementsWithResponse(ctx, &gen.GetStocksFinancialsV1IncomeStatementsParams{
-				Tickers:   rest.Ptr(ticker),
-				Timeframe: rest.Ptr(timeframe),
-				Limit:     rest.Ptr(limit),
-				Sort:      sortOrder,
-			})
-			if err != nil {
-				return formatAPIResponse(0, nil, err)
-			}
-			return formatAPIResponse(resp.StatusCode(), resp.Body, nil)
-
-		case "balance_sheet":
-			if timeframe != "quarterly" && timeframe != "annual" {
-				timeframe = "quarterly"
-			}
-			resp, err := c.GetStocksFinancialsV1BalanceSheetsWithResponse(ctx, &gen.GetStocksFinancialsV1BalanceSheetsParams{
-				Tickers:   rest.Ptr(ticker),
-				Timeframe: rest.Ptr(timeframe),
-				Limit:     rest.Ptr(limit),
-				Sort:      sortOrder,
-			})
-			if err != nil {
-				return formatAPIResponse(0, nil, err)
-			}
-			return formatAPIResponse(resp.StatusCode(), resp.Body, nil)
-
-		case "cash_flow":
-			resp, err := c.GetStocksFinancialsV1CashFlowStatementsWithResponse(ctx, &gen.GetStocksFinancialsV1CashFlowStatementsParams{
-				Tickers:   rest.Ptr(ticker),
-				Timeframe: rest.Ptr(timeframe),
-				Limit:     rest.Ptr(limit),
-				Sort:      sortOrder,
-			})
-			if err != nil {
-				return formatAPIResponse(0, nil, err)
-			}
-			return formatAPIResponse(resp.StatusCode(), resp.Body, nil)
-
+		case "income_statement", "balance_sheet", "cash_flow":
 		default:
 			return jsonError(fmt.Sprintf("invalid statement %q: expected income_statement, balance_sheet, or cash_flow", statement))
 		}
+		limit := intArg(args, "limit", 4, 1, 20)
+		out, err := runQuantPython(ctx, quantRequest{
+			Action:    "financials",
+			Ticker:    ticker,
+			Statement: statement,
+			Timeframe: timeframe,
+			Limit:     limit,
+		})
+		if err != nil {
+			return jsonError(fmt.Sprintf("%v (ensure quant/.venv is set up per README)", err))
+		}
+		return out
 
 	case "get_financial_ratios":
 		ticker := normalizeTicker(strArg(args, "ticker"))
 		if ticker == "" {
 			return jsonError("missing required parameter: ticker")
 		}
-		limit := intArg(args, "limit", 4, 1, 20)
-		if quantAvailable() {
-			if out, err := runQuantPython(ctx, quantRequest{
-				Action: "ratios",
-				Ticker: ticker,
-			}); err == nil {
-				return out
-			}
-		}
-		if c == nil {
-			return jsonError("MASSIVE_API_KEY is not set")
-		}
-		resp, err := c.GetStocksFinancialsV1RatiosWithResponse(ctx, &gen.GetStocksFinancialsV1RatiosParams{
-			Ticker: rest.Ptr(ticker),
-			Limit:  rest.Ptr(limit),
+		out, err := runQuantPython(ctx, quantRequest{
+			Action: "ratios",
+			Ticker: ticker,
 		})
 		if err != nil {
-			return formatAPIResponse(0, nil, err)
+			return jsonError(fmt.Sprintf("%v (ensure quant/.venv is set up per README)", err))
 		}
-		return formatAPIResponse(resp.StatusCode(), resp.Body, nil)
+		return out
 
 	case "get_stock_news":
 		if c == nil {
@@ -842,7 +787,7 @@ func executeToolWithMemory(ctx context.Context, c *rest.Client, store *MemorySto
 			return jsonError("missing required parameter: ticker")
 		}
 		lookback := intArg(args, "lookback_days", 365, 30, 1095)
-		return runPriceVolatilityAnalysis(ctx, c, ticker, lookback)
+		return runPriceVolatilityAnalysis(ctx, ticker, lookback)
 
 	case "get_technical_indicators":
 		if c == nil {
