@@ -973,12 +973,61 @@ func TestEvidenceCollector_SPCXNegativeEarningsNetCashAndAlignedPeers(t *testing
 	entry := snap.Entries[0]
 	for _, want := range []string{
 		"net_cash=+$50.64B (net_debt=-$50.64B)",
-		"gaap_pe=N/A (negative TTM net income)",
+		"gaap_pe=N/A (negative or near-zero TTM GAAP net income)",
 		"gaap_ev_ebitda=48.25x",
 		"aligned_peers(RKLB,ASTS)=[ev_sales=12.50 ev_to_ebitda=32.10]",
 	} {
 		if !strings.Contains(entry, want) {
 			t.Errorf("expected %q in EvidenceLedger entry, got: %s", want, entry)
 		}
+	}
+}
+
+func TestEvidenceCollector_EdgeGuardsDebtHeavyExtremePEProFormaAndSkewPP(t *testing.T) {
+	ec := &evidenceCollector{targetTicker: "DEBTCO"}
+	ec.record("get_valuation_analysis", map[string]any{"ticker": "DEBTCO"}, `{
+		"ticker": "DEBTCO",
+		"gaap_ttm_net_income": 1000000.0,
+		"gaap_ttm_pe": null,
+		"yf_info_pe": 1450.2,
+		"pe_status": "NM (>1000x)",
+		"gaap_ttm_ebitda": 500000000.0,
+		"gaap_ttm_ev_ebitda": 18.40,
+		"pro_forma_ev_ebitda": 23.00,
+		"net_debt_used": 4200000000.0,
+		"net_cash": null,
+		"wacc": {"wacc_pct": 8.75},
+		"dcf": {"dcf_applicable": true, "dcf_base_value": 45.00}
+	}`)
+	ec.record("get_options_iv", map[string]any{"ticker": "DEBTCO"}, `{
+		"ticker": "DEBTCO",
+		"available": true,
+		"atm_iv_pct": 38.50,
+		"iv_to_garch_ratio": 1.08,
+		"iv_regime": "fair",
+		"suggested_strategy": "zero_cost_collar",
+		"put_call_skew_pct": -3.16,
+		"put_call_skew_unit": "iv_percentage_points",
+		"skew_direction": "call_skewed",
+		"implied_move_pct": 5.20
+	}`)
+
+	snap := ec.snapshot()
+	if len(snap.Entries) != 2 {
+		t.Fatalf("expected 2 evidence entries, got %d", len(snap.Entries))
+	}
+	valEntry := snap.Entries[0]
+	if strings.Contains(valEntry, "net_cash=") {
+		t.Errorf("expected debt-heavy company (net_cash=null) NOT to log net_cash, got: %s", valEntry)
+	}
+	for _, want := range []string{"gaap_pe=NM (>1000x)", "gaap_ev_ebitda=18.40x", "pro_forma_ev_ebitda=23.00x"} {
+		if !strings.Contains(valEntry, want) {
+			t.Errorf("expected %q in valuation entry, got: %s", want, valEntry)
+		}
+	}
+
+	optEntry := snap.Entries[1]
+	if !strings.Contains(optEntry, "skew=-3.16pp (call_skewed)") {
+		t.Errorf("expected options entry to include skew=-3.16pp (call_skewed), got: %s", optEntry)
 	}
 }

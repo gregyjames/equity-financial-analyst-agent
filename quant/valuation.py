@@ -435,10 +435,12 @@ def fetch_peer_multiples(
         "peers": [{k: v for k, v in r.items() if v is not None} for r in peer_rows],
         "peer_medians": peer_medians,
         "target_vs_peer_pct": target_vs_peer_pct,
-        "aligned_peers": [r["ticker"] for r in aligned_rows],
+        "aligned_peers": [r["ticker"] for r in aligned_rows if r["ticker"] != norm_target],
         "aligned_peer_medians": aligned_peer_medians,
         "aligned_target_vs_peer_pct": aligned_target_vs_peer_pct,
         "excluded_outlier_peers": excluded_outlier_peers,
+        "target_ebitda_basis": "gaap_4q_sum",
+        "peer_ebitda_basis": "yfinance_info_ttm",
     }
 
 
@@ -572,13 +574,24 @@ def compute_valuation(
         )
 
     gaap_ttm_ni = inc_margins["gaap_ttm_net_income"]
-    force_none_pe = gaap_ttm_ni is not None and float(gaap_ttm_ni) <= 0.0
-    gaap_ttm_pe = (float(mcap) / float(gaap_ttm_ni)) if (mcap and gaap_ttm_ni and float(gaap_ttm_ni) > 0) else None
+    force_none_pe = False
+    pe_status: str | None = None
+    gaap_ttm_pe: float | None = None
+    if gaap_ttm_ni is not None and float(gaap_ttm_ni) <= 1e-6:
+        force_none_pe = True
+        pe_status = "N/A (negative or near-zero TTM GAAP net income)"
+    elif mcap and gaap_ttm_ni and float(gaap_ttm_ni) > 1e-6:
+        raw_pe = float(mcap) / float(gaap_ttm_ni)
+        if raw_pe > 1000.0:
+            force_none_pe = True
+            pe_status = "NM (>1000x)"
+        else:
+            gaap_ttm_pe = raw_pe
     yf_info_pe = info.get("trailingPE")
 
     ev_val = info.get("enterpriseValue")
     if ev_val is None and mcap and float(mcap) > 0:
-        ev_val = float(mcap) + net_debt_used
+        ev_val = float(mcap) + info_net_debt
     gaap_ttm_ebitda = inc_margins["gaap_ttm_ebitda"]
     force_none_ev_ebitda = gaap_ttm_ebitda is not None and float(gaap_ttm_ebitda) <= 0.0
     gaap_ttm_ev_ebitda = (
@@ -586,6 +599,15 @@ def compute_valuation(
         if (ev_val and float(ev_val) > 0 and gaap_ttm_ebitda and float(gaap_ttm_ebitda) > 0)
         else None
     )
+    pro_forma_ev_ebitda: float | None = None
+    if (
+        extra_nd != 0.0
+        and ev_val is not None
+        and (float(ev_val) + extra_nd) > 0.0
+        and gaap_ttm_ebitda is not None
+        and float(gaap_ttm_ebitda) > 0.0
+    ):
+        pro_forma_ev_ebitda = (float(ev_val) + extra_nd) / float(gaap_ttm_ebitda)
     yf_info_ev_ebitda = info.get("enterpriseToEbitda")
 
     net_cash = round_opt(-info_net_debt, 2) if info_net_debt < 0.0 else None
@@ -618,9 +640,11 @@ def compute_valuation(
         "gaap_ttm_gross_profit": round_opt(inc_margins["gaap_ttm_gross_profit"], 0),
         "gaap_ttm_net_income": round_opt(gaap_ttm_ni, 0),
         "gaap_ttm_pe": round_opt(gaap_ttm_pe, 2),
+        "pe_status": pe_status,
         "yf_info_pe": round_opt(yf_info_pe, 2),
         "gaap_ttm_ebitda": round_opt(gaap_ttm_ebitda, 0),
         "gaap_ttm_ev_ebitda": round_opt(gaap_ttm_ev_ebitda, 2),
+        "pro_forma_ev_ebitda": round_opt(pro_forma_ev_ebitda, 2),
         "yf_info_ev_ebitda": round_opt(yf_info_ev_ebitda, 2),
         "gaap_gross_margin_pct": round_opt(inc_margins["gaap_gross_margin_pct"], 2),
         "gaap_operating_margin_pct": round_opt(inc_margins["gaap_operating_margin_pct"], 2),

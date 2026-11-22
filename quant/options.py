@@ -179,6 +179,7 @@ def analyze_option_chain_df(
         "iv_regime": iv_regime,
         "suggested_strategy": suggested_strategy,
         "put_call_skew_pct": round_opt(skew_pct, 2),
+        "put_call_skew_unit": "iv_percentage_points" if skew_pct is not None else None,
         "skew_direction": skew_direction,
         "implied_move_pct": round_opt(implied_move_pct, 2),
         "put_call_oi_ratio": round_opt(put_call_oi_ratio, 2),

@@ -876,6 +876,93 @@ def test_spcx_fixes_negative_pe_net_cash_ebitda_and_skew(monkeypatch):
     assert ps["put_call_skew_pct"] == 6.0 and ps["skew_direction"] == "put_skewed"
 
 
+def test_edge_guards_breakeven_pe_net_cash_proforma_ev_ebitda_and_skew_units(monkeypatch):
+    import pandas as pd
+    import valuation
+    from options import analyze_option_chain_df
+
+    # 1. Near-zero net income (1e-7 <= 1e-6) -> gaap_ttm_pe=None, pe_status="N/A ..."
+    #    Debt-heavy (net_debt > 0) -> net_cash not emitted / None
+    class _FakeNearZero:
+        quarterly_income_stmt = pd.DataFrame(
+            {"2026-09-30": [10_000.0, 4_000.0, 1e-7, 2_000.0]},
+            index=["Total Revenue", "Gross Profit", "Net Income", "EBITDA"],
+        )
+        quarterly_cashflow = pd.DataFrame()
+        quarterly_balance_sheet = pd.DataFrame()
+        info = {
+            "currentPrice": 50.0,
+            "marketCap": 100_000.0,
+            "enterpriseValue": 120_000.0,
+            "totalDebt": 25_000.0,
+            "totalCash": 5_000.0,
+            "sharesOutstanding": 2_000.0,
+            "freeCashflow": 1_000.0,
+            "grossMargins": 0.40,
+        }
+
+    monkeypatch.setattr(valuation, "get_yf_ticker", lambda _t: _FakeNearZero())
+    res_nz = valuation.compute_valuation("NZ_TEST", risk_free_rate_pct=4.5)
+    assert "gaap_ttm_pe" not in res_nz
+    assert res_nz["pe_status"] == "N/A (negative or near-zero TTM GAAP net income)"
+    assert "net_cash" not in res_nz
+    assert res_nz["info_net_debt"] == 20_000.0
+
+    # 2. Extreme P/E (>1000x) -> gaap_ttm_pe=None, pe_status="NM (>1000x)"
+    #    Pro-forma EV/EBITDA uses exact same gaap_ttm_ebitda denominator
+    #    aligned_peers strictly excludes target ticker even if passed in peers
+    class _FakeExtremePE:
+        quarterly_income_stmt = pd.DataFrame(
+            {"2026-09-30": [10_000.0, 4_000.0, 50.0, 2_000.0]},  # mcap 100k / 50 = 2000x > 1000x
+            index=["Total Revenue", "Gross Profit", "Net Income", "EBITDA"],
+        )
+        quarterly_cashflow = pd.DataFrame()
+        quarterly_balance_sheet = pd.DataFrame()
+        info = {
+            "currentPrice": 50.0,
+            "marketCap": 100_000.0,
+            "enterpriseValue": 120_000.0,
+            "totalDebt": 25_000.0,
+            "totalCash": 5_000.0,
+            "sharesOutstanding": 2_000.0,
+            "freeCashflow": 1_000.0,
+            "grossMargins": 0.40,
+        }
+
+    class _FakePeer:
+        info = {"trailingPE": 25.0, "enterpriseToEbitda": 15.0, "grossMargins": 0.40}
+
+    monkeypatch.setattr(
+        valuation,
+        "get_yf_ticker",
+        lambda sym: _FakeExtremePE() if sym == "EXT_TEST" else _FakePeer(),
+    )
+    res_ext = valuation.compute_valuation(
+        "EXT_TEST", peers=["EXT_TEST", "PEER_1"], risk_free_rate_pct=4.5, extra_net_debt=20_000.0
+    )
+    assert "gaap_ttm_pe" not in res_ext
+    assert res_ext["pe_status"] == "NM (>1000x)"
+    assert "pe" not in res_ext["peer_multiples"]["target"]
+    assert res_ext["peer_multiples"]["aligned_peers"] == ["PEER_1"]
+    assert res_ext["peer_multiples"]["target_ebitda_basis"] == "gaap_4q_sum"
+    assert res_ext["peer_multiples"]["peer_ebitda_basis"] == "yfinance_info_ttm"
+    # Base EV/EBITDA = 120,000 / 2,000 = 60.0; Pro-forma = (120,000 + 20,000) / 2,000 = 70.0
+    assert res_ext["gaap_ttm_ev_ebitda"] == 60.0
+    assert res_ext["pro_forma_ev_ebitda"] == 70.0
+
+    # 3. put_call_skew_unit
+    calls = pd.DataFrame([
+        {"strike": 100.0, "impliedVolatility": 0.30, "bid": 3.8, "ask": 4.2},
+        {"strike": 107.0, "impliedVolatility": 0.33, "bid": 1.2, "ask": 1.4},
+    ])
+    puts = pd.DataFrame([
+        {"strike": 92.5, "impliedVolatility": 0.30, "bid": 1.4, "ask": 1.6},
+        {"strike": 100.0, "impliedVolatility": 0.30, "bid": 3.4, "ask": 3.8},
+    ])
+    opt = analyze_option_chain_df(calls, puts, spot=100.0, expiry="2026-12-18", dte=28)
+    assert opt["put_call_skew_unit"] == "iv_percentage_points"
+
+
 def test_serve_ndjson_persistent_worker_and_error_recovery():
     bars, _ = _make_synthetic_bars(60)
     proc = subprocess.Popen(

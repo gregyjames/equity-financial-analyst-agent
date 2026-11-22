@@ -48,7 +48,7 @@ Your job is to conduct an end-to-end, evidence-backed analysis of any requested 
    - Evidence-backed assessment across the 5 moat pillars: Switching Costs, Network Effects, Intangible Assets (Brand/IP/Patents), Cost Advantage, and Efficient Scale (citing 10-K business details and profitability ratios)
 4. **Volatility Profile & Navigation Playbook**
    - Quant metrics: 20D/60D/1Y annualized volatility, GARCH(1,1) conditional volatility, absolute volatility regime (plus relative HMM state), max drawdown (with peak/trough dates), ATR-14 ($ and %), 95% daily VaR & CVaR, Sharpe/Sortino/Calmar, CAPM Beta, RSI, MACD, and short interest
-   - Options & Implied Volatility surface: cite ~30-DTE ATM IV %, IV/GARCH ratio & regime (cheap_options / fair / rich_options), Put/Call skew % strictly as Put IV - Call IV (+ = Put-Skewed, - = Call-Skewed / Inverted), and ATM straddle Implied Move ±%
+   - Options & Implied Volatility surface: cite ~30-DTE ATM IV %, IV/GARCH ratio & regime (cheap_options / fair / rich_options), Put/Call skew strictly as a raw IV spread in percentage points (Put IV - Call IV, e.g., -3.16 pp where + = Put-Skewed and - = Call-Skewed / Inverted, NOT % of ATM IV), and ATM straddle Implied Move ±%
    - Volume Profile structure: POC, Value Area (VAL–VAH), High Volume Nodes (HVN support/resistance congestion zones), and Low Volume Nodes (LVN thin-liquidity air pockets)
    - Concrete execution rules: anchor entry/tranche scaling to VAL/POC/HVN support, place ATR-based stops below HVN/VAL (noting LVN air pockets where price can gap/accelerate), set breakout/trim levels at VAH/resistance, and cite ATM IV, IV/GARCH ratio, Put/Call skew, and Implied Move ±% when recommending protective puts, collars, or tranche sizing. Align options structure with suggested_strategy and iv_regime (do NOT cap deep-value upside with a tight +10% call in rich_options regimes—prefer cash-secured puts or wide collars using wide_call_strike). When get_options_iv provides a deterministic suggested_collar (put_strike, call_strike, expiry, net_cost), cite those exact collar strikes and expiry uniformly across Sections 4, 5, and 6. When nearest_support is none or hmm_regime is stressed, forbid slow weekly-close stops and require daily-close/intraday ATR stops or defined-risk options floors.
 5. **Risk Matrix & Plan of Action**
@@ -83,7 +83,7 @@ Your job is to synthesize a complete, evidence-backed 6-section institutional eq
    - Evidence-backed assessment across the 5 moat pillars: Switching Costs, Network Effects, Intangible Assets (Brand/IP/Patents), Cost Advantage, and Efficient Scale (citing 10-K business details and profitability ratios)
 4. **Volatility Profile & Navigation Playbook**
    - Quant metrics: 20D/60D/1Y annualized volatility, GARCH(1,1) conditional volatility, absolute volatility regime (plus relative HMM state), max drawdown (with peak/trough dates), ATR-14 ($ and %), 95% daily VaR & CVaR, Sharpe/Sortino/Calmar, CAPM Beta, RSI, MACD, and short interest
-   - Options & Implied Volatility surface: cite ~30-DTE ATM IV %, IV/GARCH ratio & regime (cheap_options / fair / rich_options), Put/Call skew % strictly as Put IV - Call IV (+ = Put-Skewed, - = Call-Skewed / Inverted), and ATM straddle Implied Move ±%
+   - Options & Implied Volatility surface: cite ~30-DTE ATM IV %, IV/GARCH ratio & regime (cheap_options / fair / rich_options), Put/Call skew strictly as a raw IV spread in percentage points (Put IV - Call IV, e.g., -3.16 pp where + = Put-Skewed and - = Call-Skewed / Inverted, NOT % of ATM IV), and ATM straddle Implied Move ±%
    - Volume Profile structure: POC, Value Area (VAL–VAH), High Volume Nodes (HVN support/resistance congestion zones), and Low Volume Nodes (LVN thin-liquidity air pockets)
    - Concrete execution rules: anchor entry/tranche scaling to VAL/POC/HVN support, place ATR-based stops below HVN/VAL (noting LVN air pockets where price can gap/accelerate), set breakout/trim levels at VAH/resistance, and cite ATM IV, IV/GARCH ratio, Put/Call skew, and Implied Move ±% when recommending protective puts, collars, or tranche sizing. Align options structure with suggested_strategy and iv_regime (do NOT cap deep-value upside with a tight +10% call in rich_options regimes—prefer cash-secured puts or wide collars using wide_call_strike). When get_options_iv provides a deterministic suggested_collar (put_strike, call_strike, expiry, net_cost), cite those exact collar strikes and expiry uniformly across Sections 4, 5, and 6. When nearest_support is none or hmm_regime is stressed, forbid slow weekly-close stops and require daily-close/intraday ATR stops or defined-risk options floors.
 5. **Risk Matrix & Plan of Action**
@@ -1074,7 +1074,7 @@ func (e *evidenceCollector) record(toolName string, args map[string]any, output 
 				e.ledger.DCFBaseValue = va.dcfBase
 			}
 		}
-		if va.wacc != nil || va.revCAGR != nil || va.revCAGR10Y != nil || va.dcfBase != nil || va.tg0 != nil || va.tg15 != nil || va.tg25 != nil || va.gaapPE != nil || va.gaapEVEBITDA != nil || va.netCash != nil || va.alignedPeersSummary != "" || (va.gaapTTMNetIncome != nil && *va.gaapTTMNetIncome <= 0) {
+		if va.wacc != nil || va.revCAGR != nil || va.revCAGR10Y != nil || va.dcfBase != nil || va.tg0 != nil || va.tg15 != nil || va.tg25 != nil || va.gaapPE != nil || va.peStatus != "" || va.gaapEVEBITDA != nil || va.proFormaEVEBITDA != nil || (va.netCash != nil && *va.netCash > 0) || va.alignedPeersSummary != "" || (va.gaapTTMNetIncome != nil && *va.gaapTTMNetIncome <= 1e-6) {
 			var extras []string
 			if va.tg0 != nil {
 				extras = append(extras, fmt.Sprintf("tg0=$%.2f", *va.tg0))
@@ -1092,13 +1092,18 @@ func (e *evidenceCollector) record(toolName string, args map[string]any, output 
 				}
 				extras = append(extras, fmt.Sprintf("net_cash=+%s (net_debt=%s)", formatUSDCompact(*va.netCash), formatUSDCompact(nd)))
 			}
-			if va.gaapTTMNetIncome != nil && *va.gaapTTMNetIncome <= 0 {
-				extras = append(extras, "gaap_pe=N/A (negative TTM net income)")
+			if va.peStatus != "" && va.gaapPE == nil {
+				extras = append(extras, fmt.Sprintf("gaap_pe=%s", va.peStatus))
+			} else if va.gaapTTMNetIncome != nil && *va.gaapTTMNetIncome <= 1e-6 {
+				extras = append(extras, "gaap_pe=N/A (negative or near-zero TTM GAAP net income)")
 			} else if va.gaapPE != nil {
 				extras = append(extras, fmt.Sprintf("gaap_pe=%.2f", *va.gaapPE))
 			}
 			if va.gaapEVEBITDA != nil {
 				extras = append(extras, fmt.Sprintf("gaap_ev_ebitda=%.2fx", *va.gaapEVEBITDA))
+			}
+			if va.proFormaEVEBITDA != nil {
+				extras = append(extras, fmt.Sprintf("pro_forma_ev_ebitda=%.2fx", *va.proFormaEVEBITDA))
 			}
 			if va.revCAGR != nil {
 				extras = append(extras, fmt.Sprintf("rev_dcf_cagr=%.2f%%", *va.revCAGR))
@@ -1128,6 +1133,8 @@ func (e *evidenceCollector) record(toolName string, args map[string]any, output 
 			SuggestedStrategy string   `json:"suggested_strategy"`
 			ImpliedMovePct    *float64 `json:"implied_move_pct"`
 			PutCallSkewPct    *float64 `json:"put_call_skew_pct"`
+			PutCallSkewUnit   string   `json:"put_call_skew_unit"`
+			SkewDirection     string   `json:"skew_direction"`
 			PutCallOIRatio    *float64 `json:"put_call_oi_ratio"`
 			SuggestedCollar   *struct {
 				Expiry           string   `json:"expiry"`
@@ -1166,15 +1173,19 @@ func (e *evidenceCollector) record(toolName string, args map[string]any, output 
 			if opt.SuggestedStrategy != "" {
 				stratNote = fmt.Sprintf(", strat=%s", opt.SuggestedStrategy)
 			}
+			skewNote := formatOptFloat(opt.PutCallSkewPct) + "pp"
+			if opt.SkewDirection != "" {
+				skewNote += fmt.Sprintf(" (%s)", opt.SkewDirection)
+			}
 			var collarNote string
 			if c := opt.SuggestedCollar; c != nil && c.PutStrike != nil && c.CallStrike != nil {
 				collarNote = fmt.Sprintf(", collar=$%.2fP/$%.2fC exp=%s net=$%s",
 					*c.PutStrike, *c.CallStrike, c.Expiry, formatOptFloat(c.NetCost))
 			}
-			e.appendEntryLocked(fmt.Sprintf("%s(%s): atm_iv=%.2f%%, iv_garch=%s, regime=%s%s, skew=%s%%, implied_move=±%s%%%s",
+			e.appendEntryLocked(fmt.Sprintf("%s(%s): atm_iv=%.2f%%, iv_garch=%s, regime=%s%s, skew=%s, implied_move=±%s%%%s",
 				toolName, normalizeTicker(optTicker), *opt.ATMIVPct,
 				formatOptFloat(opt.IVToGarchRatio), opt.IVRegime, stratNote,
-				formatOptFloat(opt.PutCallSkewPct), formatOptFloat(opt.ImpliedMovePct), collarNote))
+				skewNote, formatOptFloat(opt.ImpliedMovePct), collarNote))
 			return
 		}
 	}
@@ -1204,8 +1215,12 @@ type valuationAnchors struct {
 	tg15                *float64
 	tg25                *float64
 	gaapPE              *float64
+	yfInfoPE            *float64
+	peStatus            string
 	gaapTTMNetIncome    *float64
+	gaapTTMEBITDA       *float64
 	gaapEVEBITDA        *float64
+	proFormaEVEBITDA    *float64
 	netDebt             *float64
 	netCash             *float64
 	alignedPeersList    []string
@@ -1234,8 +1249,12 @@ func parseValuationAnchors(output string) valuationAnchors {
 		Ticker                      string   `json:"ticker"`
 		WACCPct                     *float64 `json:"wacc_pct"`
 		GAAPTtmPE                   *float64 `json:"gaap_ttm_pe"`
+		YFInfoPE                    *float64 `json:"yf_info_pe"`
+		PEStatus                    string   `json:"pe_status"`
 		GAAPTtmNetIncome            *float64 `json:"gaap_ttm_net_income"`
+		GAAPTtmEBITDA               *float64 `json:"gaap_ttm_ebitda"`
 		GAAPTtmEVEBITDA             *float64 `json:"gaap_ttm_ev_ebitda"`
+		ProFormaEVEBITDA            *float64 `json:"pro_forma_ev_ebitda"`
 		NetDebtUsed                 *float64 `json:"net_debt_used"`
 		InfoNetDebt                 *float64 `json:"info_net_debt"`
 		NetCash                     *float64 `json:"net_cash"`
@@ -1292,8 +1311,12 @@ func parseValuationAnchors(output string) valuationAnchors {
 		dcfBase:          firstFloatPtr(raw.DCFBaseValue, raw.BaseIntrinsicValue),
 		tg0:              firstFloatPtr(raw.DCFZeroTerminalValue),
 		gaapPE:           raw.GAAPTtmPE,
+		yfInfoPE:         raw.YFInfoPE,
+		peStatus:         raw.PEStatus,
 		gaapTTMNetIncome: raw.GAAPTtmNetIncome,
+		gaapTTMEBITDA:    raw.GAAPTtmEBITDA,
 		gaapEVEBITDA:     raw.GAAPTtmEVEBITDA,
+		proFormaEVEBITDA: raw.ProFormaEVEBITDA,
 		netDebt:          firstFloatPtr(raw.NetDebtUsed, raw.InfoNetDebt),
 		netCash:          raw.NetCash,
 	}
