@@ -18,18 +18,20 @@ if _QUANT_DIR not in sys.path:
 warnings.filterwarnings("ignore")
 
 from fundamentals import fetch_financials, fetch_ratios  # noqa: E402
+from options import compute_options_iv  # noqa: E402
+from valuation import compute_valuation  # noqa: E402
 from volatility import compute_volatility_quant  # noqa: E402
 
 
 def handle_full_quant_bundle(req: dict[str, Any]) -> dict[str, Any]:
-    """Fetch volatility, 3-statement financials, and ratios in a single RPC."""
+    """Fetch volatility, 3-statement financials, ratios, valuation, and options IV in a single RPC."""
     ticker = str(req.get("ticker", "")).strip().upper()
     if not ticker:
         raise ValueError("ticker is required")
 
-    def _safe_call(fn, arg: dict[str, Any]) -> dict[str, Any]:
+    def _safe_call(fn, *args, **kwargs) -> dict[str, Any]:
         try:
-            return fn(arg)
+            return fn(*args, **kwargs)
         except Exception as exc:
             return {"error": str(exc)}
 
@@ -51,11 +53,19 @@ def handle_full_quant_bundle(req: dict[str, Any]) -> dict[str, Any]:
         "limit": req.get("limit") or 4,
     }
 
+    vol_res = _safe_call(compute_volatility_quant, vol_req)
+    beta_val = vol_res.get("beta_spy") if isinstance(vol_res, dict) else None
+    rf_val = vol_res.get("risk_free_rate_pct") if isinstance(vol_res, dict) else req.get("risk_free_rate_pct")
+    garch_val = vol_res.get("garch_vol_annualized_pct") if isinstance(vol_res, dict) else None
+    peers = req.get("peers") if isinstance(req.get("peers"), list) else None
+
     return {
         "ticker": ticker,
-        "volatility": _safe_call(compute_volatility_quant, vol_req),
+        "volatility": vol_res,
         "financials": _safe_call(fetch_financials, fin_req),
         "ratios": _safe_call(fetch_ratios, {"ticker": ticker}),
+        "valuation": _safe_call(compute_valuation, ticker, peers=peers, risk_free_rate_pct=rf_val, beta=beta_val),
+        "options_iv": _safe_call(compute_options_iv, ticker, garch_vol_pct=garch_val),
     }
 
 
@@ -70,6 +80,16 @@ def handle_request(req: dict[str, Any]) -> dict[str, Any]:
         return fetch_financials(req)
     if action == "ratios":
         return fetch_ratios(req)
+    if action == "valuation":
+        ticker = str(req.get("ticker", "")).strip().upper()
+        peers = req.get("peers") if isinstance(req.get("peers"), list) else None
+        rf = float(req["risk_free_rate_pct"]) if req.get("risk_free_rate_pct") is not None else None
+        beta = float(req["beta"]) if req.get("beta") is not None else None
+        return compute_valuation(ticker, peers=peers, risk_free_rate_pct=rf, beta=beta)
+    if action == "options_iv":
+        ticker = str(req.get("ticker", "")).strip().upper()
+        garch = float(req["garch_vol_pct"]) if req.get("garch_vol_pct") is not None else None
+        return compute_options_iv(ticker, garch_vol_pct=garch)
     if action == "full_quant_bundle":
         return handle_full_quant_bundle(req)
     raise ValueError(f"unknown action: {action!r}")

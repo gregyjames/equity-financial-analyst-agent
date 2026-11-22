@@ -1,0 +1,327 @@
+"""Institutional equity valuation: CAPM WACC, Bear/Base/Bull DCF, Reverse-DCF, and Peer Multiples."""
+
+from __future__ import annotations
+
+import math
+from typing import Any
+
+import numpy as np
+from scipy.optimize import brentq
+
+from data import fetch_yf_risk_free_rate_pct, get_yf_ticker, round_opt, ttl_cache_get, ttl_cache_set
+
+
+def compute_wacc(
+    risk_free_pct: float,
+    beta: float | None,
+    market_cap: float | None,
+    total_debt: float | None,
+    interest_expense: float | None = None,
+    tax_rate: float = 0.21,
+    erp_pct: float = 5.0,
+) -> dict[str, Any]:
+    """Compute CAPM cost of equity, after-tax cost of debt, capital weights, and WACC %."""
+    rf = max(0.0, float(risk_free_pct))
+    beta_used = float(beta) if (beta is not None and math.isfinite(beta) and beta > 0.0) else 1.0
+    ke_pct = rf + beta_used * erp_pct
+
+    mcap = float(market_cap) if (market_cap is not None and math.isfinite(market_cap) and market_cap > 0.0) else 0.0
+    debt = float(total_debt) if (total_debt is not None and math.isfinite(total_debt) and total_debt > 0.0) else 0.0
+
+    if debt > 0.0 and interest_expense is not None and math.isfinite(interest_expense) and abs(interest_expense) > 0.0:
+        raw_kd = abs(float(interest_expense)) / debt * 100.0
+        kd_pre_pct = max(rf, min(rf + 8.0, raw_kd))
+    else:
+        kd_pre_pct = rf + 2.0
+    kd_after_pct = kd_pre_pct * (1.0 - max(0.0, min(0.50, tax_rate)))
+
+    total_cap = mcap + debt
+    if total_cap > 0.0:
+        eq_w = mcap / total_cap
+        debt_w = debt / total_cap
+    else:
+        eq_w = 1.0
+        debt_w = 0.0
+
+    wacc_pct = eq_w * ke_pct + debt_w * kd_after_pct
+    return {
+        "cost_of_equity_pct": round_opt(ke_pct, 2),
+        "cost_of_debt_after_tax_pct": round_opt(kd_after_pct, 2),
+        "equity_weight_pct": round_opt(eq_w * 100.0, 2),
+        "debt_weight_pct": round_opt(debt_w * 100.0, 2),
+        "wacc_pct": round_opt(wacc_pct, 2),
+        "risk_free_pct": round_opt(rf, 2),
+        "beta_used": round_opt(beta_used, 2),
+        "erp_pct": round_opt(erp_pct, 2),
+    }
+
+
+def _dcf_per_share(
+    base_fcf: float,
+    shares: float,
+    net_debt: float,
+    wacc_pct: float,
+    fcf_growth_pct: float,
+    terminal_growth_pct: float = 2.5,
+    years: int = 5,
+) -> float | None:
+    if base_fcf <= 0.0 or shares <= 0.0:
+        return None
+    w = wacc_pct / 100.0
+    g = fcf_growth_pct / 100.0
+    tg = terminal_growth_pct / 100.0
+    if w <= tg + 0.0025:
+        w = tg + 0.0025
+
+    pv_fcf = 0.0
+    fcf = base_fcf
+    for t in range(1, years + 1):
+        fcf *= 1.0 + g
+        pv_fcf += fcf / ((1.0 + w) ** t)
+
+    tv = fcf * (1.0 + tg) / (w - tg)
+    pv_tv = tv / ((1.0 + w) ** years)
+    equity_value = (pv_fcf + pv_tv) - net_debt
+    return equity_value / shares
+
+
+def compute_dcf_matrix(
+    base_fcf: float | None,
+    shares: float | None,
+    net_debt: float,
+    wacc_pct: float,
+    fcf_growth_pct: float,
+    terminal_growth_pct: float = 2.5,
+    years: int = 5,
+    current_price: float | None = None,
+) -> dict[str, Any]:
+    """Compute a 3x3 Bear/Base/Bull DCF sensitivity matrix across WACC and FCF growth."""
+    if (
+        base_fcf is None
+        or not math.isfinite(base_fcf)
+        or base_fcf <= 0.0
+        or shares is None
+        or not math.isfinite(shares)
+        or shares <= 0.0
+    ):
+        return {"dcf_applicable": False, "reason": "negative_or_missing_fcf"}
+
+    wacc_grid = {
+        "low_wacc": max(terminal_growth_pct + 0.5, wacc_pct - 1.0),
+        "base_wacc": max(terminal_growth_pct + 0.5, wacc_pct),
+        "high_wacc": max(terminal_growth_pct + 0.5, wacc_pct + 1.0),
+    }
+    growth_grid = {
+        "bear": fcf_growth_pct - 3.0,
+        "base": fcf_growth_pct,
+        "bull": fcf_growth_pct + 3.0,
+    }
+
+    matrix: dict[str, dict[str, float | None]] = {}
+    for w_label, w_val in wacc_grid.items():
+        row: dict[str, float | None] = {}
+        for g_label, g_val in growth_grid.items():
+            ps = _dcf_per_share(base_fcf, shares, net_debt, w_val, g_val, terminal_growth_pct, years)
+            row[g_label] = round_opt(ps, 2)
+        matrix[w_label] = row
+
+    base_val = matrix["base_wacc"]["base"]
+    upside_pct: float | None = None
+    if base_val is not None and current_price is not None and current_price > 0.0:
+        upside_pct = round_opt((base_val - current_price) / current_price * 100.0, 2)
+
+    out: dict[str, Any] = {
+        "dcf_applicable": True,
+        "base_fcf": round_opt(base_fcf, 0),
+        "shares": round_opt(shares, 0),
+        "net_debt": round_opt(net_debt, 0),
+        "assumed_fcf_growth_pct": round_opt(fcf_growth_pct, 2),
+        "terminal_growth_pct": round_opt(terminal_growth_pct, 2),
+        "dcf_bear_value": matrix["base_wacc"]["bear"],
+        "dcf_base_value": base_val,
+        "dcf_bull_value": matrix["base_wacc"]["bull"],
+        "base_upside_pct": upside_pct,
+        "sensitivity_matrix": matrix,
+    }
+    return {k: v for k, v in out.items() if v is not None}
+
+
+def compute_reverse_dcf(
+    target_price: float | None,
+    base_fcf: float | None,
+    shares: float | None,
+    net_debt: float,
+    wacc_pct: float,
+    terminal_growth_pct: float = 2.5,
+    years: int = 5,
+) -> float | None:
+    """Solve for the 5-year FCF CAGR (%) implied by target_price using scipy.optimize.brentq."""
+    if (
+        target_price is None
+        or not math.isfinite(target_price)
+        or target_price <= 0.0
+        or base_fcf is None
+        or not math.isfinite(base_fcf)
+        or base_fcf <= 0.0
+        or shares is None
+        or not math.isfinite(shares)
+        or shares <= 0.0
+    ):
+        return None
+
+    def _objective(g_dec: float) -> float:
+        ps = _dcf_per_share(base_fcf, shares, net_debt, wacc_pct, g_dec * 100.0, terminal_growth_pct, years)
+        if ps is None:
+            return -target_price
+        return ps - target_price
+
+    lo, hi = -0.30, 0.80
+    f_lo = _objective(lo)
+    f_hi = _objective(hi)
+    if f_lo * f_hi > 0.0:
+        return None
+
+    try:
+        sol = float(brentq(_objective, lo, hi, xtol=1e-6, maxiter=100))
+        return round_opt(sol * 100.0, 2)
+    except Exception:
+        return None
+
+
+def _extract_peer_row(symbol: str, info: dict[str, Any]) -> dict[str, Any]:
+    mcap = info.get("marketCap")
+    fcf = info.get("freeCashflow")
+    p_fcf = (float(mcap) / float(fcf)) if (mcap and fcf and float(fcf) > 0) else None
+    return {
+        "ticker": symbol,
+        "pe": round_opt(info.get("trailingPE"), 2),
+        "forward_pe": round_opt(info.get("forwardPE"), 2),
+        "ev_to_ebitda": round_opt(info.get("enterpriseToEbitda"), 2),
+        "ev_to_sales": round_opt(info.get("enterpriseToRevenue"), 2),
+        "price_to_fcf": round_opt(p_fcf, 2),
+        "gross_margin_pct": round_opt(info["grossMargins"] * 100.0, 2) if info.get("grossMargins") is not None else None,
+        "operating_margin_pct": round_opt(info["operatingMargins"] * 100.0, 2) if info.get("operatingMargins") is not None else None,
+        "roe_pct": round_opt(info["returnOnEquity"] * 100.0, 2) if info.get("returnOnEquity") is not None else None,
+    }
+
+
+def fetch_peer_multiples(ticker: str, peers: list[str] | None) -> dict[str, Any]:
+    """Fetch valuation & profitability multiples for target and up to 5 peers, plus peer medians."""
+    norm_target = ticker.strip().upper()
+    clean_peers: list[str] = []
+    seen = {norm_target}
+    for p in peers or []:
+        sym = str(p).strip().upper()
+        if sym and sym not in seen:
+            seen.add(sym)
+            clean_peers.append(sym)
+        if len(clean_peers) >= 5:
+            break
+
+    target_info = get_yf_ticker(norm_target).info or {}
+    target_row = _extract_peer_row(norm_target, target_info)
+
+    peer_rows: list[dict[str, Any]] = []
+    for sym in clean_peers:
+        try:
+            p_info = get_yf_ticker(sym).info or {}
+            peer_rows.append(_extract_peer_row(sym, p_info))
+        except Exception:
+            continue
+
+    metric_keys = [
+        "pe", "forward_pe", "ev_to_ebitda", "ev_to_sales",
+        "price_to_fcf", "gross_margin_pct", "operating_margin_pct", "roe_pct",
+    ]
+    peer_medians: dict[str, float] = {}
+    target_vs_peer_pct: dict[str, float] = {}
+    for k in metric_keys:
+        vals = [r[k] for r in peer_rows if r.get(k) is not None and math.isfinite(r[k])]
+        if vals:
+            med = float(np.median(vals))
+            peer_medians[k] = round_opt(med, 2)  # type: ignore[assignment]
+            t_val = target_row.get(k)
+            if t_val is not None and abs(med) > 1e-6:
+                prem = (float(t_val) - med) / abs(med) * 100.0
+                target_vs_peer_pct[k] = round_opt(prem, 2)  # type: ignore[assignment]
+
+    return {
+        "target": {k: v for k, v in target_row.items() if v is not None},
+        "peers": [{k: v for k, v in r.items() if v is not None} for r in peer_rows],
+        "peer_medians": peer_medians,
+        "target_vs_peer_pct": target_vs_peer_pct,
+    }
+
+
+def compute_valuation(
+    ticker: str,
+    peers: list[str] | None = None,
+    risk_free_rate_pct: float | None = None,
+    beta: float | None = None,
+) -> dict[str, Any]:
+    """Orchestrate WACC, Bear/Base/Bull DCF, Reverse-DCF, and Peer Multiples (300s TTL cache)."""
+    norm = ticker.strip().upper()
+    if not norm:
+        raise ValueError("ticker is required")
+
+    peer_tuple = tuple(sorted({str(p).strip().upper() for p in (peers or []) if str(p).strip()}))
+    cache_key = ("valuation", norm, peer_tuple, round_opt(risk_free_rate_pct, 2), round_opt(beta, 2))
+    hit, cached = ttl_cache_get(cache_key)
+    if hit:
+        return cached
+
+    info = get_yf_ticker(norm).info or {}
+    rf = float(risk_free_rate_pct) if risk_free_rate_pct is not None else fetch_yf_risk_free_rate_pct()
+    beta_val = beta if beta is not None else info.get("beta")
+
+    spot = info.get("currentPrice") or info.get("regularMarketPrice")
+    mcap = info.get("marketCap")
+    total_debt = float(info.get("totalDebt") or 0.0)
+    total_cash = float(info.get("totalCash") or 0.0)
+    net_debt = total_debt - total_cash
+    shares = info.get("sharesOutstanding") or info.get("impliedSharesOutstanding")
+    base_fcf = info.get("freeCashflow")
+
+    rev_growth = info.get("revenueGrowth")
+    if rev_growth is not None and math.isfinite(float(rev_growth)):
+        fcf_growth_pct = max(2.0, min(25.0, float(rev_growth) * 100.0))
+    else:
+        fcf_growth_pct = 8.0
+
+    wacc_info = compute_wacc(
+        risk_free_pct=rf,
+        beta=beta_val,
+        market_cap=mcap,
+        total_debt=total_debt,
+    )
+    wacc_pct = float(wacc_info["wacc_pct"])
+
+    dcf_info = compute_dcf_matrix(
+        base_fcf=base_fcf,
+        shares=shares,
+        net_debt=net_debt,
+        wacc_pct=wacc_pct,
+        fcf_growth_pct=fcf_growth_pct,
+        current_price=float(spot) if spot is not None else None,
+    )
+    reverse_cagr = compute_reverse_dcf(
+        target_price=float(spot) if spot is not None else None,
+        base_fcf=base_fcf,
+        shares=shares,
+        net_debt=net_debt,
+        wacc_pct=wacc_pct,
+    )
+    peer_info = fetch_peer_multiples(norm, peers)
+
+    out: dict[str, Any] = {
+        "ticker": norm,
+        "source": "yfinance",
+        "current_price": round_opt(spot, 2),
+        "wacc": wacc_info,
+        "dcf": dcf_info,
+        "reverse_dcf_implied_cagr_pct": reverse_cagr,
+        "peer_multiples": peer_info,
+    }
+    res = {k: v for k, v in out.items() if v is not None}
+    ttl_cache_set(cache_key, res)
+    return res

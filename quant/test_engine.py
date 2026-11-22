@@ -391,6 +391,76 @@ def test_full_quant_bundle_offline(monkeypatch):
     assert partial["ratios"] == {"error": "ratios unavailable"}
 
 
+def test_valuation_wacc_dcf_and_reverse_dcf():
+    from valuation import compute_dcf_matrix, compute_reverse_dcf, compute_wacc
+
+    wacc = compute_wacc(risk_free_pct=4.0, beta=1.2, market_cap=900.0, total_debt=100.0, interest_expense=5.0)
+    # Ke = 4 + 1.2*5 = 10.0%; Kd_after = 5% * 0.79 = 3.95%; WACC = 0.9*10 + 0.1*3.95 = 9.395 -> 9.40
+    assert wacc["cost_of_equity_pct"] == 10.0
+    assert wacc["cost_of_debt_after_tax_pct"] == 3.95
+    assert abs(wacc["wacc_pct"] - 9.4) <= 0.01
+
+    # Negative FCF graceful handling
+    neg = compute_dcf_matrix(base_fcf=-50.0, shares=100.0, net_debt=10.0, wacc_pct=9.4, fcf_growth_pct=10.0)
+    assert neg["dcf_applicable"] is False
+    assert neg["reason"] == "negative_or_missing_fcf"
+
+    # DCF matrix + Reverse-DCF exact round-trip recovery
+    dcf = compute_dcf_matrix(
+        base_fcf=100.0,
+        shares=100.0,
+        net_debt=50.0,
+        wacc_pct=9.4,
+        fcf_growth_pct=12.0,
+        terminal_growth_pct=2.5,
+        years=5,
+        current_price=20.0,
+    )
+    assert dcf["dcf_applicable"] is True
+    assert dcf["dcf_bear_value"] < dcf["dcf_base_value"] < dcf["dcf_bull_value"]
+
+    implied_cagr = compute_reverse_dcf(
+        target_price=dcf["dcf_base_value"],
+        base_fcf=100.0,
+        shares=100.0,
+        net_debt=50.0,
+        wacc_pct=9.4,
+        terminal_growth_pct=2.5,
+        years=5,
+    )
+    assert implied_cagr is not None and abs(implied_cagr - 12.0) < 0.05
+
+
+def test_options_chain_iv_skew_and_implied_move():
+    import pandas as pd
+    from options import analyze_option_chain_df
+
+    calls = pd.DataFrame([
+        {"strike": 95.0, "impliedVolatility": 0.34, "bid": 7.0, "ask": 7.4, "lastPrice": 7.2, "openInterest": 200},
+        {"strike": 100.0, "impliedVolatility": 0.30, "bid": 3.8, "ask": 4.2, "lastPrice": 4.0, "openInterest": 1000},
+        {"strike": 107.0, "impliedVolatility": 0.27, "bid": 1.1, "ask": 1.3, "lastPrice": 1.2, "openInterest": 300},
+    ])
+    puts = pd.DataFrame([
+        {"strike": 92.5, "impliedVolatility": 0.36, "bid": 1.4, "ask": 1.6, "lastPrice": 1.5, "openInterest": 900},
+        {"strike": 100.0, "impliedVolatility": 0.32, "bid": 3.4, "ask": 3.8, "lastPrice": 3.6, "openInterest": 1200},
+        {"strike": 105.0, "impliedVolatility": 0.29, "bid": 6.5, "ask": 6.9, "lastPrice": 6.7, "openInterest": 150},
+    ])
+
+    res = analyze_option_chain_df(calls, puts, spot=100.0, expiry="2026-12-18", dte=28, garch_vol_pct=25.0)
+    assert res["available"] is True
+    assert res["atm_call_iv_pct"] == 30.0
+    assert res["atm_put_iv_pct"] == 32.0
+    assert res["atm_iv_pct"] == 31.0
+    assert res["iv_to_garch_ratio"] == 1.24
+    assert res["iv_regime"] == "rich_options"
+    # Skew = OTM put IV (36.0) - OTM call IV (27.0) = 9.0
+    assert res["put_call_skew_pct"] == 9.0
+    # Implied move = (4.0 + 3.6) / 100.0 * 100 = 7.6%
+    assert res["implied_move_pct"] == 7.6
+    # Put/Call OI = (900+1200+150) / (200+1000+300) = 2250 / 1500 = 1.5
+    assert res["put_call_oi_ratio"] == 1.5
+
+
 def test_serve_ndjson_persistent_worker_and_error_recovery():
     bars, _ = _make_synthetic_bars(60)
     proc = subprocess.Popen(

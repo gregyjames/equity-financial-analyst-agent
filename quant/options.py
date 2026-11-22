@@ -1,0 +1,176 @@
+"""Options implied volatility, IV/GARCH ratio, skew, and straddle implied move."""
+
+from __future__ import annotations
+
+import math
+from datetime import datetime, timezone
+from typing import Any
+
+import numpy as np
+import pandas as pd
+
+from data import get_yf_ticker, round_opt, ttl_cache_get, ttl_cache_set
+
+
+def _mid_price(row: pd.Series) -> float | None:
+    bid = row.get("bid")
+    ask = row.get("ask")
+    if bid is not None and ask is not None and math.isfinite(float(bid)) and math.isfinite(float(ask)):
+        if float(bid) > 0.0 and float(ask) > 0.0:
+            return (float(bid) + float(ask)) / 2.0
+    last = row.get("lastPrice")
+    if last is not None and math.isfinite(float(last)) and float(last) > 0.0:
+        return float(last)
+    return None
+
+
+def analyze_option_chain_df(
+    calls_df: pd.DataFrame,
+    puts_df: pd.DataFrame,
+    spot: float,
+    expiry: str,
+    dte: int,
+    garch_vol_pct: float | None = None,
+) -> dict[str, Any]:
+    """Analyze a single expiry option chain DataFrame pair (100% offline-testable)."""
+    if spot <= 0.0 or not math.isfinite(spot):
+        return {"available": False, "reason": "invalid_spot_price"}
+    if calls_df is None or puts_df is None or calls_df.empty or puts_df.empty:
+        return {"available": False, "reason": "empty_option_chain"}
+
+    def _clean(df: pd.DataFrame) -> pd.DataFrame:
+        c = df.copy()
+        c["strike"] = pd.to_numeric(c["strike"], errors="coerce")
+        c["impliedVolatility"] = pd.to_numeric(c["impliedVolatility"], errors="coerce")
+        c = c.dropna(subset=["strike", "impliedVolatility"])
+        return c[(c["strike"] > 0.0) & (c["impliedVolatility"] > 0.0)].reset_index(drop=True)
+
+    calls = _clean(calls_df)
+    puts = _clean(puts_df)
+    if calls.empty or puts.empty:
+        return {"available": False, "reason": "no_valid_iv_quotes"}
+
+    atm_call_idx = int((calls["strike"] - spot).abs().idxmin())
+    atm_put_idx = int((puts["strike"] - spot).abs().idxmin())
+    atm_call_row = calls.loc[atm_call_idx]
+    atm_put_row = puts.loc[atm_put_idx]
+
+    atm_call_iv_pct = float(atm_call_row["impliedVolatility"]) * 100.0
+    atm_put_iv_pct = float(atm_put_row["impliedVolatility"]) * 100.0
+    atm_iv_pct = (atm_call_iv_pct + atm_put_iv_pct) / 2.0
+
+    iv_to_garch: float | None = None
+    iv_regime: str | None = None
+    if garch_vol_pct is not None and math.isfinite(garch_vol_pct) and garch_vol_pct > 0.0:
+        iv_to_garch = atm_iv_pct / float(garch_vol_pct)
+        if iv_to_garch < 0.90:
+            iv_regime = "cheap_options"
+        elif iv_to_garch <= 1.15:
+            iv_regime = "fair"
+        else:
+            iv_regime = "rich_options"
+
+    # Put/Call Skew: ~5-10% OTM put IV minus ~5-10% OTM call IV.
+    otm_puts = puts[(puts["strike"] >= 0.90 * spot) & (puts["strike"] <= 0.95 * spot)]
+    if otm_puts.empty:
+        otm_puts = puts[puts["strike"] < spot]
+    otm_calls = calls[(calls["strike"] >= 1.05 * spot) & (calls["strike"] <= 1.10 * spot)]
+    if otm_calls.empty:
+        otm_calls = calls[calls["strike"] > spot]
+
+    skew_pct: float | None = None
+    if not otm_puts.empty and not otm_calls.empty:
+        put_target_idx = int((otm_puts["strike"] - 0.925 * spot).abs().idxmin())
+        call_target_idx = int((otm_calls["strike"] - 1.075 * spot).abs().idxmin())
+        otm_put_iv = float(otm_puts.loc[put_target_idx, "impliedVolatility"]) * 100.0
+        otm_call_iv = float(otm_calls.loc[call_target_idx, "impliedVolatility"]) * 100.0
+        skew_pct = otm_put_iv - otm_call_iv
+
+    # Implied move from ATM straddle mid-price.
+    call_mid = _mid_price(atm_call_row)
+    put_mid = _mid_price(atm_put_row)
+    implied_move_pct: float | None = None
+    if call_mid is not None and put_mid is not None:
+        implied_move_pct = (call_mid + put_mid) / spot * 100.0
+
+    put_call_oi_ratio: float | None = None
+    if "openInterest" in calls.columns and "openInterest" in puts.columns:
+        call_oi = float(pd.to_numeric(calls["openInterest"], errors="coerce").fillna(0.0).sum())
+        put_oi = float(pd.to_numeric(puts["openInterest"], errors="coerce").fillna(0.0).sum())
+        if call_oi > 0.0:
+            put_call_oi_ratio = put_oi / call_oi
+
+    out: dict[str, Any] = {
+        "available": True,
+        "expiry": expiry,
+        "dte": int(dte),
+        "spot_price": round_opt(spot, 2),
+        "atm_call_iv_pct": round_opt(atm_call_iv_pct, 2),
+        "atm_put_iv_pct": round_opt(atm_put_iv_pct, 2),
+        "atm_iv_pct": round_opt(atm_iv_pct, 2),
+        "iv_to_garch_ratio": round_opt(iv_to_garch, 2),
+        "iv_regime": iv_regime,
+        "put_call_skew_pct": round_opt(skew_pct, 2),
+        "implied_move_pct": round_opt(implied_move_pct, 2),
+        "put_call_oi_ratio": round_opt(put_call_oi_ratio, 2),
+    }
+    return {k: v for k, v in out.items() if v is not None}
+
+
+def compute_options_iv(ticker: str, garch_vol_pct: float | None = None) -> dict[str, Any]:
+    """Fetch option chain near 30 DTE from yfinance and compute IV/GARCH/skew metrics (300s cache)."""
+    norm = ticker.strip().upper()
+    if not norm:
+        raise ValueError("ticker is required")
+
+    cache_key = ("options_iv", norm, round_opt(garch_vol_pct, 2))
+    hit, cached = ttl_cache_get(cache_key)
+    if hit:
+        return cached
+
+    try:
+        t = get_yf_ticker(norm)
+        expiries = list(getattr(t, "options", []) or [])
+        if not expiries:
+            return {"ticker": norm, "available": False, "reason": "no_options_expiries"}
+
+        today = datetime.now(timezone.utc).date()
+        scored: list[tuple[int, str]] = []
+        for exp in expiries:
+            try:
+                exp_dt = datetime.strptime(exp, "%Y-%m-%d").date()
+                dte = (exp_dt - today).days
+                if dte >= 1:
+                    scored.append((dte, exp))
+            except ValueError:
+                continue
+        if not scored:
+            return {"ticker": norm, "available": False, "reason": "no_future_expiries"}
+
+        in_window = [item for item in scored if 14 <= item[0] <= 60]
+        pool = in_window if in_window else scored
+        best_dte, best_exp = min(pool, key=lambda x: abs(x[0] - 30))
+
+        info = t.info or {}
+        spot = info.get("currentPrice") or info.get("regularMarketPrice")
+        if spot is None or float(spot) <= 0.0:
+            hist = t.history(period="5d", interval="1d")
+            if hist is not None and not hist.empty:
+                spot = float(hist["Close"].iloc[-1])
+        if spot is None or float(spot) <= 0.0:
+            return {"ticker": norm, "available": False, "reason": "missing_spot_price"}
+
+        chain = t.option_chain(best_exp)
+        res = analyze_option_chain_df(
+            chain.calls,
+            chain.puts,
+            spot=float(spot),
+            expiry=best_exp,
+            dte=best_dte,
+            garch_vol_pct=garch_vol_pct,
+        )
+        res["ticker"] = norm
+        ttl_cache_set(cache_key, res)
+        return res
+    except Exception as exc:
+        return {"ticker": norm, "available": False, "reason": str(exc)}
