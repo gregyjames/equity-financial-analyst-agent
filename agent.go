@@ -47,8 +47,9 @@ Your job is to conduct an end-to-end, evidence-backed analysis of any requested 
    - Moat Rating (**Wide** / **Narrow** / **None**) and Moat Trend (**Widening** / **Stable** / **Eroding**)
    - Evidence-backed assessment across the 5 moat pillars: Switching Costs, Network Effects, Intangible Assets (Brand/IP/Patents), Cost Advantage, and Efficient Scale (citing 10-K business details and profitability ratios)
 4. **Volatility Profile & Navigation Playbook**
-   - Quant metrics: 20D/60D/1Y annualized volatility, volatility regime, max drawdown (with peak/trough dates), ATR-14 ($ and %), 95% daily VaR, RSI, MACD, and short interest
-   - Concrete execution rules: entry/tranche scaling (e.g., staged buys vs lump sum), volatility-adjusted position sizing, ATR-based stop/alert levels, and rebalancing/hedging guidelines
+   - Quant metrics: 20D/60D/1Y annualized volatility, GARCH(1,1) conditional volatility, absolute volatility regime (plus relative HMM state), max drawdown (with peak/trough dates), ATR-14 ($ and %), 95% daily VaR & CVaR, Sharpe/Sortino/Calmar, CAPM Beta, RSI, MACD, and short interest
+   - Volume Profile structure: POC, Value Area (VAL–VAH), High Volume Nodes (HVN support/resistance congestion zones), and Low Volume Nodes (LVN thin-liquidity air pockets)
+   - Concrete execution rules: anchor entry/tranche scaling to VAL/POC/HVN support, place ATR-based stops below HVN/VAL (noting LVN air pockets where price can gap/accelerate), and set breakout/trim levels at VAH/resistance
 5. **Risk Matrix & Plan of Action**
    - Prioritized table/list of key risks (business/10-K, recent 8-K/news, insider selling, balance sheet/leverage, valuation, macro/rates)
    - For each risk: **Severity**, **Early Warning Indicator** (measurable metric or filing trigger), and **Concrete Mitigation / Action**
@@ -618,8 +619,22 @@ func (e *evidenceCollector) record(toolName string, args map[string]any, output 
 			if vol.GarchVolAnnualizedPct != nil && *vol.GarchVolAnnualizedPct > 0 {
 				garchNote = fmt.Sprintf(", garch_vol=%.2f%%", *vol.GarchVolAnnualizedPct)
 			}
-			e.appendEntryLocked(fmt.Sprintf("%s(%s): close=%.2f, vol_pct=%.2f%%%s, max_dd=%.2f%%, regime=%s%s, trend=%s",
-				toolName, vol.Ticker, vol.LatestClose, annVol, garchNote, vol.MaxDrawdownPct, regime, hmmNote, vol.TrendSignal))
+			var vpNote string
+			if vol.VolumeProfile != nil && vol.VolumeProfile.POC > 0 {
+				vp := vol.VolumeProfile
+				sup := "none"
+				if vp.NearestSupport != nil {
+					sup = fmt.Sprintf("%.2f", *vp.NearestSupport)
+				}
+				res := "none"
+				if vp.NearestResistance != nil {
+					res = fmt.Sprintf("%.2f", *vp.NearestResistance)
+				}
+				vpNote = fmt.Sprintf(", vp_poc=%.2f, vp_va=%.2f-%.2f, sup=%s, res=%s",
+					vp.POC, vp.VAL, vp.VAH, sup, res)
+			}
+			e.appendEntryLocked(fmt.Sprintf("%s(%s): close=%.2f, vol_pct=%.2f%%%s, max_dd=%.2f%%, regime=%s%s%s, trend=%s",
+				toolName, vol.Ticker, vol.LatestClose, annVol, garchNote, vol.MaxDrawdownPct, regime, hmmNote, vpNote, vol.TrendSignal))
 			return
 		}
 	case "get_stock_snapshot":

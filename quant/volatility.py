@@ -11,6 +11,7 @@ import pandas as pd
 from data import bars_to_dataframe, fetch_yf_ohlcv, fetch_yf_risk_free_rate_pct, round_opt
 from models import classify_vol_regime, fit_garch, fit_hmm_regime
 from technicals import compute_technicals
+from volume_profile import compute_volume_profile
 
 
 def _annualized_vol(arr: np.ndarray) -> float | None:
@@ -209,5 +210,6 @@ def compute_volatility_quant(req: dict[str, Any]) -> dict[str, Any]:
         "beta_spy": round_opt(beta_spy, 2),
         "r_squared_spy": round_opt(r_sq_spy, 3),
         "positive_days_pct": round_opt(float(np.mean(simple_rets > 0.0)) * 100.0, 2),
+        "volume_profile": compute_volume_profile(df, latest_close),
     }
     return {k: v for k, v in out.items() if v is not None}

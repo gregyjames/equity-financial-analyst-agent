@@ -23,4 +23,4 @@ dev = [
 ]
 
 [tool.setuptools]
-py-modules = ["engine", "data", "technicals", "models", "volatility", "fundamentals"]
+py-modules = ["engine", "data", "technicals", "models", "volatility", "fundamentals", "volume_profile"]

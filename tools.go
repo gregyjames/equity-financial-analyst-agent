@@ -267,7 +267,7 @@ func toolDeclarations() []ix.Tool {
 		}),
 		ix.NewTool(ix.Function{
 			Name:        genai.Ptr("analyze_price_volatility"),
-			Description: genai.Ptr("Compute quantitative performance, annualized volatility (20D/60D/full), volatility regime, max drawdown, ATR-14, SMA 50/200 trend signal, volume ratio, and 95% daily VaR from historical daily bars."),
+			Description: genai.Ptr("Compute quantitative performance, annualized volatility (20D/60D/full), GARCH(1,1) conditional vol, absolute & HMM regimes, max drawdown, Wilder ATR-14, SMA 50/200, RSI/MACD/ADX, VaR/CVaR, Sharpe/Sortino/Calmar, CAPM Beta, and Volume Profile institutional levels (POC, VAH, VAL, HVN congestion zones, LVN air pockets, nearest support/resistance)."),
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{

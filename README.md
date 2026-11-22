@@ -191,6 +191,7 @@ Every `-ticker` analysis outputs a structured Markdown report containing:
 | `quant/technicals.py` | `TA-Lib` indicators (`ATR-14`, `SMA 50/200`, `RSI-14`, `MACD`, `ADX-14`, `BBANDS`) and trend classification |
 | `quant/models.py` | `arch` `GARCH(1,1)` conditional vol/forecast and `hmmlearn` 3-state `GaussianHMM` regime detection |
 | `quant/volatility.py` | Returns, drawdowns, VaR/CVaR, Sharpe/Sortino/Calmar, CAPM Beta vs `SPY`, and `compute_volatility_quant` |
+| `quant/volume_profile.py` | Institutional Volume Profile (`POC`, `VAH`, `VAL`, `HVN` support/resistance, `LVN` liquidity air pockets) |
 | `quant/fundamentals.py` | `yfinance` financial statements (`income_stmt`, `balance_sheet`, `cashflow`) and ratios with TTL caching |
 | `retry.go` | Massive API `http.RoundTripper` with exponential backoff, jitter, shared `429` cooldown, 150ms pacing, and concurrency semaphore |
 | `analytics.go` | Quant response types, Python sidecar invocation, and shared rounding helpers |

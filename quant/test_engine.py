@@ -17,6 +17,7 @@ from fundamentals import fetch_financials, fetch_ratios
 from models import classify_vol_regime, fit_garch, fit_hmm_regime
 from technicals import classify_trend, compute_technicals
 from volatility import compute_volatility_quant
+from volume_profile import compute_volume_profile
 
 ENGINE_PATH = Path(__file__).resolve().parent / "engine.py"
 
@@ -274,6 +275,41 @@ def test_cli_stdin_stdout_and_error_handling():
     assert err_proc.returncode == 1
     err_out = json.loads(err_proc.stdout)
     assert "unknown action" in err_out["error"]
+
+
+def test_volume_profile_bimodal_and_edge_cases():
+    import pandas as pd
+
+    # Edge cases: < 10 bars, zero volume, flat range -> None.
+    assert compute_volume_profile(pd.DataFrame([{"High": 10, "Low": 9, "Close": 9.5, "Volume": 100}] * 5), 9.5) is None
+    zero_vol = pd.DataFrame([{"High": 10, "Low": 9, "Close": 9.5, "Volume": 0}] * 15)
+    assert compute_volume_profile(zero_vol, 9.5) is None
+    flat_rng = pd.DataFrame([{"High": 10, "Low": 10, "Close": 10, "Volume": 100}] * 15)
+    assert compute_volume_profile(flat_rng, 10.0) is None
+
+    # Bimodal synthetic volume: heavy cluster around 100-105 (POC) and 120-125 (secondary HVN),
+    # with an air pocket (LVN) around 112-115.
+    rows = []
+    for i in range(15):
+        rows.append({"High": 104.0, "Low": 100.0, "Close": 102.0, "Volume": 1_000_000})
+    for i in range(5):
+        rows.append({"High": 115.0, "Low": 110.0, "Close": 112.5, "Volume": 50_000})
+    for i in range(10):
+        rows.append({"High": 124.0, "Low": 120.0, "Close": 122.0, "Volume": 400_000})
+    for i in range(5):
+        rows.append({"High": 122.5, "Low": 121.5, "Close": 122.0, "Volume": 600_000})
+    df = pd.DataFrame(rows)
+
+    vp = compute_volume_profile(df, latest_close=114.0, num_bins=24)
+    assert vp is not None
+    assert vp["val"] <= vp["poc"] <= vp["vah"]
+    assert 99.0 <= vp["poc"] <= 105.0
+    assert vp["price_position"] in {"inside_value_area", "above_value_area", "below_value_area"}
+    assert len(vp["hvn_levels"]) >= 1
+    assert len(vp["lvn_levels"]) >= 1
+    assert any(107.0 <= lvl <= 118.0 for lvl in vp["lvn_levels"])
+    assert vp["nearest_support"] is not None and vp["nearest_support"] < 114.0
+    assert vp["nearest_resistance"] is not None and vp["nearest_resistance"] > 114.0
 
 
 def test_serve_ndjson_persistent_worker_and_error_recovery():

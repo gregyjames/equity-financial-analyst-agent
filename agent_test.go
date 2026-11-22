@@ -213,7 +213,7 @@ func TestEvidenceCollector_CapturesPriceVolMarketCapAndIgnoresPeers(t *testing.T
 	ec.record("analyze_price_volatility", map[string]any{"ticker": "CRWV"}, `{"ticker":"CRWV","latest_close":52.00,"annualized_vol_20d_pct":75.0,"max_drawdown_pct":-30.0,"volatility_regime":"extreme","trend_signal":"mixed"}`)
 	ec.record("get_ticker_overview", map[string]any{"ticker": "CRWV"}, `{"results":{"market_cap":25000000000}}`)
 	// Target ticker lookups update scalar anchors and related tickers
-	ec.record("analyze_price_volatility", map[string]any{"ticker": "NBIS"}, `{"ticker":"NBIS","latest_close":135.50,"annualized_vol_20d_pct":48.2,"max_drawdown_pct":-18.4,"volatility_regime":"extreme","hmm_regime":"calm","trend_signal":"bullish_above_50_200"}`)
+	ec.record("analyze_price_volatility", map[string]any{"ticker": "NBIS"}, `{"ticker":"NBIS","latest_close":135.50,"annualized_vol_20d_pct":48.2,"max_drawdown_pct":-18.4,"volatility_regime":"extreme","hmm_regime":"calm","trend_signal":"bullish_above_50_200","volume_profile":{"poc":130.00,"vah":138.00,"val":122.00,"price_position":"inside_value_area","nearest_support":130.00,"nearest_resistance":138.00}}`)
 	ec.record("get_ticker_overview", map[string]any{"ticker": "NBIS"}, `{"results":{"market_cap":3300000000000}}`)
 	ec.record("get_related_tickers", map[string]any{"ticker": "NBIS"}, `{"results":[{"ticker":"CRWV"},{"ticker":"SMCI"}]}`)
 
@@ -235,7 +235,13 @@ func TestEvidenceCollector_CapturesPriceVolMarketCapAndIgnoresPeers(t *testing.T
 	}
 	foundRegimes := false
 	for _, entry := range snap.Entries {
-		if strings.Contains(entry, "NBIS") && strings.Contains(entry, "regime=extreme") && strings.Contains(entry, "hmm_rel=calm") {
+		if strings.Contains(entry, "NBIS") &&
+			strings.Contains(entry, "regime=extreme") &&
+			strings.Contains(entry, "hmm_rel=calm") &&
+			strings.Contains(entry, "vp_poc=130.00") &&
+			strings.Contains(entry, "vp_va=122.00-138.00") &&
+			strings.Contains(entry, "sup=130.00") &&
+			strings.Contains(entry, "res=138.00") {
 			foundRegimes = true
 			break
 		}
