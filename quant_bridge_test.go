@@ -232,8 +232,8 @@ func TestRunQuantBundle_SingleRPC(t *testing.T) {
 	if bundle.Ticker != "AAPL" {
 		t.Errorf("expected bundle.Ticker=AAPL, got %q", bundle.Ticker)
 	}
-	if len(bundle.Volatility) == 0 || len(bundle.Financials) == 0 || len(bundle.Ratios) == 0 {
-		t.Fatalf("expected non-empty volatility, financials, and ratios sections in bundle, got %s", out)
+	if len(bundle.Volatility) == 0 || len(bundle.Financials) == 0 || len(bundle.Ratios) == 0 || len(bundle.Valuation) == 0 || len(bundle.OptionsIV) == 0 {
+		t.Fatalf("expected non-empty volatility, financials, ratios, valuation, and options_iv sections in bundle, got %s", out)
 	}
 	var volMap map[string]any
 	if err := json.Unmarshal(bundle.Volatility, &volMap); err != nil {

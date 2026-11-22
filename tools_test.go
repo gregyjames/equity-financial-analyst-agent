@@ -26,6 +26,8 @@ func TestToolDeclarations(t *testing.T) {
 		"analyze_price_volatility",
 		"get_short_interest",
 		"get_corporate_actions",
+		"get_valuation_analysis",
+		"get_options_iv",
 		"get_macro_context",
 		"recall_memory",
 		"save_memory_fact",
@@ -64,8 +66,8 @@ func TestToolDeclarations(t *testing.T) {
 	if !hasToolSearch {
 		t.Fatal("expected ToolSearch tool in toolDeclarations")
 	}
-	if eagerCount != 7 || deferredCount != 13 {
-		t.Fatalf("expected 7 eager and 13 deferred tools, got eager=%d deferred=%d", eagerCount, deferredCount)
+	if eagerCount != 7 || deferredCount != 15 {
+		t.Fatalf("expected 7 eager and 15 deferred tools, got eager=%d deferred=%d", eagerCount, deferredCount)
 	}
 
 	for _, name := range expected {

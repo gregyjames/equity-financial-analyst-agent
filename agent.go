@@ -23,8 +23,8 @@ Your job is to conduct an end-to-end, evidence-backed analysis of any requested 
 ### Research Workflow
 1. Always call get_current_time first before resolving relative dates (YTD, LTM, recent quarters, recent news).
 2. Batch independent tool calls together in parallel to gather complete evidence efficiently:
-   - Market profile, technicals & quantitative volatility: get_ticker_overview, get_stock_snapshot, analyze_price_volatility (provides TA-Lib SMA 50/200, RSI-14, MACD, ADX-14, ATR-14, BBANDS, GARCH, HMM, and Volume Profile)
-   - Fundamentals & capital return: get_financials (use statement="all" for a compact 3-statement snapshot in 1 call), get_financial_ratios, get_corporate_actions, get_related_tickers
+   - Market profile, technicals, quantitative volatility & options: get_ticker_overview, get_stock_snapshot, analyze_price_volatility (provides TA-Lib SMA 50/200, RSI-14, MACD, ADX-14, ATR-14, BBANDS, GARCH, HMM, and Volume Profile), get_options_iv (~30-DTE ATM IV, IV/GARCH ratio, Put/Call skew, and Implied Move ±%)
+   - Fundamentals, valuation & capital return: get_financials (use statement="all" for a compact 3-statement snapshot in 1 call), get_financial_ratios, get_valuation_analysis (WACC, Bear/Base/Bull DCF sensitivity matrix, Reverse-DCF implied FCF CAGR, and peer multiples), get_corporate_actions, get_related_tickers
    - Qualitative filings, news & insider signals: get_10k_sections (business and risk_factors), get_8k_filings, get_stock_news, get_insider_activity
    - Positioning & macro: get_short_interest, get_macro_context (treasury_yields)
    - Memory & self-calibration (when enabled):
@@ -42,14 +42,15 @@ Your job is to conduct an end-to-end, evidence-backed analysis of any requested 
 2. **Performance Analysis**
    - Price returns (1W, 1M, 3M, 6M, 1Y) & trend vs 50D/200D SMA
    - Revenue, margin, EPS, free cash flow, and balance-sheet trajectory
-   - Valuation & peer context using ratios and related tickers
+   - Valuation & peer context: cite CAPM WACC %, Reverse-DCF implied 5-year FCF growth (CAGR %), Bear/Base/Bull DCF intrinsic values, and Peer Multiples vs peer medians
 3. **Competitive Moat Analysis**
    - Moat Rating (**Wide** / **Narrow** / **None**) and Moat Trend (**Widening** / **Stable** / **Eroding**)
    - Evidence-backed assessment across the 5 moat pillars: Switching Costs, Network Effects, Intangible Assets (Brand/IP/Patents), Cost Advantage, and Efficient Scale (citing 10-K business details and profitability ratios)
 4. **Volatility Profile & Navigation Playbook**
    - Quant metrics: 20D/60D/1Y annualized volatility, GARCH(1,1) conditional volatility, absolute volatility regime (plus relative HMM state), max drawdown (with peak/trough dates), ATR-14 ($ and %), 95% daily VaR & CVaR, Sharpe/Sortino/Calmar, CAPM Beta, RSI, MACD, and short interest
+   - Options & Implied Volatility surface: cite ~30-DTE ATM IV %, IV/GARCH ratio & regime (cheap_options / fair / rich_options), Put/Call skew %, and ATM straddle Implied Move ±%
    - Volume Profile structure: POC, Value Area (VAL–VAH), High Volume Nodes (HVN support/resistance congestion zones), and Low Volume Nodes (LVN thin-liquidity air pockets)
-   - Concrete execution rules: anchor entry/tranche scaling to VAL/POC/HVN support, place ATR-based stops below HVN/VAL (noting LVN air pockets where price can gap/accelerate), and set breakout/trim levels at VAH/resistance
+   - Concrete execution rules: anchor entry/tranche scaling to VAL/POC/HVN support, place ATR-based stops below HVN/VAL (noting LVN air pockets where price can gap/accelerate), set breakout/trim levels at VAH/resistance, and cite ATM IV, IV/GARCH ratio, Put/Call skew, and Implied Move ±% when recommending protective puts, collars, or tranche sizing
 5. **Risk Matrix & Plan of Action**
    - Prioritized table/list of key risks (business/10-K, recent 8-K/news, insider selling, balance sheet/leverage, valuation, macro/rates)
    - For each risk: **Severity**, **Early Warning Indicator** (measurable metric or filing trigger), and **Concrete Mitigation / Action**
@@ -65,8 +66,8 @@ Your job is to collect complete, verified evidence for the requested stock using
 ### Research Workflow
 1. Always call get_current_time first before resolving relative dates.
 2. Batch independent tool calls together in parallel:
-   - Market profile, technicals & quantitative volatility: get_ticker_overview, get_stock_snapshot, analyze_price_volatility (provides TA-Lib SMA 50/200, RSI-14, MACD, ADX-14, ATR-14, BBANDS, GARCH, HMM, and Volume Profile)
-   - Fundamentals & capital return: get_financials (use statement="all" for a compact 3-statement snapshot in 1 call), get_financial_ratios, get_corporate_actions, get_related_tickers
+   - Market profile, technicals, quantitative volatility & options: get_ticker_overview, get_stock_snapshot, analyze_price_volatility (provides TA-Lib SMA 50/200, RSI-14, MACD, ADX-14, ATR-14, BBANDS, GARCH, HMM, and Volume Profile), get_options_iv (~30-DTE ATM IV, IV/GARCH ratio, Put/Call skew, and Implied Move ±%)
+   - Fundamentals, valuation & capital return: get_financials (use statement="all" for a compact 3-statement snapshot in 1 call), get_financial_ratios, get_valuation_analysis (WACC, Bear/Base/Bull DCF matrix, Reverse-DCF implied FCF CAGR, and peer multiples using related_tickers as peers), get_corporate_actions, get_related_tickers
    - Qualitative filings, news & insider signals: get_10k_sections (business and risk_factors), get_8k_filings, get_stock_news, get_insider_activity
    - Positioning & macro: get_short_interest, get_macro_context (treasury_yields)
    - Memory & self-calibration (when enabled): call recall_memory with related_tickers and industry/sector query & tags right after get_ticker_overview and get_related_tickers, call get_calibration_stats, and call save_memory_fact with industry/sector tags for durable new findings.
@@ -381,6 +382,24 @@ func buildSynthesisPrompt(originalPrompt, memCtx string, ledger EvidenceLedger, 
 		if ledger.MarketCap > 0 {
 			fmt.Fprintf(&b, "- Market Cap: $%.0f\n", ledger.MarketCap)
 		}
+		if ledger.WACCPct != nil {
+			fmt.Fprintf(&b, "- WACC: %.2f%%\n", *ledger.WACCPct)
+		}
+		if ledger.DCFBaseValue != nil {
+			fmt.Fprintf(&b, "- DCF Base Value: $%.2f\n", *ledger.DCFBaseValue)
+		}
+		if ledger.ReverseDCFImpliedCAGRPct != nil {
+			fmt.Fprintf(&b, "- Reverse-DCF Implied 5Y FCF CAGR: %.2f%%\n", *ledger.ReverseDCFImpliedCAGRPct)
+		}
+		if ledger.ATMIVPct != nil {
+			fmt.Fprintf(&b, "- Options ATM IV: %.2f%% (IV/GARCH: %s, Regime: %s, Skew: %s%%, Implied Move: ±%s%%)\n",
+				*ledger.ATMIVPct,
+				formatOptFloat(ledger.IVToGarchRatio),
+				ledger.IVRegime,
+				formatOptFloat(ledger.PutCallSkewPct),
+				formatOptFloat(ledger.ImpliedMovePct),
+			)
+		}
 		for _, entry := range ledger.Entries {
 			fmt.Fprintf(&b, "- %s\n", entry)
 		}
@@ -405,6 +424,8 @@ func (a *Agent) prefetchCoreData(ctx context.Context, normTicker string, evidenc
 		{name: "analyze_price_volatility", args: map[string]any{"ticker": normTicker}},
 		{name: "get_financials", args: map[string]any{"ticker": normTicker, "statement": "all", "timeframe": "quarterly", "limit": float64(4)}},
 		{name: "get_financial_ratios", args: map[string]any{"ticker": normTicker}},
+		{name: "get_valuation_analysis", args: map[string]any{"ticker": normTicker}},
+		{name: "get_options_iv", args: map[string]any{"ticker": normTicker}},
 		{name: "get_related_tickers", args: map[string]any{"ticker": normTicker}},
 	}
 
@@ -427,7 +448,7 @@ func (a *Agent) prefetchCoreData(ctx context.Context, normTicker string, evidenc
 			}(i, spec)
 		}
 	} else {
-		// Batch all 3 Python quant/yfinance calls into a single full_quant_bundle RPC (slots 3, 4, 5).
+		// Batch all 5 Python quant/yfinance calls into a single full_quant_bundle RPC (slots 3, 4, 5, 6, 7).
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -435,10 +456,17 @@ func (a *Agent) prefetchCoreData(ctx context.Context, normTicker string, evidenc
 			toolCtx, cancel := context.WithTimeout(ctx, a.cfg.ToolTimeout)
 			defer cancel()
 
-			volOut, finOut, ratiosOut, err := runQuantBundle(toolCtx, normTicker, 365, "quarterly", 4, nil)
+			bundle, err := runQuantBundle(toolCtx, normTicker, 365, "quarterly", 4, nil)
+			var volOut, finOut, ratiosOut, valOut, optOut string
 			if err != nil {
 				errOut := jsonError(fmt.Sprintf("%v (ensure quant/.venv is set up per README)", err))
-				volOut, finOut, ratiosOut = errOut, errOut, errOut
+				volOut, finOut, ratiosOut, valOut, optOut = errOut, errOut, errOut, errOut, errOut
+			} else {
+				volOut = string(bundle.Volatility)
+				finOut = string(bundle.Financials)
+				ratiosOut = string(bundle.Ratios)
+				valOut = string(bundle.Valuation)
+				optOut = string(bundle.OptionsIV)
 			}
 			bundleOuts := []struct {
 				idx int
@@ -447,20 +475,25 @@ func (a *Agent) prefetchCoreData(ctx context.Context, normTicker string, evidenc
 				{3, volOut},
 				{4, finOut},
 				{5, ratiosOut},
+				{6, valOut},
+				{7, optOut},
 			}
 			for _, b := range bundleOuts {
+				if strings.TrimSpace(b.out) == "" {
+					continue
+				}
 				outputs[b.idx] = b.out
 				if evidence != nil {
 					evidence.record(specs[b.idx].name, specs[b.idx].args, b.out)
 				}
 			}
 			if a.cfg.Verbose {
-				fmt.Fprintf(os.Stderr, "[prefetch] full_quant_bundle(%s) -> vol=%dB fin=%dB ratios=%dB (%s)\n",
-					normTicker, len(volOut), len(finOut), len(ratiosOut), time.Since(tStart).Round(time.Millisecond))
+				fmt.Fprintf(os.Stderr, "[prefetch] full_quant_bundle(%s) -> vol=%dB fin=%dB ratios=%dB val=%dB opt=%dB (%s)\n",
+					normTicker, len(volOut), len(finOut), len(ratiosOut), len(valOut), len(optOut), time.Since(tStart).Round(time.Millisecond))
 			}
 		}()
 
-		for _, idx := range []int{0, 1, 2, 6} {
+		for _, idx := range []int{0, 1, 2, 8} {
 			wg.Add(1)
 			go func(i int, s prefetchSpec) {
 				defer wg.Done()
@@ -898,6 +931,64 @@ func (e *evidenceCollector) record(toolName string, args map[string]any, output 
 				}
 			}
 		}
+	case "get_valuation_analysis":
+		wacc, revCAGR, dcfBase, valTicker := parseValuationAnchors(output)
+		if valTicker == "" {
+			valTicker = argTicker
+		}
+		if e.isTargetTicker(valTicker) {
+			if wacc != nil {
+				e.ledger.WACCPct = wacc
+			}
+			if revCAGR != nil {
+				e.ledger.ReverseDCFImpliedCAGRPct = revCAGR
+			}
+			if dcfBase != nil {
+				e.ledger.DCFBaseValue = dcfBase
+			}
+		}
+		if wacc != nil || revCAGR != nil || dcfBase != nil {
+			e.appendEntryLocked(fmt.Sprintf("%s(%s): wacc=%s%%, dcf_base=$%s, rev_dcf_cagr=%s%%",
+				toolName, normalizeTicker(valTicker), formatOptFloat(wacc), formatOptFloat(dcfBase), formatOptFloat(revCAGR)))
+			return
+		}
+	case "get_options_iv":
+		var opt struct {
+			Ticker           string   `json:"ticker"`
+			Available        *bool    `json:"available"`
+			ATMIVPct         *float64 `json:"atm_iv_pct"`
+			IVToGarchRatio   *float64 `json:"iv_to_garch_ratio"`
+			IVRegime         string   `json:"iv_regime"`
+			ImpliedMovePct   *float64 `json:"implied_move_pct"`
+			PutCallSkewPct   *float64 `json:"put_call_skew_pct"`
+			PutCallOIRatio   *float64 `json:"put_call_oi_ratio"`
+		}
+		if err := json.Unmarshal([]byte(output), &opt); err == nil && opt.ATMIVPct != nil {
+			optTicker := opt.Ticker
+			if optTicker == "" {
+				optTicker = argTicker
+			}
+			if e.isTargetTicker(optTicker) {
+				e.ledger.ATMIVPct = opt.ATMIVPct
+				if opt.IVToGarchRatio != nil {
+					e.ledger.IVToGarchRatio = opt.IVToGarchRatio
+				}
+				if opt.IVRegime != "" {
+					e.ledger.IVRegime = opt.IVRegime
+				}
+				if opt.ImpliedMovePct != nil {
+					e.ledger.ImpliedMovePct = opt.ImpliedMovePct
+				}
+				if opt.PutCallSkewPct != nil {
+					e.ledger.PutCallSkewPct = opt.PutCallSkewPct
+				}
+			}
+			e.appendEntryLocked(fmt.Sprintf("%s(%s): atm_iv=%.2f%%, iv_garch=%s, regime=%s, skew=%s%%, implied_move=±%s%%",
+				toolName, normalizeTicker(optTicker), *opt.ATMIVPct,
+				formatOptFloat(opt.IVToGarchRatio), opt.IVRegime,
+				formatOptFloat(opt.PutCallSkewPct), formatOptFloat(opt.ImpliedMovePct)))
+			return
+		}
 	}
 
 	compact := strings.Join(strings.Fields(output), " ")
@@ -913,6 +1004,69 @@ func (e *evidenceCollector) appendEntryLocked(entry string) {
 		return
 	}
 	e.ledger.Entries = append(e.ledger.Entries, entry)
+}
+
+func parseValuationAnchors(output string) (wacc, revCAGR, dcfBase *float64, ticker string) {
+	var raw struct {
+		Ticker                   string   `json:"ticker"`
+		WACCPct                  *float64 `json:"wacc_pct"`
+		ReverseDCFImpliedCAGRPct *float64 `json:"reverse_dcf_implied_cagr_pct"`
+		ImpliedFCFCAGRPct        *float64 `json:"implied_fcf_cagr_pct"`
+		DCFBaseValue             *float64 `json:"dcf_base_value"`
+		BaseIntrinsicValue       *float64 `json:"base_intrinsic_value"`
+		WACC                     *struct {
+			WACCPct *float64 `json:"wacc_pct"`
+		} `json:"wacc"`
+		ReverseDCF *struct {
+			ImpliedFCFCAGRPct        *float64 `json:"implied_fcf_cagr_pct"`
+			ImpliedCAGRPct           *float64 `json:"implied_cagr_pct"`
+			ReverseDCFImpliedCAGRPct *float64 `json:"reverse_dcf_implied_cagr_pct"`
+		} `json:"reverse_dcf"`
+		DCF *struct {
+			DCFBaseValue       *float64 `json:"dcf_base_value"`
+			BaseValue          *float64 `json:"base_value"`
+			BasePerShare       *float64 `json:"base_per_share"`
+			IntrinsicValueBase *float64 `json:"intrinsic_value_base"`
+			BaseIntrinsicValue *float64 `json:"base_intrinsic_value"`
+			Scenarios          *struct {
+				Base *struct {
+					IntrinsicValuePerShare *float64 `json:"intrinsic_value_per_share"`
+					ValuePerShare          *float64 `json:"value_per_share"`
+					PerShare               *float64 `json:"per_share"`
+				} `json:"base"`
+			} `json:"scenarios"`
+		} `json:"dcf"`
+	}
+	if err := json.Unmarshal([]byte(output), &raw); err != nil {
+		return nil, nil, nil, ""
+	}
+	ticker = raw.Ticker
+	wacc = firstFloatPtr(raw.WACCPct)
+	if wacc == nil && raw.WACC != nil {
+		wacc = raw.WACC.WACCPct
+	}
+	revCAGR = firstFloatPtr(raw.ReverseDCFImpliedCAGRPct, raw.ImpliedFCFCAGRPct)
+	if revCAGR == nil && raw.ReverseDCF != nil {
+		revCAGR = firstFloatPtr(raw.ReverseDCF.ReverseDCFImpliedCAGRPct, raw.ReverseDCF.ImpliedFCFCAGRPct, raw.ReverseDCF.ImpliedCAGRPct)
+	}
+	dcfBase = firstFloatPtr(raw.DCFBaseValue, raw.BaseIntrinsicValue)
+	if dcfBase == nil && raw.DCF != nil {
+		dcfBase = firstFloatPtr(raw.DCF.DCFBaseValue, raw.DCF.BaseValue, raw.DCF.BasePerShare, raw.DCF.IntrinsicValueBase, raw.DCF.BaseIntrinsicValue)
+		if dcfBase == nil && raw.DCF.Scenarios != nil && raw.DCF.Scenarios.Base != nil {
+			b := raw.DCF.Scenarios.Base
+			dcfBase = firstFloatPtr(b.IntrinsicValuePerShare, b.ValuePerShare, b.PerShare)
+		}
+	}
+	return wacc, revCAGR, dcfBase, ticker
+}
+
+func firstFloatPtr(ptrs ...*float64) *float64 {
+	for _, p := range ptrs {
+		if p != nil {
+			return p
+		}
+	}
+	return nil
 }
 
 func fetchBenchmarkClose(ctx context.Context, c *rest.Client, ticker string, timeout time.Duration) (string, float64) {

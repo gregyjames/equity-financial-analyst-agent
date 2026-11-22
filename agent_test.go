@@ -217,6 +217,8 @@ func TestEvidenceCollector_CapturesPriceVolMarketCapAndIgnoresPeers(t *testing.T
 	ec.record("analyze_price_volatility", map[string]any{"ticker": "NBIS"}, `{"ticker":"NBIS","latest_close":135.50,"annualized_vol_20d_pct":48.2,"max_drawdown_pct":-18.4,"volatility_regime":"extreme","hmm_regime":"calm","trend_signal":"bullish_above_50_200","benchmark_ticker":"SPY","benchmark_close":595.25,"volume_profile":{"poc":130.00,"vah":138.00,"val":122.00,"price_position":"inside_value_area","nearest_support":130.00,"nearest_resistance":138.00}}`)
 	ec.record("get_ticker_overview", map[string]any{"ticker": "NBIS"}, `{"results":{"market_cap":3300000000000}}`)
 	ec.record("get_related_tickers", map[string]any{"ticker": "NBIS"}, `{"results":[{"ticker":"CRWV"},{"ticker":"SMCI"}]}`)
+	ec.record("get_valuation_analysis", map[string]any{"ticker": "NBIS"}, `{"ticker":"NBIS","wacc":{"wacc_pct":9.25},"dcf":{"dcf_applicable":true,"dcf_base_value":148.00},"reverse_dcf_implied_cagr_pct":18.4}`)
+	ec.record("get_options_iv", map[string]any{"ticker": "NBIS"}, `{"ticker":"NBIS","available":true,"atm_iv_pct":54.0,"iv_to_garch_ratio":1.22,"iv_regime":"rich_options","put_call_skew_pct":4.15,"implied_move_pct":7.80}`)
 
 	snap := ec.snapshot()
 	if snap.LatestPrice != 135.50 {
@@ -231,11 +233,23 @@ func TestEvidenceCollector_CapturesPriceVolMarketCapAndIgnoresPeers(t *testing.T
 	if snap.BenchmarkTicker != "SPY" || snap.BenchmarkPrice != 595.25 {
 		t.Errorf("expected Benchmark SPY @ 595.25, got %s @ %.2f", snap.BenchmarkTicker, snap.BenchmarkPrice)
 	}
+	if snap.WACCPct == nil || *snap.WACCPct != 9.25 {
+		t.Errorf("expected WACCPct 9.25, got %v", snap.WACCPct)
+	}
+	if snap.ReverseDCFImpliedCAGRPct == nil || *snap.ReverseDCFImpliedCAGRPct != 18.4 {
+		t.Errorf("expected ReverseDCFImpliedCAGRPct 18.4, got %v", snap.ReverseDCFImpliedCAGRPct)
+	}
+	if snap.DCFBaseValue == nil || *snap.DCFBaseValue != 148.00 {
+		t.Errorf("expected DCFBaseValue 148.00, got %v", snap.DCFBaseValue)
+	}
+	if snap.ATMIVPct == nil || *snap.ATMIVPct != 54.0 || snap.IVRegime != "rich_options" {
+		t.Errorf("expected ATMIVPct 54.0 and IVRegime rich_options, got %v %q", snap.ATMIVPct, snap.IVRegime)
+	}
 	if len(snap.RelatedTickers) != 2 || snap.RelatedTickers[0] != "CRWV" || snap.RelatedTickers[1] != "SMCI" {
 		t.Errorf("expected RelatedTickers [CRWV SMCI], got %v", snap.RelatedTickers)
 	}
-	if len(snap.Entries) != 5 {
-		t.Errorf("expected 5 evidence entries, got %d", len(snap.Entries))
+	if len(snap.Entries) != 7 {
+		t.Errorf("expected 7 evidence entries, got %d", len(snap.Entries))
 	}
 	foundRegimes := false
 	for _, entry := range snap.Entries {
@@ -693,6 +707,10 @@ func TestAgentRun_PrefetchInjectsCoreDataAndPopulatesLedger(t *testing.T) {
 			return `{"ticker":"AAPL","statement":"all","timeframe":"quarterly"}`
 		case "get_financial_ratios":
 			return `{"ticker":"AAPL","valuation":{"pe_trailing":31.5}}`
+		case "get_valuation_analysis":
+			return `{"ticker":"AAPL","wacc_pct":8.50,"reverse_dcf_implied_cagr_pct":12.4,"dcf_base_value":205.00}`
+		case "get_options_iv":
+			return `{"ticker":"AAPL","available":true,"atm_iv_pct":22.0,"iv_to_garch_ratio":1.05,"iv_regime":"fair","put_call_skew_pct":2.1,"implied_move_pct":3.4}`
 		case "get_related_tickers":
 			return `{"results":[{"ticker":"MSFT"},{"ticker":"GOOGL"}]}`
 		default:
@@ -719,6 +737,8 @@ func TestAgentRun_PrefetchInjectsCoreDataAndPopulatesLedger(t *testing.T) {
 		"analyze_price_volatility",
 		"get_financials",
 		"get_financial_ratios",
+		"get_valuation_analysis",
+		"get_options_iv",
 		"get_related_tickers",
 	}
 	for _, name := range expectedPrefetch {
