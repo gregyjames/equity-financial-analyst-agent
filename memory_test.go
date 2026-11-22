@@ -818,3 +818,183 @@ func TestMemoryLessonCapacityPruningAndUtilityRanking(t *testing.T) {
 		t.Fatalf("expected helpful lesson to outrank harmful lesson, got %+v", rec.Lessons)
 	}
 }
+
+func TestMemoryMultiHorizonCheckpointsAndEpisodeScoring(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
+	store, err := NewMemoryStore(dir)
+	if err != nil {
+		t.Fatalf("NewMemoryStore failed: %v", err)
+	}
+	store.nowFunc = func() time.Time { return now }
+
+	ep, err := store.RecordEpisode(Episode{
+		Ticker:          "AVGO",
+		Timestamp:       now.Add(-40 * 24 * time.Hour),
+		Rating:          "BUY",
+		Conviction:      "High",
+		PriceAtAnalysis: 170.0,
+		ThesisSummary:   "Custom AI ASICs and VMware margin expansion.",
+	})
+	if err != nil {
+		t.Fatalf("RecordEpisode failed: %v", err)
+	}
+
+	if due7 := store.ListEpisodesDueForHorizon("7d", 7*24*time.Hour); len(due7) != 1 {
+		t.Fatalf("expected 1 due for 7d, got %d", len(due7))
+	}
+	if due30 := store.ListEpisodesDueForHorizon("30d", 30*24*time.Hour); len(due30) != 1 {
+		t.Fatalf("expected 1 due for 30d, got %d", len(due30))
+	}
+	if due90 := store.ListEpisodesDueForHorizon("90d", 90*24*time.Hour); len(due90) != 0 {
+		t.Fatalf("expected 0 due for 90d, got %d", len(due90))
+	}
+
+	bench := 590.0
+	excess := 5.0
+	if err := store.RecordEpisodeCheckpoint(ep.ID, "7d", OutcomeCheckpoint{
+		EvaluatedAt:         now.Add(-33 * 24 * time.Hour),
+		EvaluatedPrice:      182.0,
+		ActualReturnPct:     7.06,
+		EvaluatedBenchPrice: &bench,
+		ExcessReturnPct:     &excess,
+		OutcomeStatus:       "hit",
+	}); err != nil {
+		t.Fatalf("RecordEpisodeCheckpoint failed: %v", err)
+	}
+
+	if due7 := store.ListEpisodesDueForHorizon("7d", 7*24*time.Hour); len(due7) != 0 {
+		t.Fatalf("expected 0 due for 7d after checkpoint, got %d", len(due7))
+	}
+	if due30 := store.ListEpisodesDueForHorizon("30d", 30*24*time.Hour); len(due30) != 1 {
+		t.Fatalf("expected 30d still due, got %d", len(due30))
+	}
+
+	reloaded, err := NewMemoryStore(dir)
+	if err != nil {
+		t.Fatalf("reload failed: %v", err)
+	}
+	reloaded.nowFunc = func() time.Time { return now }
+	eps := reloaded.ListEpisodes("AVGO")
+	if len(eps) != 1 || eps[0].Checkpoints == nil || eps[0].Checkpoints["7d"].OutcomeStatus != "hit" {
+		t.Fatalf("expected persisted 7d checkpoint, got %+v", eps)
+	}
+	ctx := reloaded.FormatContextForPrompt("AVGO")
+	if !strings.Contains(ctx, "alpha +5.00%") {
+		t.Fatalf("expected alpha in formatted episode context, got:\n%s", ctx)
+	}
+
+	// Miss episode with High conviction should outrank a Low conviction neutral episode of same age.
+	_, _ = reloaded.RecordEpisode(Episode{
+		Ticker:          "INTC",
+		Timestamp:       now.Add(-10 * 24 * time.Hour),
+		Rating:          "HOLD",
+		Conviction:      "Low",
+		PriceAtAnalysis: 25.0,
+		ThesisSummary:   "Foundry execution uncertainty.",
+		OutcomeStatus:   "neutral",
+	})
+	missEp, _ := reloaded.RecordEpisode(Episode{
+		Ticker:          "INTC",
+		Timestamp:       now.Add(-10 * 24 * time.Hour),
+		Rating:          "BUY",
+		Conviction:      "High",
+		PriceAtAnalysis: 30.0,
+		ThesisSummary:   "Foundry turnaround thesis.",
+		OutcomeStatus:   "miss",
+	})
+	intcRec := reloaded.Recall(RecallQuery{Ticker: "INTC", TopK: 5})
+	if len(intcRec.Episodes) != 2 || intcRec.Episodes[0].Episode.ID != missEp.ID {
+		t.Fatalf("expected High-conviction miss episode to rank first, got %+v", intcRec.Episodes)
+	}
+	if intcRec.Episodes[0].Score <= 0.75 {
+		t.Fatalf("expected redistributed non-query score > 0.75, got %f", intcRec.Episodes[0].Score)
+	}
+}
+
+func TestMemoryConsolidateLessonsAndBiTemporalSupersede(t *testing.T) {
+	dir := t.TempDir()
+	store, err := NewMemoryStore(dir)
+	if err != nil {
+		t.Fatalf("NewMemoryStore failed: %v", err)
+	}
+
+	// 1. Overlapping rules (Jaccard = 8/12 = 0.667, between 0.60 and 0.75) should merge on ConsolidateLessons.
+	_, _ = store.AddLesson(ProceduralLesson{
+		Scope:      "global",
+		Rule:       "Verify free cash flow conversion against net income before rating.",
+		Source:     "manual",
+		Confidence: 0.70,
+	})
+	_, _ = store.AddLesson(ProceduralLesson{
+		Scope:      "global",
+		Rule:       "Verify free cash flow conversion against net income after guidance.",
+		Source:     "outcome",
+		Confidence: 0.80,
+	})
+
+	// 2. Opposing polarity rules in same scope with topic overlap >= 0.40.
+	_, _ = store.AddLesson(ProceduralLesson{
+		Scope:      "NVDA",
+		Rule:       "Always buy semiconductor dips when data center backlog expands.",
+		Source:     "manual",
+		Confidence: 0.60,
+	})
+	strongNeg, _ := store.AddLesson(ProceduralLesson{
+		Scope:        "NVDA",
+		Rule:         "Avoid buying semiconductor dips when data center backlog slows.",
+		Source:       "outcome",
+		Confidence:   0.85,
+		HelpfulCount: 3,
+	})
+
+	merged, deprecated, err := store.ConsolidateLessons()
+	if err != nil {
+		t.Fatalf("ConsolidateLessons failed: %v", err)
+	}
+	if merged != 1 || deprecated != 1 {
+		t.Fatalf("expected merged=1 deprecated=1, got merged=%d deprecated=%d", merged, deprecated)
+	}
+	nvdaLessons := store.ListLessons("NVDA")
+	if len(nvdaLessons) != 1 || nvdaLessons[0].ID != strongNeg.ID {
+		t.Fatalf("expected strongNeg lesson %s to survive contradiction check, got %+v", strongNeg.ID, nvdaLessons)
+	}
+
+	// 3. Bi-temporal fact superseding & UpsertFact newer content preference.
+	fOld, err := store.UpsertFact(SemanticFact{
+		Ticker:     "META",
+		Category:   "valuation",
+		Content:    "Reality Labs annual operating losses exceed $16B with no near-term breakeven timeline.",
+		Confidence: 0.75,
+		Importance: 0.8,
+	})
+	if err != nil {
+		t.Fatalf("UpsertFact fOld failed: %v", err)
+	}
+	// Dedup with shorter but higher-confidence content should update Content.
+	fUpdated, err := store.UpsertFact(SemanticFact{
+		Ticker:     "META",
+		Category:   "valuation",
+		Content:    "Reality Labs annual operating losses exceed $16B with no breakeven timeline.",
+		Confidence: 0.85,
+	})
+	if err != nil {
+		t.Fatalf("UpsertFact update failed: %v", err)
+	}
+	if fUpdated.ID != fOld.ID || fUpdated.Content != "Reality Labs annual operating losses exceed $16B with no breakeven timeline." {
+		t.Fatalf("expected newer higher-confidence content to win, got %+v", fUpdated)
+	}
+
+	// SupersedeFact replaces fOld with a completely new fact and hides fOld from Recall.
+	fNew, err := store.SupersedeFact(fOld.ID, SemanticFact{
+		Content:    "Reality Labs losses narrowed below $10B after hardware restructuring.",
+		Confidence: 0.90,
+	})
+	if err != nil {
+		t.Fatalf("SupersedeFact failed: %v", err)
+	}
+	rec := store.Recall(RecallQuery{Ticker: "META", Query: "Reality Labs", TopK: 5})
+	if len(rec.Facts) != 1 || rec.Facts[0].Fact.ID != fNew.ID {
+		t.Fatalf("expected only superseding fact %s in Recall, got %+v", fNew.ID, rec.Facts)
+	}
+}

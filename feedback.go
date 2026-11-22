@@ -72,6 +72,7 @@ type OutcomeEvaluation struct {
 	EpisodeID       string   `json:"episode_id"`
 	Ticker          string   `json:"ticker"`
 	Rating          string   `json:"rating"`
+	Horizon         string   `json:"horizon,omitempty"`
 	PriceAtAnalysis float64  `json:"price_at_analysis"`
 	EvaluatedPrice  float64  `json:"evaluated_price"`
 	ActualReturnPct float64  `json:"actual_return_pct"`
@@ -103,15 +104,18 @@ type ConvictionStats struct {
 
 // CalibrationReport summarizes outcome review across pending episodes and overall hit rates.
 type CalibrationReport struct {
-	EvaluatedCount int                        `json:"evaluated_count"`
-	SkippedCount   int                        `json:"skipped_count"`
-	OverallHitRate float64                    `json:"overall_hit_rate"`
-	BrierScore     float64                    `json:"brier_score"`
-	ByRating       map[string]RatingStats     `json:"by_rating"`
-	ByConviction   map[string]ConvictionStats `json:"by_conviction,omitempty"`
-	Evaluations    []OutcomeEvaluation        `json:"evaluations"`
-	LessonsAdded   int                        `json:"lessons_added"`
-	Summary        string                     `json:"summary"`
+	EvaluatedCount      int                        `json:"evaluated_count"`
+	SkippedCount        int                        `json:"skipped_count"`
+	CheckpointsRecorded int                        `json:"checkpoints_recorded,omitempty"`
+	OverallHitRate      float64                    `json:"overall_hit_rate"`
+	BrierScore          float64                    `json:"brier_score"`
+	ByRating            map[string]RatingStats     `json:"by_rating"`
+	ByConviction        map[string]ConvictionStats `json:"by_conviction,omitempty"`
+	Evaluations         []OutcomeEvaluation        `json:"evaluations"`
+	LessonsAdded        int                        `json:"lessons_added"`
+	LessonsMerged       int                        `json:"lessons_merged,omitempty"`
+	LessonsDeprecated   int                        `json:"lessons_deprecated,omitempty"`
+	Summary             string                     `json:"summary"`
 }
 
 type rubricSectionSpec struct {
@@ -1001,6 +1005,18 @@ func reviewPastOutcomesWithDeps(
 			report.SkippedCount++
 			continue
 		}
+		if minAge == 0 {
+			if err := store.RecordEpisodeCheckpoint(ep.ID, "ad-hoc", OutcomeCheckpoint{
+				EvaluatedAt:         now,
+				EvaluatedPrice:      round2(latestClose),
+				ActualReturnPct:     retPct,
+				EvaluatedBenchPrice: evalBenchPtr,
+				ExcessReturnPct:     excessPtr,
+				OutcomeStatus:       status,
+			}); err == nil {
+				report.CheckpointsRecorded++
+			}
+		}
 
 		// P1.1: Closed-loop credit assignment for lessons injected into this episode.
 		if status == "hit" || status == "miss" {
@@ -1037,6 +1053,83 @@ func reviewPastOutcomesWithDeps(
 
 		report.Evaluations = append(report.Evaluations, eval)
 		report.EvaluatedCount++
+	}
+
+	// P2.1: Multi-horizon outcome checkpoints (7d / 30d / 90d).
+	if minAge > 0 {
+		horizons := []struct {
+			name string
+			age  time.Duration
+		}{
+			{"7d", 7 * 24 * time.Hour},
+			{"30d", 30 * 24 * time.Hour},
+			{"90d", 90 * 24 * time.Hour},
+		}
+		for _, h := range horizons {
+			due := store.ListEpisodesDueForHorizon(h.name, h.age)
+			for _, ep := range due {
+				if ep.PriceAtAnalysis <= 0 {
+					continue
+				}
+				ticker := normalizeTicker(ep.Ticker)
+				latestClose, ok := priceCache[ticker]
+				if !ok {
+					p, err := fetchPrice(ctx, ticker)
+					if err != nil || p <= 0 {
+						continue
+					}
+					latestClose = p
+					priceCache[ticker] = p
+				}
+				retPct := round2((latestClose - ep.PriceAtAnalysis) / ep.PriceAtAnalysis * 100)
+				var status string
+				var evalBenchPtr *float64
+				var excessPtr *float64
+				if ep.BenchmarkPriceAt > 0 {
+					benchTicker := normalizeTicker(ep.BenchmarkTicker)
+					if benchTicker == "" {
+						benchTicker = "SPY"
+					}
+					benchClose, bOK := priceCache[benchTicker]
+					if !bOK {
+						if p, err := fetchPrice(ctx, benchTicker); err == nil && p > 0 {
+							benchClose = p
+							priceCache[benchTicker] = p
+							bOK = true
+						}
+					}
+					if bOK && benchClose > 0 {
+						benchRetPct := round2((benchClose - ep.BenchmarkPriceAt) / ep.BenchmarkPriceAt * 100)
+						elapsedDays := now.Sub(ep.Timestamp).Hours() / 24.0
+						var excess float64
+						status, excess = ScoreOutcomeAlpha(ep.Rating, retPct, benchRetPct, ep.AnnualizedVolAt, elapsedDays)
+						evalBenchPtr = floatPtr(round2(benchClose))
+						excessPtr = floatPtr(excess)
+					} else {
+						status = ScoreOutcome(ep.Rating, retPct)
+					}
+				} else {
+					status = ScoreOutcome(ep.Rating, retPct)
+				}
+				cp := OutcomeCheckpoint{
+					EvaluatedAt:         now,
+					EvaluatedPrice:      round2(latestClose),
+					ActualReturnPct:     retPct,
+					EvaluatedBenchPrice: evalBenchPtr,
+					ExcessReturnPct:     excessPtr,
+					OutcomeStatus:       status,
+				}
+				if err := store.RecordEpisodeCheckpoint(ep.ID, h.name, cp); err == nil {
+					report.CheckpointsRecorded++
+				}
+			}
+		}
+	}
+
+	// P2.2: Sleep-time lesson consolidation (merge overlaps, resolve contradictions).
+	if merged, deprecated, err := store.ConsolidateLessons(); err == nil {
+		report.LessonsMerged = merged
+		report.LessonsDeprecated = deprecated
 	}
 
 	allEpisodes := store.ListEpisodes("")
@@ -1367,8 +1460,8 @@ func ComputeCalibrationReportStats(episodes []Episode) (float64, float64, map[st
 // FormatCalibrationSummary renders a human-readable summary of a CalibrationReport.
 func FormatCalibrationSummary(report CalibrationReport) string {
 	var sb strings.Builder
-	fmt.Fprintf(&sb, "Calibration Summary: %d newly evaluated, %d skipped, overall hit rate %.0f%%, Brier score %.4f, %d lessons distilled.\n",
-		report.EvaluatedCount, report.SkippedCount, report.OverallHitRate*100, report.BrierScore, report.LessonsAdded)
+	fmt.Fprintf(&sb, "Calibration Summary: %d newly evaluated, %d skipped, %d checkpoints, overall hit rate %.0f%%, Brier score %.4f, %d lessons distilled (%d merged, %d deprecated).\n",
+		report.EvaluatedCount, report.SkippedCount, report.CheckpointsRecorded, report.OverallHitRate*100, report.BrierScore, report.LessonsAdded, report.LessonsMerged, report.LessonsDeprecated)
 
 	if len(report.ByRating) > 0 {
 		ratings := make([]string, 0, len(report.ByRating))

@@ -372,6 +372,74 @@ func TestMemoryToolsExecution(t *testing.T) {
 	if statsPayload["hits"] != float64(1) {
 		t.Fatalf("expected 1 hit in calibration stats, got %v", statsPayload)
 	}
+	if _, ok := statsPayload["brier_score"]; !ok {
+		t.Fatalf("expected brier_score in calibration stats, got %v", statsPayload)
+	}
+	if _, ok := statsPayload["by_conviction"]; !ok {
+		t.Fatalf("expected by_conviction in calibration stats, got %v", statsPayload)
+	}
+
+	// Verify save_lesson sets Source: "manual"
+	nvdaLessons := store.ListLessons("NVDA")
+	if len(nvdaLessons) != 1 || nvdaLessons[0].Source != "manual" {
+		t.Fatalf("expected manual source on save_lesson, got %+v", nvdaLessons)
+	}
+
+	// Verify save_memory_fact allows empty ticker for category=="macro" and defaults to "MACRO"
+	macroOut := executeToolWithMemory(ctx, nil, store, "save_memory_fact", map[string]any{
+		"category": "macro",
+		"content":  "10Y US Treasury yield rose above 4.5%",
+	})
+	var macroFact SemanticFact
+	if err := json.Unmarshal([]byte(macroOut), &macroFact); err != nil {
+		t.Fatalf("unmarshal macro save_memory_fact: %v (%s)", err, macroOut)
+	}
+	if macroFact.Ticker != "MACRO" {
+		t.Fatalf("expected macro fact ticker MACRO, got %q", macroFact.Ticker)
+	}
+}
+
+func TestAgentRun_InjectsCalibrationOverconfidenceWarning(t *testing.T) {
+	store, err := NewMemoryStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewMemoryStore: %v", err)
+	}
+	for i := 0; i < 2; i++ {
+		ep, err := store.RecordEpisode(Episode{
+			Ticker:          "MSFT",
+			Timestamp:       time.Now().UTC().Add(-48 * time.Hour),
+			Rating:          "BUY",
+			Conviction:      "High",
+			PriceAtAnalysis: 400.0,
+		})
+		if err != nil {
+			t.Fatalf("RecordEpisode: %v", err)
+		}
+		if err := store.UpdateEpisodeOutcome(ep.ID, time.Now().UTC(), 350.0, -12.5, "miss"); err != nil {
+			t.Fatalf("UpdateEpisodeOutcome: %v", err)
+		}
+	}
+
+	var capturedPrompt string
+	agent := NewAgent(AgentConfig{
+		MemoryStore:      store,
+		MaxSteps:         5,
+		ToolTimeout:      5 * time.Second,
+		EnableReflection: false,
+	})
+	agent.createInter = func(ctx context.Context, req operations.CreateInteractionRequest, opts ...operations.Option) (*operations.CreateInteractionResponse, error) {
+		if req.Body.CreateModelInteraction.Input != nil && req.Body.CreateModelInteraction.Input.Str != nil {
+			capturedPrompt = *req.Body.CreateModelInteraction.Input.Str
+		}
+		return textInteractionResponse("cal-1", sampleCompleteReport), nil
+	}
+
+	if _, err := agent.Run(context.Background(), "AAPL", "Analyze AAPL"); err != nil {
+		t.Fatalf("Agent.Run error: %v", err)
+	}
+	if !strings.Contains(capturedPrompt, "Self-Calibration Snapshot") || !strings.Contains(capturedPrompt, "Overconfidence warning on: High") {
+		t.Fatalf("expected calibration snapshot & High overconfidence warning in prompt, got:\n%s", capturedPrompt)
+	}
 }
 
 func TestMemoryToolsCrossTickerRecall(t *testing.T) {
@@ -526,6 +594,9 @@ func TestAgentRun_MultiModelTwoPhaseRouting(t *testing.T) {
 	}
 	if !strings.Contains(calls[2].prompt, "DOSSIER: AAPL") {
 		t.Errorf("expected Phase 2 synthesis prompt to include Phase 1 dossier, got %q", calls[2].prompt)
+	}
+	if !strings.Contains(calls[2].prompt, "Phase 1 has already gathered tool data") {
+		t.Errorf("expected Phase 2 synthesis directive in prompt, got %q", calls[2].prompt)
 	}
 	if calls[3].model != "gemini-2.5-pro" || calls[3].prevID == nil || *calls[3].prevID != "p2-1" {
 		t.Errorf("expected Phase 3 revision on gemini-2.5-pro chaining from p2-1, got model=%q prevID=%v", calls[3].model, calls[3].prevID)

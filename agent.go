@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -163,6 +164,13 @@ func (a *Agent) Run(ctx context.Context, ticker, prompt string) (string, error) 
 		var rawCtx string
 		rawCtx, appliedLessonIDs = a.cfg.MemoryStore.FormatContextForPromptWithIDs(normTicker, prompt, nil, nil)
 		memCtx = strings.TrimSpace(rawCtx)
+		if calCtx := buildCalibrationContext(a.cfg.MemoryStore); calCtx != "" {
+			if memCtx != "" {
+				memCtx += "\n" + calCtx
+			} else {
+				memCtx = calCtx
+			}
+		}
 		for _, lid := range appliedLessonIDs {
 			_ = a.cfg.MemoryStore.IncrementLessonApplied(lid)
 		}
@@ -293,9 +301,39 @@ func (a *Agent) Run(ctx context.Context, ticker, prompt string) (string, error) 
 	return draft, nil
 }
 
+func buildCalibrationContext(store *MemoryStore) string {
+	if store == nil {
+		return ""
+	}
+	episodes := store.ListEpisodes("")
+	overallHitRate, brierScore, _, byConv := ComputeCalibrationReportStats(episodes)
+	evalCount := 0
+	for _, cs := range byConv {
+		evalCount += cs.Total
+	}
+	if evalCount < 2 {
+		return ""
+	}
+	var overconfident []string
+	for tier, cs := range byConv {
+		if cs.Total > 0 && cs.ImpliedProb-cs.HitRate > 0.20 {
+			overconfident = append(overconfident, fmt.Sprintf("%s (implied %.0f%% vs actual %.0f%% across %d calls)",
+				tier, cs.ImpliedProb*100, cs.HitRate*100, cs.Total))
+		}
+	}
+	sort.Strings(overconfident)
+	line := fmt.Sprintf("Self-Calibration Snapshot (%d evaluated calls): hit rate %.0f%%, Brier score %.3f.",
+		evalCount, overallHitRate*100, brierScore)
+	if len(overconfident) > 0 {
+		line += " Overconfidence warning on: " + strings.Join(overconfident, "; ") + ". Calibrate conviction conservatively."
+	}
+	return line
+}
+
 func buildSynthesisPrompt(originalPrompt, memCtx string, ledger EvidenceLedger, dossier string) string {
 	var b strings.Builder
 	b.WriteString(originalPrompt)
+	b.WriteString("\n\n### Synthesis Directive\nPhase 1 has already gathered tool data into the Grounded Tool Evidence Ledger and Research Dossier below. Synthesize the final 6-section report directly from these verified facts and ONLY call tools if a critical figure is missing or unverified.")
 	if memCtx != "" {
 		b.WriteString("\n\n### Relevant Memory & Past Lessons\n")
 		b.WriteString(memCtx)

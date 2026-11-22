@@ -488,3 +488,72 @@ func TestExtractThesisSnapshot_SkipsMarketCapMagnitudesAndExtractsHeadingTicker(
 		t.Errorf("expected price 215.40 (skipping $3.48T and $391B), got %.2f", snap.Price)
 	}
 }
+
+func TestReviewPastOutcomes_MultiHorizonCheckpointsAndConsolidation(t *testing.T) {
+	store, err := NewMemoryStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewMemoryStore: %v", err)
+	}
+
+	// Seed an episode 10 days old (already evaluated at day 2, now due for 7d checkpoint)
+	ep, err := store.RecordEpisode(Episode{
+		Ticker:           "AAPL",
+		Timestamp:        time.Now().UTC().Add(-10 * 24 * time.Hour),
+		Rating:           "BUY",
+		Conviction:       "High",
+		PriceAtAnalysis:  200.0,
+		BenchmarkTicker:  "SPY",
+		BenchmarkPriceAt: 500.0,
+		AnnualizedVolAt:  20.0,
+	})
+	if err != nil {
+		t.Fatalf("RecordEpisode: %v", err)
+	}
+	if err := store.UpdateEpisodeOutcome(ep.ID, time.Now().UTC().Add(-8*24*time.Hour), 205.0, 2.5, "hit"); err != nil {
+		t.Fatalf("UpdateEpisodeOutcome: %v", err)
+	}
+
+	// Seed opposing polarity lessons to verify ConsolidateLessons runs during ReviewPastOutcomes
+	if _, err := store.AddLesson(ProceduralLesson{
+		Scope:      "global",
+		Rule:       "Always buy high-beta neocloud breakouts before earnings.",
+		Confidence: 0.45,
+		Source:     "outcome",
+	}); err != nil {
+		t.Fatalf("AddLesson 1: %v", err)
+	}
+	if _, err := store.AddLesson(ProceduralLesson{
+		Scope:      "global",
+		Rule:       "Avoid buying high-beta neocloud breakouts before earnings.",
+		Confidence: 0.85,
+		Source:     "outcome",
+	}); err != nil {
+		t.Fatalf("AddLesson 2: %v", err)
+	}
+
+	fetcher := func(ctx context.Context, ticker string) (float64, error) {
+		if ticker == "SPY" {
+			return 510.0, nil // +2%
+		}
+		return 220.0, nil // +10% (+8% alpha)
+	}
+
+	report, err := reviewPastOutcomesWithFetcher(context.Background(), store, 24*time.Hour, time.Now().UTC(), fetcher)
+	if err != nil {
+		t.Fatalf("reviewPastOutcomesWithFetcher: %v", err)
+	}
+	if report.CheckpointsRecorded < 1 {
+		t.Fatalf("expected at least 1 multi-horizon checkpoint (7d) recorded, got %+v", report)
+	}
+	updated := store.ListEpisodes("AAPL")
+	if len(updated) != 1 || len(updated[0].Checkpoints) == 0 {
+		t.Fatalf("expected 7d checkpoint persisted on episode, got %+v", updated)
+	}
+	if _, ok := updated[0].Checkpoints["7d"]; !ok {
+		t.Fatalf("expected '7d' checkpoint key, got %+v", updated[0].Checkpoints)
+	}
+	if report.LessonsMerged+report.LessonsDeprecated < 1 {
+		t.Fatalf("expected sleep-time consolidation to merge/deprecate overlapping lessons, got merged=%d deprecated=%d",
+			report.LessonsMerged, report.LessonsDeprecated)
+	}
+}

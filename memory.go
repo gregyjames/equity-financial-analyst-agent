@@ -52,46 +52,59 @@ var stopWords = map[string]struct{}{
 	"that": {}, "this": {}, "it": {}, "its": {}, "into": {}, "over": {},
 }
 
+// OutcomeCheckpoint records an evaluation snapshot at a specific time horizon (e.g., "7d", "30d", "90d").
+type OutcomeCheckpoint struct {
+	EvaluatedAt         time.Time `json:"evaluated_at"`
+	EvaluatedPrice      float64   `json:"evaluated_price"`
+	ActualReturnPct     float64   `json:"actual_return_pct"`
+	EvaluatedBenchPrice *float64  `json:"evaluated_bench_price,omitempty"`
+	ExcessReturnPct     *float64  `json:"excess_return_pct,omitempty"`
+	OutcomeStatus       string    `json:"outcome_status"` // hit, miss, neutral
+}
+
 // Episode records a single historical stock analysis and its optional outcome evaluation.
 type Episode struct {
-	ID                  string     `json:"id"`
-	Ticker              string     `json:"ticker"`
-	Timestamp           time.Time  `json:"timestamp"`
-	Rating              string     `json:"rating"`     // BUY, HOLD, SELL
-	Conviction          string     `json:"conviction"` // High, Medium, Low
-	PriceAtAnalysis     float64    `json:"price_at_analysis"`
-	ThesisSummary       string     `json:"thesis_summary"`
-	Sector              string     `json:"sector,omitempty"`
-	Tags                []string   `json:"tags,omitempty"`
-	RelatedTickers      []string   `json:"related_tickers,omitempty"`
-	Catalysts           []string   `json:"catalysts,omitempty"`
-	RiskTriggers        []string   `json:"risk_triggers,omitempty"`
-	BenchmarkTicker     string     `json:"benchmark_ticker,omitempty"`
-	BenchmarkPriceAt    float64    `json:"benchmark_price_at,omitempty"`
-	EvaluatedBenchPrice *float64   `json:"evaluated_bench_price,omitempty"`
-	ExcessReturnPct     *float64   `json:"excess_return_pct,omitempty"`
-	AnnualizedVolAt     float64    `json:"annualized_vol_at,omitempty"`
-	AppliedLessonIDs    []string   `json:"applied_lesson_ids,omitempty"`
-	EvaluatedAt         *time.Time `json:"evaluated_at,omitempty"`
-	EvaluatedPrice      *float64   `json:"evaluated_price,omitempty"`
-	ActualReturnPct     *float64   `json:"actual_return_pct,omitempty"`
-	OutcomeStatus       string     `json:"outcome_status,omitempty"` // hit, miss, neutral
+	ID                  string                       `json:"id"`
+	Ticker              string                       `json:"ticker"`
+	Timestamp           time.Time                    `json:"timestamp"`
+	Rating              string                       `json:"rating"`     // BUY, HOLD, SELL
+	Conviction          string                       `json:"conviction"` // High, Medium, Low
+	PriceAtAnalysis     float64                      `json:"price_at_analysis"`
+	ThesisSummary       string                       `json:"thesis_summary"`
+	Sector              string                       `json:"sector,omitempty"`
+	Tags                []string                     `json:"tags,omitempty"`
+	RelatedTickers      []string                     `json:"related_tickers,omitempty"`
+	Catalysts           []string                     `json:"catalysts,omitempty"`
+	RiskTriggers        []string                     `json:"risk_triggers,omitempty"`
+	BenchmarkTicker     string                       `json:"benchmark_ticker,omitempty"`
+	BenchmarkPriceAt    float64                      `json:"benchmark_price_at,omitempty"`
+	EvaluatedBenchPrice *float64                     `json:"evaluated_bench_price,omitempty"`
+	ExcessReturnPct     *float64                     `json:"excess_return_pct,omitempty"`
+	AnnualizedVolAt     float64                      `json:"annualized_vol_at,omitempty"`
+	AppliedLessonIDs    []string                     `json:"applied_lesson_ids,omitempty"`
+	EvaluatedAt         *time.Time                   `json:"evaluated_at,omitempty"`
+	EvaluatedPrice      *float64                     `json:"evaluated_price,omitempty"`
+	ActualReturnPct     *float64                     `json:"actual_return_pct,omitempty"`
+	OutcomeStatus       string                       `json:"outcome_status,omitempty"` // hit, miss, neutral
+	Checkpoints         map[string]OutcomeCheckpoint `json:"checkpoints,omitempty"`
 }
 
 // SemanticFact stores durable company, moat, risk, valuation, catalyst, or macro knowledge
 // with A-MEM style bidirectional associative links.
 type SemanticFact struct {
-	ID          string    `json:"id"`
-	Ticker      string    `json:"ticker"`
-	Category    string    `json:"category"` // moat, risk, valuation, catalyst, macro
-	Content     string    `json:"content"`
-	Tags        []string  `json:"tags,omitempty"`
-	LinkedIDs   []string  `json:"linked_ids,omitempty"`
-	Confidence  float64   `json:"confidence"`
-	Importance  float64   `json:"importance"`
-	CreatedAt   time.Time `json:"created_at"`
-	UpdatedAt   time.Time `json:"updated_at"`
-	AccessCount int       `json:"access_count"`
+	ID           string     `json:"id"`
+	Ticker       string     `json:"ticker"`
+	Category     string     `json:"category"` // moat, risk, valuation, catalyst, macro
+	Content      string     `json:"content"`
+	Tags         []string   `json:"tags,omitempty"`
+	LinkedIDs    []string   `json:"linked_ids,omitempty"`
+	Confidence   float64    `json:"confidence"`
+	Importance   float64    `json:"importance"`
+	CreatedAt    time.Time  `json:"created_at"`
+	UpdatedAt    time.Time  `json:"updated_at"`
+	AccessCount  int        `json:"access_count"`
+	ValidUntil   *time.Time `json:"valid_until,omitempty"`
+	SupersededBy string     `json:"superseded_by,omitempty"`
 }
 
 // ProceduralLesson stores a distilled analytical rule or heuristic from self-improvement loops.
@@ -343,6 +356,110 @@ func (s *MemoryStore) UpdateEpisodeOutcomeDetailed(episodeID string, evaluatedAt
 	return nil
 }
 
+// ListEpisodesDueForHorizon returns episodes that do not yet have a recorded checkpoint for horizon
+// and are at least minAge old, sorted oldest first.
+func (s *MemoryStore) ListEpisodesDueForHorizon(horizon string, minAge time.Duration) []Episode {
+	normHorizon := strings.ToLower(strings.TrimSpace(horizon))
+	if normHorizon == "" {
+		return s.ListPendingEpisodes(minAge)
+	}
+
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	now := s.now()
+	var due []Episode
+	for _, ep := range s.episodes {
+		if ep.Checkpoints != nil {
+			if _, ok := ep.Checkpoints[normHorizon]; ok {
+				continue
+			}
+		}
+		if minAge > 0 && now.Sub(ep.Timestamp) < minAge {
+			continue
+		}
+		due = append(due, cloneEpisode(ep))
+	}
+
+	sort.Slice(due, func(i, j int) bool {
+		if !due[i].Timestamp.Equal(due[j].Timestamp) {
+			return due[i].Timestamp.Before(due[j].Timestamp)
+		}
+		return due[i].ID < due[j].ID
+	})
+	return due
+}
+
+// RecordEpisodeCheckpoint stores a multi-horizon evaluation checkpoint on an episode
+// and updates the episode's latest evaluation summary fields.
+func (s *MemoryStore) RecordEpisodeCheckpoint(episodeID, horizon string, cp OutcomeCheckpoint) error {
+	id := strings.TrimSpace(episodeID)
+	if id == "" {
+		return errors.New("episode id is required")
+	}
+	normHorizon := strings.ToLower(strings.TrimSpace(horizon))
+	if normHorizon == "" {
+		return errors.New("horizon is required")
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	idx := -1
+	for i := range s.episodes {
+		if s.episodes[i].ID == id {
+			idx = i
+			break
+		}
+	}
+	if idx == -1 {
+		return fmt.Errorf("episode %q not found", id)
+	}
+
+	prev := cloneEpisode(s.episodes[idx])
+	if cp.EvaluatedAt.IsZero() {
+		cp.EvaluatedAt = s.now()
+	} else {
+		cp.EvaluatedAt = cp.EvaluatedAt.UTC()
+	}
+	cp.OutcomeStatus = strings.ToLower(strings.TrimSpace(cp.OutcomeStatus))
+	if cp.EvaluatedBenchPrice != nil {
+		bp := *cp.EvaluatedBenchPrice
+		cp.EvaluatedBenchPrice = &bp
+	}
+	if cp.ExcessReturnPct != nil {
+		ex := *cp.ExcessReturnPct
+		cp.ExcessReturnPct = &ex
+	}
+
+	if s.episodes[idx].Checkpoints == nil {
+		s.episodes[idx].Checkpoints = make(map[string]OutcomeCheckpoint)
+	}
+	s.episodes[idx].Checkpoints[normHorizon] = cp
+
+	evalAt := cp.EvaluatedAt
+	evalPrice := cp.EvaluatedPrice
+	retPct := cp.ActualReturnPct
+	s.episodes[idx].EvaluatedAt = &evalAt
+	s.episodes[idx].EvaluatedPrice = &evalPrice
+	s.episodes[idx].ActualReturnPct = &retPct
+	if cp.EvaluatedBenchPrice != nil {
+		bp := *cp.EvaluatedBenchPrice
+		s.episodes[idx].EvaluatedBenchPrice = &bp
+	}
+	if cp.ExcessReturnPct != nil {
+		ex := *cp.ExcessReturnPct
+		s.episodes[idx].ExcessReturnPct = &ex
+	}
+	s.episodes[idx].OutcomeStatus = cp.OutcomeStatus
+
+	if err := s.persistEpisodesLocked(); err != nil {
+		s.episodes[idx] = prev
+		return err
+	}
+	return nil
+}
+
 // UpsertFact inserts or deduplicates a SemanticFact, automatically discovering A-MEM associative links.
 func (s *MemoryStore) UpsertFact(fact SemanticFact) (SemanticFact, error) {
 	content := strings.TrimSpace(fact.Content)
@@ -367,15 +484,18 @@ func (s *MemoryStore) UpsertFact(fact SemanticFact) (SemanticFact, error) {
 	now := s.now()
 	newTokens := tokenize(fact.Content)
 
-	// Deduplicate against existing facts with the same ticker and category.
+	// Deduplicate against existing active (non-superseded) facts with the same ticker and category.
 	for i := range s.facts {
 		existing := &s.facts[i]
+		if existing.SupersededBy != "" || existing.ValidUntil != nil {
+			continue
+		}
 		if existing.Ticker != fact.Ticker || existing.Category != fact.Category {
 			continue
 		}
 		if strings.EqualFold(existing.Content, fact.Content) || jaccardSimilarity(newTokens, tokenize(existing.Content)) >= 0.80 {
 			prev := cloneFact(*existing)
-			if len(fact.Content) > len(existing.Content) {
+			if fact.Confidence >= existing.Confidence || len(fact.Content) > len(existing.Content) {
 				existing.Content = fact.Content
 			}
 			existing.Tags = dedupeStrings(append(existing.Tags, fact.Tags...), normalizeTag)
@@ -443,6 +563,88 @@ func (s *MemoryStore) UpsertFact(fact SemanticFact) (SemanticFact, error) {
 		return SemanticFact{}, err
 	}
 	return cloneFact(fact), nil
+}
+
+// SupersedeFact marks an existing SemanticFact as bi-temporally superseded and inserts its replacement.
+func (s *MemoryStore) SupersedeFact(oldID string, replacement SemanticFact) (SemanticFact, error) {
+	id := strings.TrimSpace(oldID)
+	if id == "" {
+		return SemanticFact{}, errors.New("old fact id is required")
+	}
+	content := strings.TrimSpace(replacement.Content)
+	if content == "" {
+		return SemanticFact{}, errors.New("replacement fact content is required")
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	oldIdx := -1
+	for i := range s.facts {
+		if s.facts[i].ID == id {
+			oldIdx = i
+			break
+		}
+	}
+	if oldIdx == -1 {
+		return SemanticFact{}, fmt.Errorf("fact %q not found", id)
+	}
+
+	oldPrev := cloneFact(s.facts[oldIdx])
+	now := s.now()
+
+	replacement.Content = content
+	if strings.TrimSpace(replacement.Ticker) == "" {
+		replacement.Ticker = oldPrev.Ticker
+	} else {
+		replacement.Ticker = normalizeTicker(replacement.Ticker)
+	}
+	if strings.TrimSpace(replacement.Category) == "" {
+		replacement.Category = oldPrev.Category
+	} else {
+		replacement.Category = strings.ToLower(strings.TrimSpace(replacement.Category))
+	}
+	replacement.Tags = dedupeStrings(replacement.Tags, normalizeTag)
+	if len(replacement.Tags) == 0 && len(oldPrev.Tags) > 0 {
+		replacement.Tags = append([]string(nil), oldPrev.Tags...)
+	}
+	replacement.LinkedIDs = dedupeStrings(replacement.LinkedIDs, strings.TrimSpace)
+	replacement.Confidence = clampUnitDefault(replacement.Confidence, 0.75)
+	replacement.Importance = clampUnitDefault(replacement.Importance, math.Max(0.5, oldPrev.Importance))
+	if strings.TrimSpace(replacement.ID) == "" {
+		replacement.ID = generateID("fact")
+	}
+	if replacement.CreatedAt.IsZero() {
+		replacement.CreatedAt = now
+	} else {
+		replacement.CreatedAt = replacement.CreatedAt.UTC()
+	}
+	replacement.UpdatedAt = now
+	replacement.ValidUntil = nil
+	replacement.SupersededBy = ""
+
+	s.facts[oldIdx].ValidUntil = &now
+	s.facts[oldIdx].SupersededBy = replacement.ID
+	s.facts[oldIdx].UpdatedAt = now
+
+	newTokens := tokenize(replacement.Content)
+	linkedIndices := s.discoverFactLinksLocked(replacement, newTokens)
+	for _, idx := range linkedIndices {
+		target := &s.facts[idx]
+		replacement.LinkedIDs = addUniqueString(replacement.LinkedIDs, target.ID)
+		target.LinkedIDs = addUniqueString(target.LinkedIDs, replacement.ID)
+	}
+
+	s.facts = append(s.facts, cloneFact(replacement))
+	if err := s.persistFactsLocked(); err != nil {
+		s.facts = s.facts[:len(s.facts)-1]
+		s.facts[oldIdx] = oldPrev
+		for _, idx := range linkedIndices {
+			s.facts[idx].LinkedIDs = removeString(s.facts[idx].LinkedIDs, replacement.ID)
+		}
+		return SemanticFact{}, err
+	}
+	return cloneFact(replacement), nil
 }
 
 // LinkFacts creates a bidirectional A-MEM associative link between two existing SemanticFacts.
@@ -695,6 +897,141 @@ func (s *MemoryStore) RecordLessonOutcome(lessonID string, helpful bool) error {
 	return fmt.Errorf("lesson %q not found", id)
 }
 
+var (
+	negativePolarityWords = map[string]struct{}{
+		"avoid": {}, "never": {}, "reduce": {}, "sell": {}, "trim": {}, "halt": {}, "skip": {}, "reject": {},
+	}
+	positivePolarityWords = map[string]struct{}{
+		"prefer": {}, "always": {}, "increase": {}, "buy": {}, "add": {}, "accumulate": {}, "prioritize": {}, "require": {},
+	}
+)
+
+func lessonPriorityScore(l ProceduralLesson) float64 {
+	u := float64(l.HelpfulCount+1) / float64(l.HelpfulCount+l.HarmfulCount+2)
+	srcBonus := 0.0
+	switch l.Source {
+	case "outcome":
+		srcBonus = 0.2
+	case "manual":
+		srcBonus = 0.1
+	}
+	return l.Confidence*u + srcBonus
+}
+
+func lessonPolarityAndTopics(rule string) (neg bool, pos bool, topics map[string]struct{}) {
+	raw := tokenize(rule)
+	topics = make(map[string]struct{}, len(raw))
+	for tok := range raw {
+		if _, ok := negativePolarityWords[tok]; ok {
+			neg = true
+			continue
+		}
+		if _, ok := positivePolarityWords[tok]; ok {
+			pos = true
+			continue
+		}
+		topics[tok] = struct{}{}
+	}
+	return neg, pos, topics
+}
+
+// ConsolidateLessons performs sleep-time lesson maintenance: merges overlapping active rules
+// (Jaccard >= 0.60 in the same scope) and deprecates lower-utility opposing polarity rules.
+func (s *MemoryStore) ConsolidateLessons() (merged, deprecated int, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if len(s.lessons) < 2 {
+		return 0, 0, nil
+	}
+
+	prev := make([]ProceduralLesson, len(s.lessons))
+	copy(prev, s.lessons)
+
+	// Pass 1: Merge moderately overlapping rules (Jaccard >= 0.60) in the same scope.
+	for i := 0; i < len(s.lessons); i++ {
+		if s.lessons[i].Deprecated {
+			continue
+		}
+		tokI := tokenize(s.lessons[i].Rule)
+		for j := i + 1; j < len(s.lessons); j++ {
+			if s.lessons[j].Deprecated || s.lessons[i].Scope != s.lessons[j].Scope {
+				continue
+			}
+			if jaccardSimilarity(tokI, tokenize(s.lessons[j].Rule)) < 0.60 {
+				continue
+			}
+
+			keepIdx, dropIdx := i, j
+			if lessonPriorityScore(s.lessons[j]) > lessonPriorityScore(s.lessons[i]) {
+				keepIdx, dropIdx = j, i
+			}
+
+			keeper := &s.lessons[keepIdx]
+			dropped := &s.lessons[dropIdx]
+			if len(dropped.Rationale) > len(keeper.Rationale) {
+				keeper.Rationale = dropped.Rationale
+			}
+			keeper.HelpfulCount += dropped.HelpfulCount
+			keeper.HarmfulCount += dropped.HarmfulCount
+			keeper.TimesApplied += dropped.TimesApplied
+			if dropped.Source == "outcome" {
+				keeper.Source = "outcome"
+			}
+			keeper.Confidence = math.Min(1.0, math.Max(keeper.Confidence, dropped.Confidence)+0.05)
+			if keeper.Source == "critique" && keeper.Confidence > 0.45 {
+				keeper.Confidence = 0.45
+			}
+			dropped.Deprecated = true
+			merged++
+
+			if keepIdx == j {
+				// i was deprecated; stop comparing i against remaining lessons.
+				break
+			}
+		}
+	}
+
+	// Pass 2: Detect opposing polarity rules in the same scope with topic overlap >= 0.40.
+	for i := 0; i < len(s.lessons); i++ {
+		if s.lessons[i].Deprecated {
+			continue
+		}
+		negI, posI, topI := lessonPolarityAndTopics(s.lessons[i].Rule)
+		if negI == posI {
+			continue
+		}
+		for j := i + 1; j < len(s.lessons); j++ {
+			if s.lessons[j].Deprecated || s.lessons[i].Scope != s.lessons[j].Scope {
+				continue
+			}
+			negJ, posJ, topJ := lessonPolarityAndTopics(s.lessons[j].Rule)
+			if negJ == posJ || negI == negJ {
+				continue
+			}
+			if jaccardSimilarity(topI, topJ) < 0.40 {
+				continue
+			}
+
+			if lessonPriorityScore(s.lessons[j]) > lessonPriorityScore(s.lessons[i]) {
+				s.lessons[i].Deprecated = true
+				deprecated++
+				break
+			}
+			s.lessons[j].Deprecated = true
+			deprecated++
+		}
+	}
+
+	if merged > 0 || deprecated > 0 {
+		if err := s.persistLessonsLocked(); err != nil {
+			s.lessons = prev
+			return 0, 0, err
+		}
+	}
+	return merged, deprecated, nil
+}
+
 // Recall performs hybrid multi-tier retrieval combining lexical overlap, ticker/peer/tag match,
 // importance/confidence, temporal decay, and A-MEM 1-hop associative linking.
 func (s *MemoryStore) Recall(q RecallQuery) RecallResult {
@@ -754,10 +1091,19 @@ func (s *MemoryStore) Recall(q RecallQuery) RecallResult {
 			tickerScore = 0.28
 		}
 		recency := temporalDecay(now.Sub(ep.Timestamp), episodeHalfLifeDay)
-		score := tickerScore + 0.15*tMatch + 0.25*lex + 0.15*recency
-		if normTicker == "" && len(qTokens) == 0 && len(qTags) == 0 && len(relatedSet) == 0 {
-			score = 0.25 * recency
+		convWeight := episodeConvictionWeight(ep.Conviction)
+		missBoost := 0.0
+		if ep.OutcomeStatus == "miss" {
+			missBoost = 0.10
 		}
+		score := tickerScore + 0.12*tMatch + 0.25*lex + 0.13*recency + 0.10*convWeight + missBoost
+		if len(qTokens) == 0 {
+			score = math.Min(1.0, (score-0.25*lex)/0.75)
+		}
+		if normTicker == "" && len(qTokens) == 0 && len(qTags) == 0 && len(relatedSet) == 0 {
+			score = math.Min(1.0, 0.40*recency+0.35*convWeight+missBoost)
+		}
+		score = math.Min(1.0, score)
 		res.Episodes = append(res.Episodes, ScoredEpisode{
 			Episode: cloneEpisode(ep),
 			Score:   score,
@@ -781,6 +1127,9 @@ func (s *MemoryStore) Recall(q RecallQuery) RecallResult {
 	factIdxByID := make(map[string]int, len(s.facts))
 	for i, f := range s.facts {
 		factIdxByID[f.ID] = i
+		if f.SupersededBy != "" || f.ValidUntil != nil {
+			continue
+		}
 		fText := strings.Join([]string{f.Ticker, f.Category, f.Content, strings.Join(f.Tags, " ")}, " ")
 		lex := lexicalScore(qTokens, tokenize(fText))
 		tMatch := tagMatchScore(qTags, f.Tags)
@@ -807,6 +1156,9 @@ func (s *MemoryStore) Recall(q RecallQuery) RecallResult {
 		impAccess := 0.7*impConf + 0.3*accessNorm
 		recency := temporalDecay(now.Sub(f.UpdatedAt), factHalfLifeDays(f.Category))
 		score := tickerScore + 0.20*tMatch + 0.25*lex + 0.10*impAccess + 0.10*recency
+		if len(qTokens) == 0 {
+			score = math.Min(1.0, score/0.75)
+		}
 		factScores[f.ID] = score
 	}
 
@@ -833,8 +1185,14 @@ func (s *MemoryStore) Recall(q RecallQuery) RecallResult {
 				f := s.facts[idx]
 				boost := 0.25 * seed.score
 				for _, linkedID := range f.LinkedIDs {
-					if _, exists := factIdxByID[linkedID]; exists && boost > boostByID[linkedID] {
-						boostByID[linkedID] = boost
+					if lIdx, exists := factIdxByID[linkedID]; exists {
+						lf := s.facts[lIdx]
+						if lf.SupersededBy != "" || lf.ValidUntil != nil {
+							continue
+						}
+						if boost > boostByID[linkedID] {
+							boostByID[linkedID] = boost
+						}
 					}
 				}
 			}
@@ -913,6 +1271,9 @@ func (s *MemoryStore) Recall(q RecallQuery) RecallResult {
 		confUsage := 0.5*l.Confidence + 0.3*utility + 0.2*usage
 		recency := temporalDecay(now.Sub(l.CreatedAt), lessonHalfLifeDay)
 		score := scopeScore + 0.25*lex + 0.25*confUsage + 0.10*recency
+		if len(qTokens) == 0 {
+			score = math.Min(1.0, score/0.75)
+		}
 
 		res.Lessons = append(res.Lessons, ScoredLesson{
 			Lesson: l,
@@ -980,7 +1341,11 @@ func (s *MemoryStore) FormatContextForPromptWithIDs(ticker, query string, relate
 			ep := se.Episode
 			outcome := "pending"
 			if ep.OutcomeStatus != "" && ep.ActualReturnPct != nil {
-				outcome = fmt.Sprintf("%s (%+.2f%%)", ep.OutcomeStatus, *ep.ActualReturnPct)
+				if ep.ExcessReturnPct != nil {
+					outcome = fmt.Sprintf("%s (%+.2f%%, alpha %+.2f%%)", ep.OutcomeStatus, *ep.ActualReturnPct, *ep.ExcessReturnPct)
+				} else {
+					outcome = fmt.Sprintf("%s (%+.2f%%)", ep.OutcomeStatus, *ep.ActualReturnPct)
+				}
 			} else if ep.OutcomeStatus != "" {
 				outcome = ep.OutcomeStatus
 			}
@@ -1118,6 +1483,9 @@ func (s *MemoryStore) discoverFactLinksLocked(fact SemanticFact, newTokens map[s
 	factTagSet := toSet(fact.Tags)
 
 	for i, existing := range s.facts {
+		if existing.SupersededBy != "" || existing.ValidUntil != nil {
+			continue
+		}
 		score := 0.0
 		sameTicker := fact.Ticker != "" && existing.Ticker == fact.Ticker
 		if sameTicker {
@@ -1405,6 +1773,21 @@ func toSet(items []string) map[string]struct{} {
 	return set
 }
 
+func episodeConvictionWeight(conviction string) float64 {
+	switch strings.ToLower(strings.TrimSpace(conviction)) {
+	case "high":
+		return 0.90
+	case "medium-high":
+		return 0.78
+	case "medium":
+		return 0.65
+	case "low":
+		return 0.40
+	default:
+		return 0.60
+	}
+}
+
 func cloneEpisode(ep Episode) Episode {
 	cp := ep
 	if ep.Tags != nil {
@@ -1442,6 +1825,20 @@ func cloneEpisode(ep Episode) Episode {
 		r := *ep.ActualReturnPct
 		cp.ActualReturnPct = &r
 	}
+	if ep.Checkpoints != nil {
+		cp.Checkpoints = make(map[string]OutcomeCheckpoint, len(ep.Checkpoints))
+		for k, v := range ep.Checkpoints {
+			if v.EvaluatedBenchPrice != nil {
+				bp := *v.EvaluatedBenchPrice
+				v.EvaluatedBenchPrice = &bp
+			}
+			if v.ExcessReturnPct != nil {
+				ex := *v.ExcessReturnPct
+				v.ExcessReturnPct = &ex
+			}
+			cp.Checkpoints[k] = v
+		}
+	}
 	return cp
 }
 
@@ -1452,6 +1849,10 @@ func cloneFact(f SemanticFact) SemanticFact {
 	}
 	if f.LinkedIDs != nil {
 		cp.LinkedIDs = append([]string(nil), f.LinkedIDs...)
+	}
+	if f.ValidUntil != nil {
+		t := *f.ValidUntil
+		cp.ValidUntil = &t
 	}
 	return cp
 }
