@@ -610,15 +610,16 @@ func (e *evidenceCollector) record(toolName string, args map[string]any, output 
 				}
 			}
 			regime := vol.VolatilityRegime
+			var hmmNote string
 			if vol.HMMRegime != "" {
-				regime = vol.HMMRegime
+				hmmNote = fmt.Sprintf(", hmm_rel=%s", vol.HMMRegime)
 			}
 			var garchNote string
 			if vol.GarchVolAnnualizedPct != nil && *vol.GarchVolAnnualizedPct > 0 {
 				garchNote = fmt.Sprintf(", garch_vol=%.2f%%", *vol.GarchVolAnnualizedPct)
 			}
-			e.appendEntryLocked(fmt.Sprintf("%s(%s): close=%.2f, vol_pct=%.2f%%%s, max_dd=%.2f%%, regime=%s, trend=%s",
-				toolName, vol.Ticker, vol.LatestClose, annVol, garchNote, vol.MaxDrawdownPct, regime, vol.TrendSignal))
+			e.appendEntryLocked(fmt.Sprintf("%s(%s): close=%.2f, vol_pct=%.2f%%%s, max_dd=%.2f%%, regime=%s%s, trend=%s",
+				toolName, vol.Ticker, vol.LatestClose, annVol, garchNote, vol.MaxDrawdownPct, regime, hmmNote, vol.TrendSignal))
 			return
 		}
 	case "get_stock_snapshot":
