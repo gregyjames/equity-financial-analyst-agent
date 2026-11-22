@@ -450,12 +450,38 @@ func TestOutcomeAlphaVolScaledAndBrierCalibration(t *testing.T) {
 
 func TestFeedbackParseCausalPostMortemJSON(t *testing.T) {
 	ep := Episode{ID: "ep_1", Ticker: "CRWV", Rating: "BUY"}
-	raw := "```json\n{\"failure_mode\": \"macro_beta\", \"rule\": \"Scale down leveraged neoclouds when 10Y yields spike.\", \"rationale\": \"Rate spike compressed multiples.\", \"scope\": \"neocloud\"}\n```"
-	lesson := parseCausalPostMortemJSON(raw, ep)
+	raw := "```json\n{\"failure_mode\": \"macro_beta\", \"rule\": \"Scale down leveraged neoclouds when 10Y yields spike.\", \"rationale\": \"Rate spike compressed multiples.\", \"scope\": \"Sector: Neocloud\"}\n```"
+	fixedNow := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
+	lesson := parseCausalPostMortemJSON(raw, ep, fixedNow)
 	if lesson == nil {
 		t.Fatalf("expected non-nil ProceduralLesson")
 	}
-	if lesson.Source != "outcome" || lesson.Scope != "neocloud" || !strings.Contains(lesson.Rationale, "macro_beta") {
+	if lesson.Source != "outcome" || lesson.Scope != "sector:neocloud" || !strings.Contains(lesson.Rationale, "macro_beta") || !lesson.CreatedAt.Equal(fixedNow) {
 		t.Fatalf("unexpected parsed causal post-mortem lesson: %+v", lesson)
+	}
+}
+
+func TestDistillOutcomeLesson_UsesExcessAlpha(t *testing.T) {
+	ep := Episode{ID: "ep_alpha", Ticker: "AAPL", Rating: "BUY", PriceAtAnalysis: 200.0}
+	// Raw return is +3.0% (positive!), but excess alpha is -9.0% vs SPY (+12%).
+	excess := -9.0
+	fixedNow := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
+	lesson := distillOutcomeLesson(ep, 3.0, &excess, "miss", fixedNow)
+	if lesson == nil {
+		t.Fatal("expected outcome lesson to be distilled for -9.0% excess alpha miss")
+	}
+	if !strings.Contains(lesson.Rule, "-9.00% excess alpha") || !lesson.CreatedAt.Equal(fixedNow) {
+		t.Fatalf("unexpected excess alpha lesson: %+v", lesson)
+	}
+}
+
+func TestExtractThesisSnapshot_SkipsMarketCapMagnitudesAndExtractsHeadingTicker(t *testing.T) {
+	report := "# Apple Inc. (AAPL) Equity Research\n## 1. Executive Summary & Verdict\n- Rating: BUY\n- Conviction: High\n- Market Cap: $3.48T | Revenue: $391B\n- Share Value: $215.40\n"
+	snap := ExtractThesisSnapshot("", report)
+	if snap.Ticker != "AAPL" {
+		t.Errorf("expected ticker AAPL from heading, got %q", snap.Ticker)
+	}
+	if snap.Price != 215.40 {
+		t.Errorf("expected price 215.40 (skipping $3.48T and $391B), got %.2f", snap.Price)
 	}
 }

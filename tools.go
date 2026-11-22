@@ -1051,8 +1051,11 @@ func executeToolWithMemory(ctx context.Context, c *rest.Client, store *MemorySto
 		ticker := normalizeTicker(strArg(args, "ticker"))
 		category := strings.ToLower(strings.TrimSpace(strArg(args, "category")))
 		content := strings.TrimSpace(strArg(args, "content"))
-		if ticker == "" || category == "" || content == "" {
-			return jsonError("missing required parameters: ticker, category, and content are required")
+		if category == "" || content == "" || (ticker == "" && category != "macro") {
+			return jsonError("missing required parameters: category, content, and ticker (unless category is macro) are required")
+		}
+		if ticker == "" && category == "macro" {
+			ticker = "MACRO"
 		}
 		importance := floatArg(args, "importance", 0.7, 0.0, 1.0)
 		saved, err := store.UpsertFact(SemanticFact{
@@ -1084,6 +1087,7 @@ func executeToolWithMemory(ctx context.Context, c *rest.Client, store *MemorySto
 			Scope:      scope,
 			Rule:       rule,
 			Rationale:  strings.TrimSpace(strArg(args, "rationale")),
+			Source:     "manual",
 			Confidence: 0.75,
 		})
 		if err != nil {
@@ -1241,51 +1245,16 @@ func floatArg(args map[string]any, key string, def, minVal, maxVal float64) floa
 }
 
 func computeCalibrationSummary(ticker string, episodes []Episode, stats MemoryStats) map[string]any {
-	byRating := make(map[string]*RatingStats)
-	sumReturns := make(map[string]float64)
+	overallHitRate, brierScore, byRating, byConviction := ComputeCalibrationReportStats(episodes)
 	evaluated := 0
 	hits := 0
 	misses := 0
 	neutrals := 0
-
-	for _, ep := range episodes {
-		if ep.EvaluatedAt == nil || ep.ActualReturnPct == nil {
-			continue
-		}
-		evaluated++
-		rating := strings.ToUpper(strings.TrimSpace(ep.Rating))
-		rs, ok := byRating[rating]
-		if !ok {
-			rs = &RatingStats{}
-			byRating[rating] = rs
-		}
-		rs.Total++
-		sumReturns[rating] += *ep.ActualReturnPct
-		switch strings.ToLower(strings.TrimSpace(ep.OutcomeStatus)) {
-		case "hit":
-			rs.Hits++
-			hits++
-		case "miss":
-			rs.Misses++
-			misses++
-		default:
-			rs.Neutrals++
-			neutrals++
-		}
-	}
-
-	finalByRating := make(map[string]RatingStats, len(byRating))
-	for rating, rs := range byRating {
-		if rs.Total > 0 {
-			rs.HitRate = float64(rs.Hits) / float64(rs.Total)
-			rs.AvgReturn = sumReturns[rating] / float64(rs.Total)
-		}
-		finalByRating[rating] = *rs
-	}
-
-	overallHitRate := 0.0
-	if evaluated > 0 {
-		overallHitRate = float64(hits) / float64(evaluated)
+	for _, rs := range byRating {
+		evaluated += rs.Total
+		hits += rs.Hits
+		misses += rs.Misses
+		neutrals += rs.Neutrals
 	}
 
 	return map[string]any{
@@ -1296,7 +1265,9 @@ func computeCalibrationSummary(ticker string, episodes []Episode, stats MemorySt
 		"misses":             misses,
 		"neutrals":           neutrals,
 		"overall_hit_rate":   overallHitRate,
-		"by_rating":          finalByRating,
+		"brier_score":        brierScore,
+		"by_rating":          byRating,
+		"by_conviction":      byConviction,
 		"memory_stats":       stats,
 	}
 }

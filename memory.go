@@ -24,6 +24,7 @@ const (
 	defaultMemoryDir   = ".agent_memory"
 	defaultRecallTopK  = 5
 	maxAutoFactLinks   = 5
+	maxActiveLessons   = 50
 	episodeHalfLifeDay = 90.0
 	factHalfLifeDay    = 180.0
 	lessonHalfLifeDay  = 365.0
@@ -150,6 +151,7 @@ type MemoryStats struct {
 	EvaluatedEpisodes int `json:"evaluated_episodes"`
 	TotalFacts        int `json:"total_facts"`
 	TotalLessons      int `json:"total_lessons"`
+	DeprecatedLessons int `json:"deprecated_lessons,omitempty"`
 }
 
 // MemoryStore is a thread-safe, local-first, JSON-persisted multi-tier memory store.
@@ -387,8 +389,26 @@ func (s *MemoryStore) UpsertFact(fact SemanticFact) (SemanticFact, error) {
 			existing.UpdatedAt = now
 			existing.AccessCount++
 
+			// Discover any new A-MEM links when tags/content are updated.
+			linkedIndices := s.discoverFactLinksLocked(*existing, tokenize(existing.Content))
+			var addedBacklinks []int
+			for _, idx := range linkedIndices {
+				if idx == i {
+					continue
+				}
+				target := &s.facts[idx]
+				existing.LinkedIDs = addUniqueString(existing.LinkedIDs, target.ID)
+				if !hasString(target.LinkedIDs, existing.ID) {
+					target.LinkedIDs = append(target.LinkedIDs, existing.ID)
+					addedBacklinks = append(addedBacklinks, idx)
+				}
+			}
+
 			if err := s.persistFactsLocked(); err != nil {
 				s.facts[i] = prev
+				for _, idx := range addedBacklinks {
+					s.facts[idx].LinkedIDs = removeString(s.facts[idx].LinkedIDs, prev.ID)
+				}
 				return SemanticFact{}, err
 			}
 			return cloneFact(*existing), nil
@@ -535,11 +555,53 @@ func (s *MemoryStore) AddLesson(lesson ProceduralLesson) (ProceduralLesson, erro
 	}
 
 	s.lessons = append(s.lessons, lesson)
+	evicted := s.pruneLessonsLocked()
 	if err := s.persistLessonsLocked(); err != nil {
+		for _, idx := range evicted {
+			s.lessons[idx].Deprecated = false
+		}
 		s.lessons = s.lessons[:len(s.lessons)-1]
 		return ProceduralLesson{}, err
 	}
 	return lesson, nil
+}
+
+func (s *MemoryStore) pruneLessonsLocked() []int {
+	var active []int
+	for i, l := range s.lessons {
+		if !l.Deprecated {
+			active = append(active, i)
+		}
+	}
+	if len(active) <= maxActiveLessons {
+		return nil
+	}
+
+	now := s.now()
+	scoreFor := func(l ProceduralLesson) float64 {
+		u := float64(l.HelpfulCount+1) / float64(l.HelpfulCount+l.HarmfulCount+2)
+		decay := temporalDecay(now.Sub(l.CreatedAt), lessonHalfLifeDay)
+		return l.Confidence * u * decay
+	}
+	sort.Slice(active, func(i, j int) bool {
+		si := scoreFor(s.lessons[active[i]])
+		sj := scoreFor(s.lessons[active[j]])
+		if si != sj {
+			return si < sj
+		}
+		if !s.lessons[active[i]].CreatedAt.Equal(s.lessons[active[j]].CreatedAt) {
+			return s.lessons[active[i]].CreatedAt.Before(s.lessons[active[j]].CreatedAt)
+		}
+		return s.lessons[active[i]].ID < s.lessons[active[j]].ID
+	})
+
+	excess := len(active) - maxActiveLessons
+	evicted := make([]int, 0, excess)
+	for _, idx := range active[:excess] {
+		s.lessons[idx].Deprecated = true
+		evicted = append(evicted, idx)
+	}
+	return evicted
 }
 
 // ListLessons returns lessons (filtered by scope if non-empty), sorted by confidence then recency.
@@ -705,7 +767,10 @@ func (s *MemoryStore) Recall(q RecallQuery) RecallResult {
 		if res.Episodes[i].Score != res.Episodes[j].Score {
 			return res.Episodes[i].Score > res.Episodes[j].Score
 		}
-		return res.Episodes[i].Episode.Timestamp.After(res.Episodes[j].Episode.Timestamp)
+		if !res.Episodes[i].Episode.Timestamp.Equal(res.Episodes[j].Episode.Timestamp) {
+			return res.Episodes[i].Episode.Timestamp.After(res.Episodes[j].Episode.Timestamp)
+		}
+		return res.Episodes[i].Episode.ID < res.Episodes[j].Episode.ID
 	})
 	if len(res.Episodes) > topK {
 		res.Episodes = res.Episodes[:topK]
@@ -738,12 +803,14 @@ func (s *MemoryStore) Recall(q RecallQuery) RecallResult {
 			tickerScore = 0.28
 		}
 		impConf := f.Importance * f.Confidence
+		accessNorm := math.Min(1.0, math.Log1p(float64(f.AccessCount))/math.Log1p(20))
+		impAccess := 0.7*impConf + 0.3*accessNorm
 		recency := temporalDecay(now.Sub(f.UpdatedAt), factHalfLifeDays(f.Category))
-		score := tickerScore + 0.20*tMatch + 0.25*lex + 0.10*impConf + 0.10*recency
+		score := tickerScore + 0.20*tMatch + 0.25*lex + 0.10*impAccess + 0.10*recency
 		factScores[f.ID] = score
 	}
 
-	// Apply 1-hop associative boost from top-scoring facts to their linked neighbors.
+	// Apply 1-hop associative boost from top-scoring facts (max single-seed boost per neighbor, capped at 1.0).
 	if len(factScores) > 0 {
 		type idScore struct {
 			id    string
@@ -753,24 +820,33 @@ func (s *MemoryStore) Recall(q RecallQuery) RecallResult {
 		for id, sc := range factScores {
 			seeds = append(seeds, idScore{id: id, score: sc})
 		}
-		sort.Slice(seeds, func(i, j int) bool { return seeds[i].score > seeds[j].score })
+		sort.Slice(seeds, func(i, j int) bool {
+			if seeds[i].score != seeds[j].score {
+				return seeds[i].score > seeds[j].score
+			}
+			return seeds[i].id < seeds[j].id
+		})
 		limit := min(3, len(seeds))
+		boostByID := make(map[string]float64)
 		for _, seed := range seeds[:limit] {
 			if idx, ok := factIdxByID[seed.id]; ok {
 				f := s.facts[idx]
 				boost := 0.25 * seed.score
 				for _, linkedID := range f.LinkedIDs {
-					if linkedIdx, exists := factIdxByID[linkedID]; exists {
-						linkedFact := s.facts[linkedIdx]
-						if prev, ok := factScores[linkedID]; ok {
-							factScores[linkedID] = prev + boost
-						} else {
-							// Surface linked neighbor even if it had no direct ticker/query match.
-							recency := temporalDecay(now.Sub(linkedFact.UpdatedAt), factHalfLifeDays(linkedFact.Category))
-							factScores[linkedID] = boost + 0.05*linkedFact.Importance + 0.05*recency
-						}
+					if _, exists := factIdxByID[linkedID]; exists && boost > boostByID[linkedID] {
+						boostByID[linkedID] = boost
 					}
 				}
+			}
+		}
+		for linkedID, boost := range boostByID {
+			linkedFact := s.facts[factIdxByID[linkedID]]
+			if prev, ok := factScores[linkedID]; ok {
+				factScores[linkedID] = math.Min(1.0, prev+boost)
+			} else {
+				// Surface linked neighbor even if it had no direct ticker/query match.
+				recency := temporalDecay(now.Sub(linkedFact.UpdatedAt), factHalfLifeDays(linkedFact.Category))
+				factScores[linkedID] = math.Min(1.0, boost+0.05*linkedFact.Importance+0.05*recency)
 			}
 		}
 	}
@@ -785,16 +861,22 @@ func (s *MemoryStore) Recall(q RecallQuery) RecallResult {
 		if res.Facts[i].Score != res.Facts[j].Score {
 			return res.Facts[i].Score > res.Facts[j].Score
 		}
-		return res.Facts[i].Fact.UpdatedAt.After(res.Facts[j].Fact.UpdatedAt)
+		if !res.Facts[i].Fact.UpdatedAt.Equal(res.Facts[j].Fact.UpdatedAt) {
+			return res.Facts[i].Fact.UpdatedAt.After(res.Facts[j].Fact.UpdatedAt)
+		}
+		return res.Facts[i].Fact.ID < res.Facts[j].Fact.ID
 	})
 	if len(res.Facts) > topK {
 		res.Facts = res.Facts[:topK]
 	}
-	for i := range res.Facts {
-		if idx, ok := factIdxByID[res.Facts[i].Fact.ID]; ok {
-			s.facts[idx].AccessCount++
-			res.Facts[i].Fact.AccessCount = s.facts[idx].AccessCount
+	if len(res.Facts) > 0 {
+		for i := range res.Facts {
+			if idx, ok := factIdxByID[res.Facts[i].Fact.ID]; ok {
+				s.facts[idx].AccessCount++
+				res.Facts[i].Fact.AccessCount = s.facts[idx].AccessCount
+			}
 		}
+		_ = s.persistFactsLocked()
 	}
 
 	// 3. Score Procedural Memory.
@@ -827,7 +909,8 @@ func (s *MemoryStore) Recall(q RecallQuery) RecallResult {
 		}
 
 		usage := math.Min(1.0, float64(l.TimesApplied)/5.0)
-		confUsage := 0.7*l.Confidence + 0.3*usage
+		utility := float64(l.HelpfulCount+1) / float64(l.HelpfulCount+l.HarmfulCount+2)
+		confUsage := 0.5*l.Confidence + 0.3*utility + 0.2*usage
 		recency := temporalDecay(now.Sub(l.CreatedAt), lessonHalfLifeDay)
 		score := scopeScore + 0.25*lex + 0.25*confUsage + 0.10*recency
 
@@ -840,7 +923,10 @@ func (s *MemoryStore) Recall(q RecallQuery) RecallResult {
 		if res.Lessons[i].Score != res.Lessons[j].Score {
 			return res.Lessons[i].Score > res.Lessons[j].Score
 		}
-		return res.Lessons[i].Lesson.CreatedAt.After(res.Lessons[j].Lesson.CreatedAt)
+		if !res.Lessons[i].Lesson.CreatedAt.Equal(res.Lessons[j].Lesson.CreatedAt) {
+			return res.Lessons[i].Lesson.CreatedAt.After(res.Lessons[j].Lesson.CreatedAt)
+		}
+		return res.Lessons[i].Lesson.ID < res.Lessons[j].Lesson.ID
 	})
 	if len(res.Lessons) > topK {
 		res.Lessons = res.Lessons[:topK]
@@ -954,7 +1040,13 @@ func (s *MemoryStore) Stats() MemoryStats {
 	stats := MemoryStats{
 		TotalEpisodes: len(s.episodes),
 		TotalFacts:    len(s.facts),
-		TotalLessons:  len(s.lessons),
+	}
+	for _, l := range s.lessons {
+		if l.Deprecated {
+			stats.DeprecatedLessons++
+		} else {
+			stats.TotalLessons++
+		}
 	}
 	for _, ep := range s.episodes {
 		if ep.EvaluatedAt == nil {
@@ -1275,6 +1367,15 @@ func dedupeStrings(items []string, norm func(string) string) []string {
 		out = append(out, v)
 	}
 	return out
+}
+
+func hasString(items []string, val string) bool {
+	for _, existing := range items {
+		if existing == val {
+			return true
+		}
+	}
+	return false
 }
 
 func addUniqueString(items []string, val string) []string {

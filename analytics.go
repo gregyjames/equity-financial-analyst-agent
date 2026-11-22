@@ -155,7 +155,7 @@ func computeVolatilityMetrics(ticker string, bars []priceBar) (*volatilityReport
 	}
 
 	periodHigh := bars[0].High
-	periodLow := bars[0].Low
+	periodLow := 0.0
 	runningPeak := bars[0].Close
 	runningPeakDate := bars[0].Date
 	maxDD := 0.0
@@ -166,7 +166,7 @@ func computeVolatilityMetrics(ticker string, bars []priceBar) (*volatilityReport
 		if b.High > periodHigh {
 			periodHigh = b.High
 		}
-		if b.Low < periodLow && b.Low > 0 {
+		if b.Low > 0 && (periodLow == 0 || b.Low < periodLow) {
 			periodLow = b.Low
 		}
 		if b.Close > runningPeak {

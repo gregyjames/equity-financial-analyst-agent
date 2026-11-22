@@ -40,6 +40,7 @@ type EvidenceLedger struct {
 	LatestPrice      float64  `json:"latest_price,omitempty"`
 	AnnualizedVolPct float64  `json:"annualized_vol_pct,omitempty"`
 	MarketCap        float64  `json:"market_cap,omitempty"`
+	RelatedTickers   []string `json:"related_tickers,omitempty"`
 	Entries          []string `json:"entries,omitempty"`
 }
 
@@ -154,7 +155,14 @@ var (
 	reExplicitConv     = regexp.MustCompile(`(?im)conviction\*{0,2}\s*[:\-]\*{0,2}\s*\*{0,2}(Medium-High|Medium-Low|High|Medium|Low)\*{0,2}`)
 	reExplicitPrice    = regexp.MustCompile(`(?im)(?:current\s+share\s+price|current\s+price|latest\s+close|share\s+price|price)\*{0,2}\s*[:\-]\*{0,2}\s*\*{0,2}\$([0-9,]+(?:\.[0-9]+)?)\*{0,2}`)
 	reExplicitSector   = regexp.MustCompile(`(?im)(?:sector|industry)\*{0,2}\s*[:\-]\*{0,2}\s*\*{0,2}([^\n|*]+)\*{0,2}`)
-	reDollarAmount     = regexp.MustCompile(`\$([0-9,]+(?:\.[0-9]+)?)`)
+	reDollarAmount     = regexp.MustCompile(`\$([0-9,]+(?:\.[0-9]+)?)(?:\s*([KMBTkmbt])\b)?`)
+	reHeadingTicker    = regexp.MustCompile(`\(([A-Z]{1,5})\)`)
+	reMoatRatingCheck  = regexp.MustCompile(`(?i)(?:moat(?:\s+rating)?\*{0,2}\s*[:\-]?\s*\*{0,2}(?:wide|narrow|none)\*{0,2}|\*{2}(?:wide|narrow|none)\*{2}\s*moat)`)
+	reVolatilityCheck  = regexp.MustCompile(`(?i)\b(?:atr(?:-?14)?|var\b|drawdown|annualized\s+vol(?:atility)?|volatility\s+regime)\b`)
+	reScenarioBull     = regexp.MustCompile(`(?i)\bbull\b`)
+	reScenarioBase     = regexp.MustCompile(`(?i)\bbase\b`)
+	reScenarioBear     = regexp.MustCompile(`(?i)\bbear\b`)
+	reInvalidationRule = regexp.MustCompile(`(?i)\b(?:invalidation|stop[\s-]*loss|stop\s+alert|trim\s*/\s*sell|exit\s+trigger)\b`)
 )
 
 // EvaluateReportRubric runs deterministic structural, completeness, and quantitative checks
@@ -249,6 +257,31 @@ func EvaluateReportRubricWithEvidence(report string, ledger EvidenceLedger) Rubr
 		}(),
 	})
 
+	// 3b. Domain-specific analytical completeness checks.
+	hasMoat := reMoatRatingCheck.MatchString(trimmed)
+	if !hasMoat {
+		missing = append(missing, "Moat Rating (Wide/Narrow/None)")
+	}
+	checks = append(checks, RubricCheck{Name: "Moat Rating", Passed: hasMoat})
+
+	hasVolMetrics := reVolatilityCheck.MatchString(trimmed)
+	if !hasVolMetrics {
+		missing = append(missing, "Volatility Metrics (ATR/VaR/Drawdown)")
+	}
+	checks = append(checks, RubricCheck{Name: "Volatility Metrics", Passed: hasVolMetrics})
+
+	hasScenarios := reScenarioBull.MatchString(trimmed) && reScenarioBase.MatchString(trimmed) && reScenarioBear.MatchString(trimmed)
+	if !hasScenarios {
+		missing = append(missing, "Bull/Base/Bear Scenarios")
+	}
+	checks = append(checks, RubricCheck{Name: "Bull/Base/Bear Scenarios", Passed: hasScenarios})
+
+	hasInvalidation := reInvalidationRule.MatchString(trimmed)
+	if !hasInvalidation {
+		missing = append(missing, "Invalidation / Stop Triggers")
+	}
+	checks = append(checks, RubricCheck{Name: "Invalidation / Stop Triggers", Passed: hasInvalidation})
+
 	// 4. Deterministic price-anchor check against EvidenceLedger when LatestPrice > 0.
 	if ledger.LatestPrice > 0 {
 		snapPrice := extractReportPrice(trimmed)
@@ -324,10 +357,30 @@ func extractReportPrice(report string) float64 {
 	if m := reExplicitPrice.FindStringSubmatch(report); len(m) > 1 {
 		return parseDollarFloat(m[1])
 	}
-	if m := reDollarAmount.FindStringSubmatch(report); len(m) > 1 {
-		return parseDollarFloat(m[1])
+	for _, m := range reDollarAmount.FindAllStringSubmatch(report, -1) {
+		if len(m) > 2 && strings.TrimSpace(m[2]) != "" {
+			// Skip market-cap / revenue magnitudes like $3.48T or $391B.
+			continue
+		}
+		if len(m) > 1 {
+			if p := parseDollarFloat(m[1]); p > 0 {
+				return p
+			}
+		}
 	}
 	return 0
+}
+
+func extractTickerFromReport(report string) string {
+	for _, line := range strings.Split(report, "\n") {
+		t := strings.TrimSpace(line)
+		if strings.HasPrefix(t, "#") {
+			if m := reHeadingTicker.FindStringSubmatch(t); len(m) > 1 {
+				return normalizeTicker(m[1])
+			}
+		}
+	}
+	return ""
 }
 
 func matchSection(spec rubricSectionSpec, sections []mdSection, lowerReport string) (found bool, nonEmpty bool) {
@@ -509,6 +562,9 @@ func ExtractThesisSnapshot(ticker, report string) ThesisSnapshot {
 	snap := ThesisSnapshot{
 		Ticker: normalizeTicker(ticker),
 	}
+	if snap.Ticker == "" {
+		snap.Ticker = extractTickerFromReport(report)
+	}
 
 	if m := reExplicitRating.FindStringSubmatch(report); len(m) > 1 {
 		snap.Rating = strings.ToUpper(m[1])
@@ -520,11 +576,7 @@ func ExtractThesisSnapshot(ticker, report string) ThesisSnapshot {
 		snap.Conviction = normalizeConviction(m[1])
 	}
 
-	if m := reExplicitPrice.FindStringSubmatch(report); len(m) > 1 {
-		snap.Price = parseDollarFloat(m[1])
-	} else if m := reDollarAmount.FindStringSubmatch(report); len(m) > 1 {
-		snap.Price = parseDollarFloat(m[1])
-	}
+	snap.Price = extractReportPrice(report)
 
 	sections := parseMarkdownSections(report)
 	snap.ThesisSummary = extractSummaryFromSections(sections, report)
@@ -971,10 +1023,10 @@ func reviewPastOutcomesWithDeps(
 
 		var lesson *ProceduralLesson
 		if status == "miss" && genaiClient != nil {
-			lesson = runCausalPostMortem(ctx, genaiClient, model, ep, retPct, excessPtr, allExisting)
+			lesson = runCausalPostMortem(ctx, genaiClient, model, ep, retPct, excessPtr, allExisting, now)
 		}
 		if lesson == nil {
-			lesson = distillOutcomeLesson(ep, retPct, status)
+			lesson = distillOutcomeLesson(ep, retPct, excessPtr, status, now)
 		}
 		if lesson != nil {
 			if _, err := store.AddLesson(*lesson); err == nil {
@@ -1011,30 +1063,40 @@ func reviewPastOutcomesWithDeps(
 	return report, nil
 }
 
-func distillOutcomeLesson(ep Episode, returnPct float64, status string) *ProceduralLesson {
+func distillOutcomeLesson(ep Episode, returnPct float64, excessPtr *float64, status string, now time.Time) *ProceduralLesson {
 	if status != "miss" {
 		return nil
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
 	}
 	rating := strings.ToUpper(strings.TrimSpace(ep.Rating))
 	ticker := normalizeTicker(ep.Ticker)
 
+	effectiveRet := returnPct
+	retDesc := fmt.Sprintf("%.2f%% return", returnPct)
+	if excessPtr != nil {
+		effectiveRet = *excessPtr
+		retDesc = fmt.Sprintf("%+.2f%% excess alpha (%+.2f%% raw)", *excessPtr, returnPct)
+	}
+
 	var rule string
 	switch rating {
 	case "BUY":
-		if returnPct > -5.0 {
+		if effectiveRet > -5.0 {
 			return nil
 		}
-		rule = fmt.Sprintf("For %s BUY theses, stress-test downside catalysts and require tighter volatility-adjusted entry triggers (prior BUY returned %.2f%%).", ticker, returnPct)
+		rule = fmt.Sprintf("For %s BUY theses, stress-test downside catalysts and require tighter volatility-adjusted entry triggers (prior BUY: %s).", ticker, retDesc)
 	case "SELL":
-		if returnPct < 5.0 {
+		if effectiveRet < 5.0 {
 			return nil
 		}
-		rule = fmt.Sprintf("For %s SELL theses, verify short-term momentum and upside squeeze risks before issuing SELL (prior SELL returned +%.2f%%).", ticker, returnPct)
+		rule = fmt.Sprintf("For %s SELL theses, verify short-term momentum and upside squeeze risks before issuing SELL (prior SELL: %s).", ticker, retDesc)
 	case "HOLD":
-		if math.Abs(returnPct) <= 10.0 {
+		if math.Abs(effectiveRet) <= 10.0 {
 			return nil
 		}
-		rule = fmt.Sprintf("For %s HOLD theses, clarify directional catalysts when implied volatility is elevated (prior HOLD moved %.2f%%).", ticker, returnPct)
+		rule = fmt.Sprintf("For %s HOLD theses, clarify directional catalysts when implied volatility is elevated (prior HOLD: %s).", ticker, retDesc)
 	default:
 		return nil
 	}
@@ -1042,11 +1104,11 @@ func distillOutcomeLesson(ep Episode, returnPct float64, status string) *Procedu
 	return &ProceduralLesson{
 		Scope:           ticker,
 		Rule:            rule,
-		Rationale:       fmt.Sprintf("Distilled from episode %s (%s at $%.2f -> %.2f%% return).", ep.ID, rating, ep.PriceAtAnalysis, returnPct),
+		Rationale:       fmt.Sprintf("Distilled from episode %s (%s at $%.2f -> %s).", ep.ID, rating, ep.PriceAtAnalysis, retDesc),
 		SourceEpisodeID: ep.ID,
 		Source:          "outcome",
 		Confidence:      0.75,
-		CreatedAt:       time.Now().UTC(),
+		CreatedAt:       now,
 	}
 }
 
@@ -1076,6 +1138,7 @@ func runCausalPostMortem(
 	retPct float64,
 	excessPtr *float64,
 	allEpisodes []Episode,
+	now time.Time,
 ) *ProceduralLesson {
 	if client == nil {
 		return nil
@@ -1138,10 +1201,32 @@ func runCausalPostMortem(
 	if text == nil || strings.TrimSpace(*text) == "" {
 		return nil
 	}
-	return parseCausalPostMortemJSON(*text, ep)
+	return parseCausalPostMortemJSON(*text, ep, now)
 }
 
-func parseCausalPostMortemJSON(raw string, ep Episode) *ProceduralLesson {
+func normalizeLessonScope(scope, fallbackTicker string) string {
+	trimmed := strings.TrimSpace(scope)
+	if trimmed == "" {
+		return normalizeTicker(fallbackTicker)
+	}
+	lower := strings.ToLower(trimmed)
+	if lower == "global" {
+		return "global"
+	}
+	if strings.HasPrefix(lower, "sector:") {
+		return "sector:" + strings.TrimSpace(lower[len("sector:"):])
+	}
+	// Short single-word uppercase/alnum without spaces is treated as a ticker scope.
+	if !strings.ContainsAny(trimmed, " _/-:") && len(trimmed) <= 6 {
+		return normalizeTicker(trimmed)
+	}
+	return lower
+}
+
+func parseCausalPostMortemJSON(raw string, ep Episode, now time.Time) *ProceduralLesson {
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
 	cleaned := strings.TrimSpace(raw)
 	cleaned = strings.TrimPrefix(cleaned, "```json")
 	cleaned = strings.TrimPrefix(cleaned, "```")
@@ -1157,10 +1242,7 @@ func parseCausalPostMortemJSON(raw string, ep Episode) *ProceduralLesson {
 	if err := json.Unmarshal([]byte(cleaned), &p); err != nil || strings.TrimSpace(p.Rule) == "" {
 		return nil
 	}
-	scope := strings.TrimSpace(p.Scope)
-	if scope == "" {
-		scope = normalizeTicker(ep.Ticker)
-	}
+	scope := normalizeLessonScope(p.Scope, ep.Ticker)
 	rationale := strings.TrimSpace(p.Rationale)
 	if p.FailureMode != "" {
 		rationale = fmt.Sprintf("[%s] %s", p.FailureMode, rationale)
@@ -1172,7 +1254,7 @@ func parseCausalPostMortemJSON(raw string, ep Episode) *ProceduralLesson {
 		SourceEpisodeID: ep.ID,
 		Source:          "outcome",
 		Confidence:      0.78,
-		CreatedAt:       time.Now().UTC(),
+		CreatedAt:       now,
 	}
 }
 
