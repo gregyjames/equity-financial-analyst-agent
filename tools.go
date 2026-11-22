@@ -89,52 +89,54 @@ func toolDeclarations() []ix.Tool {
 				"required": []string{"ticker"},
 			},
 		}),
-		ix.NewTool(ix.Function{
-			Name:        genai.Ptr("get_financials"),
-			Description: genai.Ptr("Retrieve company financial statements (income statement, balance sheet, or cash flow statement) sorted most recent first."),
-			Parameters: map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"ticker": map[string]any{
-						"type":        "string",
-						"description": "Stock ticker symbol (e.g. AAPL).",
-					},
-					"statement": map[string]any{
-						"type":        "string",
-						"enum":        []string{"income_statement", "balance_sheet", "cash_flow"},
-						"description": "Financial statement type to retrieve.",
-					},
-					"timeframe": map[string]any{
-						"type":        "string",
-						"enum":        []string{"quarterly", "annual", "trailing_twelve_months"},
-						"description": "Reporting period timeframe. Defaults to quarterly. Balance sheets support quarterly or annual.",
-					},
-					"limit": map[string]any{
-						"type":        "integer",
-						"description": "Number of periods to return (1-20). Defaults to 4.",
-					},
-				},
-				"required": []string{"ticker", "statement"},
-			},
-		}),
-		ix.NewTool(ix.Function{
-			Name:        genai.Ptr("get_financial_ratios"),
-			Description: genai.Ptr("Retrieve pre-computed valuation, profitability, liquidity, and leverage ratios for a stock ticker."),
-			Parameters: map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"ticker": map[string]any{
-						"type":        "string",
-						"description": "Stock ticker symbol (e.g. AAPL).",
-					},
-					"limit": map[string]any{
-						"type":        "integer",
-						"description": "Number of ratio records to return (1-20). Defaults to 4.",
-					},
-				},
-				"required": []string{"ticker"},
-			},
-		}),
+		// Disabled: HTTP 403 (tier-gated on current Massive plan) — uncomment when upgraded
+		// ix.NewTool(ix.Function{
+		// 	Name:        genai.Ptr("get_financials"),
+		// 	Description: genai.Ptr("Retrieve company financial statements (income statement, balance sheet, or cash flow statement) sorted most recent first."),
+		// 	Parameters: map[string]any{
+		// 		"type": "object",
+		// 		"properties": map[string]any{
+		// 			"ticker": map[string]any{
+		// 				"type":        "string",
+		// 				"description": "Stock ticker symbol (e.g. AAPL).",
+		// 			},
+		// 			"statement": map[string]any{
+		// 				"type":        "string",
+		// 				"enum":        []string{"income_statement", "balance_sheet", "cash_flow"},
+		// 				"description": "Financial statement type to retrieve.",
+		// 			},
+		// 			"timeframe": map[string]any{
+		// 				"type":        "string",
+		// 				"enum":        []string{"quarterly", "annual", "trailing_twelve_months"},
+		// 				"description": "Reporting period timeframe. Defaults to quarterly. Balance sheets support quarterly or annual.",
+		// 			},
+		// 			"limit": map[string]any{
+		// 				"type":        "integer",
+		// 				"description": "Number of periods to return (1-20). Defaults to 4.",
+		// 			},
+		// 		},
+		// 		"required": []string{"ticker", "statement"},
+		// 	},
+		// }),
+		// Disabled: HTTP 403 (tier-gated on current Massive plan) — uncomment when upgraded
+		// ix.NewTool(ix.Function{
+		// 	Name:        genai.Ptr("get_financial_ratios"),
+		// 	Description: genai.Ptr("Retrieve pre-computed valuation, profitability, liquidity, and leverage ratios for a stock ticker."),
+		// 	Parameters: map[string]any{
+		// 		"type": "object",
+		// 		"properties": map[string]any{
+		// 			"ticker": map[string]any{
+		// 				"type":        "string",
+		// 				"description": "Stock ticker symbol (e.g. AAPL).",
+		// 			},
+		// 			"limit": map[string]any{
+		// 				"type":        "integer",
+		// 				"description": "Number of ratio records to return (1-20). Defaults to 4.",
+		// 			},
+		// 		},
+		// 		"required": []string{"ticker"},
+		// 	},
+		// }),
 		ix.NewTool(ix.Function{
 			Name:        genai.Ptr("get_stock_news"),
 			Description: genai.Ptr("Retrieve recent news articles, summaries, and sentiment, optionally filtered by ticker."),

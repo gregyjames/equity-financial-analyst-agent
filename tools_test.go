@@ -15,8 +15,6 @@ func TestToolDeclarations(t *testing.T) {
 		"get_ticker_overview",
 		"get_stock_price_history",
 		"get_stock_snapshot",
-		"get_financials",
-		"get_financial_ratios",
 		"get_stock_news",
 		"get_related_tickers",
 		"get_10k_sections",
