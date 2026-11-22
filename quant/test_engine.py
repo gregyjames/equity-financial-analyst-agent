@@ -67,6 +67,19 @@ def test_data_helpers():
     ])
     assert list(df["Date"]) == ["2026-01-02", "2026-01-03"]
 
+    df_dup = bars_to_dataframe([
+        {"date": "2026-01-02", "close": 100, "high": 101, "low": 99, "open": 100, "volume": 90},
+        {"date": "2026-01-02", "close": 105, "high": 106, "low": 104, "open": 105, "volume": 120},
+    ])
+    assert len(df_dup) == 1 and float(df_dup["Close"].iloc[0]) == 105.0
+
+    # Zero/negative close bars in the middle must not cause division/log warnings or NaN returns.
+    bars, _ = _make_synthetic_bars(20)
+    bars[5]["close"] = 0.0
+    bars[6]["close"] = -1.0
+    res = compute_volatility_quant({"action": "volatility_quant", "ticker": "TEST", "bars": bars})
+    assert res["bars_analyzed"] == 20 and res["latest_close"] > 0
+
     ttl_cache_set(("test", "k1"), {"v": 42}, ttl=60.0)
     hit, val = ttl_cache_get(("test", "k1"))
     assert hit is True and val == {"v": 42}

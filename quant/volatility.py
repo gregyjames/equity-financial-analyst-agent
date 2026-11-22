@@ -68,8 +68,10 @@ def compute_volatility_quant(req: dict[str, Any]) -> dict[str, Any]:
         raise ValueError(f"invalid latest close price for {ticker}: {latest_close}")
 
     valid_mask = (close[:-1] > 0) & (close[1:] > 0)
-    simple_rets = ((close[1:] - close[:-1]) / close[:-1])[valid_mask]
-    log_rets = np.log(close[1:] / close[:-1])[valid_mask]
+    c0 = close[:-1][valid_mask]
+    c1 = close[1:][valid_mask]
+    simple_rets = (c1 - c0) / c0
+    log_rets = np.log(c1 / c0)
     if len(simple_rets) == 0:
         raise ValueError(f"no valid daily returns for {ticker}")
 

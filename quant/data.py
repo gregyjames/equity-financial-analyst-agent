@@ -76,7 +76,11 @@ def bars_to_dataframe(bars: list[dict[str, Any]]) -> pd.DataFrame:
         rows.append({"Date": str(date), "Open": o, "High": h, "Low": l, "Close": c, "Volume": v})
     df = pd.DataFrame(rows)
     if not df.empty:
-        df = df.sort_values("Date", kind="mergesort").reset_index(drop=True)
+        df = (
+            df.sort_values("Date", kind="mergesort")
+            .drop_duplicates(subset=["Date"], keep="last")
+            .reset_index(drop=True)
+        )
     return df
 
 
@@ -103,8 +107,9 @@ def fetch_yf_ohlcv(ticker: str, lookback_days: int) -> pd.DataFrame:
     hist["Date"] = pd.to_datetime(hist[date_col]).dt.strftime("%Y-%m-%d")
     df = (
         hist[["Date", "Open", "High", "Low", "Close", "Volume"]]
-        .dropna(subset=["Close"])
+        .dropna(subset=["High", "Low", "Close"])
         .reset_index(drop=True)
     )
+    df["Volume"] = df["Volume"].fillna(0.0)
     ttl_cache_set(cache_key, df)
     return df.copy()
