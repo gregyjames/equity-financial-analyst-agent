@@ -20,21 +20,31 @@ It conducts end-to-end institutional equity research using 21 live market, SEC f
 
 ```mermaid
 flowchart TD
-    CLI["CLI Entrypoint (main.go)"] --> Agent["Agent Orchestrator (agent.go)"]
-    CLI --> Router["ModelRouter & PhaseTracker (model_router.go)"]
-    CLI -->|"-review-outcomes"| Calibrate["Outcome Calibration (ReviewPastOutcomesWithLLM)"]
+    CLI["CLI Entrypoint (main.go + defer closeQuantPool)"] --> Agent["Agent Orchestrator (agent.go)"]
+    CLI --> Router["ModelRouter (TierFast / TierReasoning / TierCritic) & PhaseTracker (model_router.go)"]
+    CLI -->|"-review-outcomes"| Calibrate["Outcome Calibration (feedback.go: ReviewPastOutcomesWithLLM)"]
 
-    Agent -->|"Inject Context + Applied Lesson IDs"| Mem[("3-Tier MemoryStore (.agent_memory/)\nepisodes.json | facts.json | lessons.json")]
+    Agent -->|"Inject Context, Applied Lesson IDs & Self-Calibration Snapshot"| Mem[("3-Tier MemoryStore (.agent_memory/)\nEpisodes (Checkpoints) | Bi-Temporal A-MEM Facts | Lessons")]
     Agent -->|"Phase 1: TierFast Research Loop"| Tools["21 Parallel Tools (tools.go)"]
-    Tools --> Massive["Massive REST API (Market, SEC, Macro)"]
-    Tools --> Quant["Python Quant Engine (quant_bridge.go -> quant/engine.py)"]
-    Tools --> Mem
-    Tools -->|"Capture Price, Vol, MCap & Summaries"| Ledger["Thread-Safe EvidenceLedger"]
 
-    Agent -->|"Phase 2: TierReasoning (Fresh Interaction)"| Draft["6-Section Equity Research Report"]
+    Tools --> Retry["Retry Transport (retry.go: Backoff, Jitter, Shared 429 Cooldown, Semaphore)"]
+    Retry --> Massive["Massive REST API (Market, SEC, Macro)"]
+
+    Tools --> Pool["Persistent NDJSON Worker Pool (quant_bridge.go: QUANT_WORKERS=2)"]
+    Pool --> PyMain["Python Quant Sidecar (quant/engine.py --serve)"]
+    PyMain --> PyData["data.py (300s yfinance TTL Cache)"]
+    PyMain --> PyTech["technicals.py (TA-Lib: ATR, SMA, RSI, MACD, ADX, BBANDS)"]
+    PyMain --> PyMod["models.py (arch GARCH(1,1) & hmmlearn GaussianHMM)"]
+    PyMain --> PyVol["volatility.py (scipy / numpy / pandas: VaR, CVaR, Sharpe, Sortino, Beta)"]
+    PyMain --> PyFund["fundamentals.py (yfinance Financials & Ratios)"]
+
+    Tools --> Mem
+    Tools -->|"Capture Price, GARCH Vol, HMM Regime & Related Tickers"| Ledger["Thread-Safe EvidenceLedger"]
+
+    Agent -->|"Phase 2: TierReasoning (Fresh Interaction + Synthesis Directive)"| Draft["6-Section Equity Research Report"]
     Ledger --> Draft
 
-    Draft -->|"Phase 3: Critique Loop"| Critic["TierCritic: Rubric + Fact-Checker + Bear Risk Manager"]
+    Draft -->|"Phase 3: Critique Loop"| Critic["TierCritic: Rubric + Fact-Checker + Bear Risk Manager (feedback.go)"]
     Ledger --> Critic
     Critic -->|"Gaps Found & MaxRefinements > 0"| Revise["TierReasoning Revision Pass"]
     Revise --> Draft
@@ -42,8 +52,8 @@ flowchart TD
     Draft -->|"ExtractThesisSnapshot + SPY Entry Close"| Mem
     Critic -->|"Echo Gap Guard (Confidence <= 0.40)"| Mem
 
-    Mem <-->|"SPY Alpha, Vol-Scaled Score, Brier & Causal Post-Mortem"| Calibrate
-    Calibrate -->|"Laplace Utility Update & Auto-Deprecation"| Mem
+    Mem <-->|"7d/30d/90d Checkpoints, SPY Alpha, Brier & Causal Post-Mortem"| Calibrate
+    Calibrate -->|"Laplace Utility Update & Sleep-Time Consolidation"| Mem
 ```
 
 ## Quickstart & Setup
@@ -176,10 +186,15 @@ Every `-ticker` analysis outputs a structured Markdown report containing:
 | `feedback.go` | `EvaluateReportRubricWithEvidence`, `CritiqueAndDistillWithEvidence`, `ExtractThesisSnapshot`, `ReviewPastOutcomesWithLLM` |
 | `tools.go` | 21 LLM tool declarations and execution handlers |
 | `quant_bridge.go` | Persistent NDJSON Python worker pool (`QUANT_WORKERS`, default `2`) bridging Go to `quant/engine.py --serve` |
-| `quant/engine.py` | Modular Python quant sidecar (`data.py`, `technicals.py`, `models.py`, `volatility.py`, `fundamentals.py`) with 300s `yfinance` TTL cache |
-| `retry.go` | Massive API `http.RoundTripper` with exponential backoff, jitter, shared `429` cooldown, pacing, and concurrency semaphore |
+| `quant/engine.py` | Thin Python CLI & `--serve` NDJSON dispatcher |
+| `quant/data.py` | `yfinance` OHLCV fetching, DataFrame conversion, and 300s in-process TTL cache |
+| `quant/technicals.py` | `TA-Lib` indicators (`ATR-14`, `SMA 50/200`, `RSI-14`, `MACD`, `ADX-14`, `BBANDS`) and trend classification |
+| `quant/models.py` | `arch` `GARCH(1,1)` conditional vol/forecast and `hmmlearn` 3-state `GaussianHMM` regime detection |
+| `quant/volatility.py` | Returns, drawdowns, VaR/CVaR, Sharpe/Sortino/Calmar, CAPM Beta vs `SPY`, and `compute_volatility_quant` |
+| `quant/fundamentals.py` | `yfinance` financial statements (`income_stmt`, `balance_sheet`, `cashflow`) and ratios with TTL caching |
+| `retry.go` | Massive API `http.RoundTripper` with exponential backoff, jitter, shared `429` cooldown, 150ms pacing, and concurrency semaphore |
 | `analytics.go` | Quant response types, Python sidecar invocation, and shared rounding helpers |
-| `*_test.go` | Unit tests (`agent_test.go`, `feedback_test.go`, `memory_test.go`, `model_router_test.go`, `quant_bridge_test.go`, `retry_test.go`, `tools_test.go`) |
+| `*_test.go` / `quant/test_engine.py` | Go race tests (`agent_test.go`, `feedback_test.go`, `memory_test.go`, `model_router_test.go`, `quant_bridge_test.go`, `retry_test.go`, `tools_test.go`) and Python `pytest` suite |
 
 ## Testing
 
