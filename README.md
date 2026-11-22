@@ -1,4 +1,4 @@
-# Equity Financial Analyst Agent (Go)
+# Gemini Financial Analyst Agent (Go)
 
 An autonomous, self-improving equity research and risk analysis agent in Go powered by [`google.golang.org/genai`](https://pkg.go.dev/google.golang.org/genai) and [`github.com/massive-com/client-go/v3`](https://github.com/massive-com/client-go/v3).
 
@@ -174,4 +174,3 @@ go test -v -race ./...
 ---
 
 *Disclaimer: This software and any reports it generates are for informational and research purposes only and do not constitute personalized financial or investment advice.*
-
