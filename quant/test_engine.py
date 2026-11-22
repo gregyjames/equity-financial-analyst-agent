@@ -22,21 +22,22 @@ ENGINE_PATH = Path(__file__).resolve().parent / "engine.py"
 
 
 def _make_synthetic_bars(n: int = 120) -> tuple[list[dict], list[dict]]:
+    rng = np.random.default_rng(42)
     start = datetime(2026, 1, 2, tzinfo=timezone.utc)
     bars = []
     spy_bars = []
     price = 100.0
     spy = 500.0
     for i in range(n):
-        if i < 40:
-            ret = 0.008 if i % 2 == 0 else -0.003
-        elif i < 80:
+        if i < n // 3:
+            ret = float(rng.normal(0.001, 0.008))
+        elif i < (2 * n) // 3:
             # Higher-volatility drawdown & oscillation regime.
-            ret = -0.025 if i % 2 == 0 else 0.014
+            ret = float(rng.normal(-0.002, 0.025))
         else:
-            ret = 0.006 if i % 3 != 0 else -0.002
+            ret = float(rng.normal(0.0015, 0.010))
         price *= 1.0 + ret
-        spy *= 1.0 + (ret * 0.6 + 0.0005)
+        spy *= 1.0 + (ret * 0.6 + float(rng.normal(0.0003, 0.004)))
         d = (start + timedelta(days=i)).strftime("%Y-%m-%d")
         bars.append({
             "date": d,
@@ -118,8 +119,11 @@ def test_models_garch_hmm_and_regime():
     close = bars_to_dataframe(bars)["Close"].to_numpy(dtype=np.float64)
     rets = (close[1:] - close[:-1]) / close[:-1]
 
-    garch_vol, garch_5d = fit_garch(rets)
-    assert garch_vol > 0 and garch_5d > 0
+    # < 60 observations must be gated.
+    assert fit_garch(rets[:40]) == (None, None, None)
+
+    garch_vol, garch_5d, garch_nu = fit_garch(rets)
+    assert garch_vol > 0 and garch_5d > 0 and garch_nu is not None and garch_nu > 2.0
 
     regime, probs = fit_hmm_regime(rets)
     assert regime in {"low", "moderate", "high"}

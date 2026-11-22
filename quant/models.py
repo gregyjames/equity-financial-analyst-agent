@@ -23,23 +23,33 @@ def classify_vol_regime(ann_vol_pct: float) -> str:
     return "extreme"
 
 
-def fit_garch(simple_rets: np.ndarray) -> tuple[float | None, float | None]:
-    """Fit a GARCH(1,1) model and return (annualized_vol_pct, 5d_forecast_ann_vol_pct)."""
-    if len(simple_rets) < 30 or float(np.std(simple_rets)) < 1e-8:
-        return None, None
+def fit_garch(simple_rets: np.ndarray) -> tuple[float | None, float | None, float | None]:
+    """Fit a Student-t GARCH(1,1) model with convergence & stationarity guards."""
+    if len(simple_rets) < 60 or float(np.std(simple_rets)) < 1e-8:
+        return None, None, None
     try:
         rets_pct = simple_rets * 100.0
-        am = arch_model(rets_pct, vol="Garch", p=1, q=1, dist="normal", rescale=False)
+        am = arch_model(rets_pct, vol="Garch", p=1, q=1, dist="t", rescale=False)
         res = am.fit(disp="off", show_warning=False)
+        if getattr(res, "convergence_flag", 1) != 0:
+            return None, None, None
+
+        alpha1 = float(res.params.get("alpha[1]", 0.0))
+        beta1 = float(res.params.get("beta[1]", 0.0))
+        if alpha1 + beta1 >= 0.999:
+            return None, None, None
+
         cond_vol_daily_pct = float(res.conditional_volatility[-1])
         garch_ann_pct = cond_vol_daily_pct * math.sqrt(252.0)
 
         fcast = res.forecast(horizon=5, reindex=False)
         var_mean_pct = float(np.mean(fcast.variance.values[-1]))
         garch_5d_ann_pct = math.sqrt(max(var_mean_pct, 0.0)) * math.sqrt(252.0)
-        return round_opt(garch_ann_pct, 2), round_opt(garch_5d_ann_pct, 2)
+
+        nu = float(res.params["nu"]) if "nu" in res.params else None
+        return round_opt(garch_ann_pct, 2), round_opt(garch_5d_ann_pct, 2), round_opt(nu, 2)
     except Exception:
-        return None, None
+        return None, None, None
 
 
 def fit_hmm_regime(simple_rets: np.ndarray) -> tuple[str | None, dict[str, float] | None]:

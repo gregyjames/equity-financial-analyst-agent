@@ -145,7 +145,7 @@ def compute_volatility_quant(req: dict[str, Any]) -> dict[str, Any]:
     calmar = (ann_return_pct / abs(max_dd_pct)) if max_dd_pct < -1e-6 else None
 
     beta_spy, r_sq_spy = _compute_beta_spy(df, spy_df)
-    garch_vol, garch_5d = fit_garch(simple_rets)
+    garch_vol, garch_5d, garch_nu = fit_garch(simple_rets)
     hmm_regime, hmm_probs = fit_hmm_regime(simple_rets)
 
     regime_vol = vol_20 if vol_20 is not None else (vol_full or 0.0)
@@ -164,6 +164,7 @@ def compute_volatility_quant(req: dict[str, Any]) -> dict[str, Any]:
         "annualized_vol_full_pct": round_opt(vol_full, 2),
         "garch_vol_annualized_pct": garch_vol,
         "garch_forecast_5d_pct": garch_5d,
+        "garch_nu": garch_nu,
         "volatility_regime": volatility_regime,
         "hmm_regime": hmm_regime,
         "hmm_regime_probs": hmm_probs,
