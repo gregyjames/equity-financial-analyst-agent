@@ -923,3 +923,267 @@ func executeToolWithMemory(ctx context.Context, c *rest.Client, store *MemorySto
 		}
 
 	case "get_short_interest":
+		if c == nil {
+			return jsonError("MASSIVE_API_KEY is not set")
+		}
+		ticker := normalizeTicker(strArg(args, "ticker"))
+		if ticker == "" {
+			return jsonError("missing required parameter: ticker")
+		}
+		mode := strings.ToLower(strings.TrimSpace(strArg(args, "mode")))
+		if mode == "" {
+			mode = "interest"
+		}
+		limit := intArg(args, "limit", 10, 1, 30)
+		switch mode {
+		case "interest":
+			resp, err := c.GetStocksV1ShortInterestWithResponse(ctx, &gen.GetStocksV1ShortInterestParams{
+				Ticker: rest.Ptr(ticker),
+				Limit:  rest.Ptr(limit),
+				Sort:   rest.Ptr("settlement_date.desc"),
+			})
+			if err != nil {
+				return formatAPIResponse(0, nil, err)
+			}
+			return formatAPIResponse(resp.StatusCode(), resp.Body, nil)
+		case "volume":
+			resp, err := c.GetStocksV1ShortVolumeWithResponse(ctx, &gen.GetStocksV1ShortVolumeParams{
+				Ticker: rest.Ptr(ticker),
+				Limit:  rest.Ptr(limit),
+			})
+			if err != nil {
+				return formatAPIResponse(0, nil, err)
+			}
+			return formatAPIResponse(resp.StatusCode(), resp.Body, nil)
+		default:
+			return jsonError(fmt.Sprintf("invalid mode %q: expected interest or volume", mode))
+		}
+
+	case "get_corporate_actions":
+		if c == nil {
+			return jsonError("MASSIVE_API_KEY is not set")
+		}
+		ticker := normalizeTicker(strArg(args, "ticker"))
+		action := strings.ToLower(strings.TrimSpace(strArg(args, "action")))
+		if ticker == "" || action == "" {
+			return jsonError("missing required parameters: ticker and action are required")
+		}
+		limit := intArg(args, "limit", 10, 1, 30)
+		switch action {
+		case "dividends":
+			resp, err := c.GetStocksV1DividendsWithResponse(ctx, &gen.GetStocksV1DividendsParams{
+				Ticker: rest.Ptr(ticker),
+				Limit:  rest.Ptr(limit),
+			})
+			if err != nil {
+				return formatAPIResponse(0, nil, err)
+			}
+			return formatAPIResponse(resp.StatusCode(), resp.Body, nil)
+		case "splits":
+			resp, err := c.GetStocksV1SplitsWithResponse(ctx, &gen.GetStocksV1SplitsParams{
+				Ticker: rest.Ptr(ticker),
+				Limit:  rest.Ptr(limit),
+				Sort:   rest.Ptr("execution_date.desc"),
+			})
+			if err != nil {
+				return formatAPIResponse(0, nil, err)
+			}
+			return formatAPIResponse(resp.StatusCode(), resp.Body, nil)
+		default:
+			return jsonError(fmt.Sprintf("invalid action %q: expected dividends or splits", action))
+		}
+
+	case "get_macro_context":
+		if c == nil {
+			return jsonError("MASSIVE_API_KEY is not set")
+		}
+		dataset := strings.ToLower(strings.TrimSpace(strArg(args, "dataset")))
+		if dataset == "" {
+			return jsonError("missing required parameter: dataset")
+		}
+		limit := intArg(args, "limit", 5, 1, 20)
+		switch dataset {
+		case "treasury_yields":
+			resp, err := c.GetFedV1TreasuryYieldsWithResponse(ctx, &gen.GetFedV1TreasuryYieldsParams{
+				Limit: rest.Ptr(limit),
+				Sort:  rest.Ptr("date.desc"),
+			})
+			if err != nil {
+				return formatAPIResponse(0, nil, err)
+			}
+			return formatAPIResponse(resp.StatusCode(), resp.Body, nil)
+		case "inflation":
+			resp, err := c.GetFedV1InflationWithResponse(ctx, &gen.GetFedV1InflationParams{
+				Limit: rest.Ptr(limit),
+				Sort:  rest.Ptr("date.desc"),
+			})
+			if err != nil {
+				return formatAPIResponse(0, nil, err)
+			}
+			return formatAPIResponse(resp.StatusCode(), resp.Body, nil)
+		default:
+			return jsonError(fmt.Sprintf("invalid dataset %q: expected treasury_yields or inflation", dataset))
+		}
+
+	case "recall_memory":
+		if store == nil {
+			return jsonError("memory store is disabled")
+		}
+		related := strSliceArg(args, "related_tickers")
+		for i, t := range related {
+			related[i] = normalizeTicker(t)
+		}
+		res := store.Recall(RecallQuery{
+			Ticker:         normalizeTicker(strArg(args, "ticker")),
+			RelatedTickers: related,
+			Query:          strings.TrimSpace(strArg(args, "query")),
+			Tags:           strSliceArg(args, "tags"),
+			TopK:           intArg(args, "top_k", 5, 1, 20),
+		})
+		return marshalJSON(res)
+
+	case "save_memory_fact":
+		if store == nil {
+			return jsonError("memory store is disabled")
+		}
+		ticker := normalizeTicker(strArg(args, "ticker"))
+		category := strings.ToLower(strings.TrimSpace(strArg(args, "category")))
+		content := strings.TrimSpace(strArg(args, "content"))
+		if ticker == "" || category == "" || content == "" {
+			return jsonError("missing required parameters: ticker, category, and content are required")
+		}
+		importance := floatArg(args, "importance", 0.7, 0.0, 1.0)
+		saved, err := store.UpsertFact(SemanticFact{
+			Ticker:     ticker,
+			Category:   category,
+			Content:    content,
+			Tags:       strSliceArg(args, "tags"),
+			Confidence: 0.8,
+			Importance: importance,
+		})
+		if err != nil {
+			return jsonError(err.Error())
+		}
+		return marshalJSON(saved)
+
+	case "save_lesson":
+		if store == nil {
+			return jsonError("memory store is disabled")
+		}
+		rule := strings.TrimSpace(strArg(args, "rule"))
+		if rule == "" {
+			return jsonError("missing required parameter: rule")
+		}
+		scope := strings.TrimSpace(strArg(args, "scope"))
+		if scope == "" {
+			scope = "global"
+		}
+		saved, err := store.AddLesson(ProceduralLesson{
+			Scope:      scope,
+			Rule:       rule,
+			Rationale:  strings.TrimSpace(strArg(args, "rationale")),
+			Confidence: 0.75,
+		})
+		if err != nil {
+			return jsonError(err.Error())
+		}
+		return marshalJSON(saved)
+
+	case "get_calibration_stats":
+		if store == nil {
+			return jsonError("memory store is disabled")
+		}
+		ticker := normalizeTicker(strArg(args, "ticker"))
+		episodes := store.ListEpisodes(ticker)
+		return marshalJSON(computeCalibrationSummary(ticker, episodes, store.Stats()))
+
+	default:
+		return jsonError("unknown tool: " + name)
+	}
+}
+
+func normalizeTicker(s string) string {
+	return strings.ToUpper(strings.TrimSpace(s))
+}
+
+func normalizeCIK(s string) string {
+	trimmed := strings.TrimSpace(s)
+	if trimmed == "" {
+		return ""
+	}
+	for _, r := range trimmed {
+		if r < '0' || r > '9' {
+			return trimmed
+		}
+	}
+	if len(trimmed) < 10 {
+		return strings.Repeat("0", 10-len(trimmed)) + trimmed
+	}
+	return trimmed
+}
+
+func strPtrIfNonEmpty(s string) *string {
+	trimmed := strings.TrimSpace(s)
+	if trimmed == "" {
+		return nil
+	}
+	return &trimmed
+}
+
+func strArg(args map[string]any, key string) string {
+	if args == nil {
+		return ""
+	}
+	v, ok := args[key]
+	if !ok || v == nil {
+		return ""
+	}
+	s, ok := v.(string)
+	if !ok {
+		return ""
+	}
+	return s
+}
+
+func intArg(args map[string]any, key string, def, minVal, maxVal int) int {
+	if args == nil {
+		return def
+	}
+	v, ok := args[key]
+	if !ok || v == nil {
+		return def
+	}
+	var n int
+	switch val := v.(type) {
+	case int:
+		n = val
+	case int64:
+		n = int(val)
+	case float64:
+		n = int(val)
+	default:
+		return def
+	}
+	if n < minVal {
+		return minVal
+	}
+	if n > maxVal {
+		return maxVal
+	}
+	return n
+}
+
+func jsonError(msg string) string {
+	b, _ := json.Marshal(map[string]string{"error": msg})
+	return string(b)
+}
+
+func marshalJSON(v any) string {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return jsonError(err.Error())
+	}
+	return string(b)
+}
+
+func strSliceArg(args map[string]any, key string) []string {
