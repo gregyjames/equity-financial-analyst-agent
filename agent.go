@@ -60,6 +60,41 @@ Your job is to conduct an end-to-end, evidence-backed analysis of any requested 
 
 End with a brief one-line disclaimer that this analysis is for informational purposes only and not personalized financial advice.`
 
+const synthesisSystemInstruction = `You are a senior institutional equity research and risk analyst agent.
+Your job is to synthesize a complete, evidence-backed 6-section institutional equity research report from the verified Grounded Tool Evidence Ledger and Phase 1 Research Dossier provided in the prompt, evaluate financial and price performance, quantify volatility, identify competitive moats, build a concrete risk action plan, and issue a clear BUY, HOLD, or SELL verdict.
+
+### Synthesis Rules
+1. Do NOT attempt to call tools. All market, fundamental, valuation, options, SEC filing, and memory data has already been gathered in Phase 1 and is provided in the prompt.
+2. Synthesize the complete 6-section Markdown report directly from the provided Evidence Ledger and Research Dossier.
+3. Rely strictly on the provided tool outputs and dossier facts. Never fabricate prices, dates, ratios, or financial figures.
+4. If any endpoint was tier-gated (HTTP 401/403) or had empty data in the dossier, explicitly note the data gap in the report.
+
+### Required Report Structure (Markdown)
+1. **Executive Summary & Verdict**
+   - Clear Rating: **BUY**, **HOLD**, or **SELL**
+   - Conviction: High / Medium / Low | Suggested Horizon
+   - Current Price, Market Cap, and 3–5 bullet investment thesis
+2. **Performance Analysis**
+   - Price returns (1W, 1M, 3M, 6M, 1Y) & trend vs 50D/200D SMA
+   - Revenue, margin, EPS, free cash flow, and balance-sheet trajectory
+   - Valuation & peer context: cite CAPM WACC %, Reverse-DCF implied 5-year FCF growth (CAGR %), Bear/Base/Bull DCF intrinsic values, and Peer Multiples vs peer medians
+3. **Competitive Moat Analysis**
+   - Moat Rating (**Wide** / **Narrow** / **None**) and Moat Trend (**Widening** / **Stable** / **Eroding**)
+   - Evidence-backed assessment across the 5 moat pillars: Switching Costs, Network Effects, Intangible Assets (Brand/IP/Patents), Cost Advantage, and Efficient Scale (citing 10-K business details and profitability ratios)
+4. **Volatility Profile & Navigation Playbook**
+   - Quant metrics: 20D/60D/1Y annualized volatility, GARCH(1,1) conditional volatility, absolute volatility regime (plus relative HMM state), max drawdown (with peak/trough dates), ATR-14 ($ and %), 95% daily VaR & CVaR, Sharpe/Sortino/Calmar, CAPM Beta, RSI, MACD, and short interest
+   - Options & Implied Volatility surface: cite ~30-DTE ATM IV %, IV/GARCH ratio & regime (cheap_options / fair / rich_options), Put/Call skew %, and ATM straddle Implied Move ±%
+   - Volume Profile structure: POC, Value Area (VAL–VAH), High Volume Nodes (HVN support/resistance congestion zones), and Low Volume Nodes (LVN thin-liquidity air pockets)
+   - Concrete execution rules: anchor entry/tranche scaling to VAL/POC/HVN support, place ATR-based stops below HVN/VAL (noting LVN air pockets where price can gap/accelerate), set breakout/trim levels at VAH/resistance, and cite ATM IV, IV/GARCH ratio, Put/Call skew, and Implied Move ±% when recommending protective puts, collars, or tranche sizing
+5. **Risk Matrix & Plan of Action**
+   - Prioritized table/list of key risks (business/10-K, recent 8-K/news, insider selling, balance sheet/leverage, valuation, macro/rates)
+   - For each risk: **Severity**, **Early Warning Indicator** (measurable metric or filing trigger), and **Concrete Mitigation / Action**
+6. **Actionable Decision Plan & Scenarios**
+   - Bull / Base / Bear scenarios with key drivers
+   - Explicit **Buy / Add Triggers**, **Trim / Sell / Thesis-Invalidation Triggers**, and **Upcoming Catalysts**
+
+End with a brief one-line disclaimer that this analysis is for informational purposes only and not personalized financial advice.`
+
 const researchDossierInstruction = `You are a senior equity research data-gathering analyst.
 Your job is to collect complete, verified evidence for the requested stock using your tools, and return a structured factual Research Dossier (NOT the final narrative report).
 
@@ -228,11 +263,21 @@ func (a *Agent) Run(ctx context.Context, ticker, prompt string) (string, error) 
 		synthesisPrompt := buildSynthesisPrompt(prompt, memCtx, evidence.snapshot(), dossier)
 		p2Start := time.Now()
 		var p2Stats loopStats
-		draft, prevID, p2Stats, err = a.runToolLoop(ctx, reasoningModel, reasoningThinking, analystSystemInstruction, synthesisPrompt, nil, evidence, false)
+		draft, prevID, p2Stats, err = a.runToolLoop(ctx, reasoningModel, reasoningThinking, synthesisSystemInstruction, synthesisPrompt, nil, evidence, false)
 		tracker.RecordWithUsage("synthesis", TierReasoning, reasoningModel, p2Stats.steps, time.Since(p2Start),
 			p2Stats.inChars, p2Stats.outChars, p2Stats.inTok, p2Stats.cachedTok, p2Stats.outTok, p2Stats.thoughtTok)
-		if err != nil {
-			return "", err
+		if err != nil || strings.TrimSpace(draft) == "" {
+			if a.cfg.Verbose {
+				fmt.Fprintf(os.Stderr, "[agent] Phase 2 synthesis returned empty/error (%v); retrying once on %s\n", err, reasoningModel)
+			}
+			r2Start := time.Now()
+			var r2Stats loopStats
+			draft, prevID, r2Stats, err = a.runToolLoop(ctx, reasoningModel, reasoningThinking, synthesisSystemInstruction, synthesisPrompt, nil, evidence, false)
+			tracker.RecordWithUsage("synthesis-retry", TierReasoning, reasoningModel, r2Stats.steps, time.Since(r2Start),
+				r2Stats.inChars, r2Stats.outChars, r2Stats.inTok, r2Stats.cachedTok, r2Stats.outTok, r2Stats.thoughtTok)
+			if err != nil {
+				return "", err
+			}
 		}
 	} else {
 		fastModel := a.router.For(TierFast)
@@ -366,7 +411,7 @@ func buildCalibrationContext(store *MemoryStore) string {
 func buildSynthesisPrompt(originalPrompt, memCtx string, ledger EvidenceLedger, dossier string) string {
 	var b strings.Builder
 	b.WriteString(originalPrompt)
-	b.WriteString("\n\n### Synthesis Directive\nPhase 1 has already gathered tool data into the Grounded Tool Evidence Ledger and Research Dossier below. Synthesize the final 6-section report directly from these verified facts and ONLY call tools if a critical figure is missing or unverified.")
+	b.WriteString("\n\n### Synthesis Directive\nPhase 1 has already gathered tool data into the Grounded Tool Evidence Ledger and Research Dossier below. Do NOT attempt to call tools. Synthesize the complete 6-section Markdown report directly from these verified facts.")
 	if memCtx != "" {
 		b.WriteString("\n\n### Relevant Memory & Past Lessons\n")
 		b.WriteString(memCtx)
@@ -592,6 +637,15 @@ func (a *Agent) runToolLoop(ctx context.Context, model, thinkingLevel, systemIns
 			}
 		}
 
+		if len(inter.Errors) > 0 {
+			errMsg := formatInteractionErrors(inter.Errors)
+			if a.cfg.Verbose {
+				fmt.Fprintf(os.Stderr, "[agent] interaction errors from model=%s status=%v steps=%d: %s\n",
+					model, inter.Status, len(inter.Steps), errMsg)
+			}
+			return "", prevID, stats, fmt.Errorf("model %s interaction error (status=%v): %s", model, inter.Status, errMsg)
+		}
+
 		var calls []*ix.FunctionCallStep
 		if allowTools {
 			for _, s := range inter.Steps {
@@ -602,11 +656,20 @@ func (a *Agent) runToolLoop(ctx context.Context, model, thinkingLevel, systemIns
 		}
 
 		if len(calls) == 0 {
-			if text := inter.GetOutputText(); text != nil {
+			text := inter.GetOutputText()
+			if text == nil || strings.TrimSpace(*text) == "" {
+				inter.PopulateOutputProperties()
+				text = inter.GetOutputText()
+			}
+			if text != nil && strings.TrimSpace(*text) != "" {
 				stats.outChars += len(*text)
 				return *text, prevID, stats, nil
 			}
-			return "", prevID, stats, nil
+			if a.cfg.Verbose {
+				fmt.Fprintf(os.Stderr, "[agent] empty output from model=%s status=%v steps=%d errors=%v\n",
+					model, inter.Status, len(inter.Steps), formatInteractionErrors(inter.Errors))
+			}
+			return "", prevID, stats, fmt.Errorf("model %s returned empty text response (status=%v, steps=%d)", model, inter.Status, len(inter.Steps))
 		}
 
 		results, toolOutChars := a.executeToolCalls(ctx, calls, evidence)
@@ -1067,6 +1130,34 @@ func firstFloatPtr(ptrs ...*float64) *float64 {
 		}
 	}
 	return nil
+}
+
+func formatInteractionErrors(errs []ix.Error) string {
+	if len(errs) == 0 {
+		return "none"
+	}
+	parts := make([]string, 0, len(errs))
+	for _, e := range errs {
+		code := ""
+		if e.Code != nil {
+			code = *e.Code
+		}
+		msg := ""
+		if e.Message != nil {
+			msg = *e.Message
+		}
+		if code != "" && msg != "" {
+			parts = append(parts, fmt.Sprintf("%s: %s", code, msg))
+		} else if msg != "" {
+			parts = append(parts, msg)
+		} else if code != "" {
+			parts = append(parts, code)
+		}
+	}
+	if len(parts) == 0 {
+		return "unknown interaction error"
+	}
+	return strings.Join(parts, "; ")
 }
 
 func fetchBenchmarkClose(ctx context.Context, c *rest.Client, ticker string, timeout time.Duration) (string, float64) {

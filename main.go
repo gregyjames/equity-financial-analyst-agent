@@ -118,16 +118,17 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	if strings.TrimSpace(report) == "" {
+		log.Fatal("agent returned an empty report; output file not written")
+	}
 
-	if strings.TrimSpace(report) != "" {
-		fmt.Println(report)
-		if *outFlag != "" {
-			if err := os.WriteFile(*outFlag, []byte(report+"\n"), 0o644); err != nil {
-				log.Fatalf("failed to write report to %s: %v", *outFlag, err)
-			}
-			if *verboseFlag {
-				fmt.Fprintf(os.Stderr, "[agent] wrote report to %s\n", *outFlag)
-			}
+	fmt.Println(report)
+	if *outFlag != "" {
+		if err := os.WriteFile(*outFlag, []byte(report+"\n"), 0o644); err != nil {
+			log.Fatalf("failed to write report to %s: %v", *outFlag, err)
+		}
+		if *verboseFlag {
+			fmt.Fprintf(os.Stderr, "[agent] wrote report to %s\n", *outFlag)
 		}
 	}
 }

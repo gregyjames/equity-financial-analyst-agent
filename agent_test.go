@@ -808,3 +808,85 @@ func (p *prefetchMuHelper) record(m map[string]map[string]any, name string, args
 	defer p.mu.Unlock()
 	m[name] = args
 }
+
+func TestAgentRun_EmptyOutputErrorsAndPhase2RetrySucceeds(t *testing.T) {
+	// 1. Single-model run returning empty OutputText must return a descriptive error instead of "", nil.
+	singleAgent := NewAgent(AgentConfig{
+		Model:            "gemini-2.5-flash",
+		MaxSteps:         3,
+		ToolTimeout:      2 * time.Second,
+		EnableReflection: false,
+	})
+	singleAgent.createInter = func(ctx context.Context, req operations.CreateInteractionRequest, opts ...operations.Option) (*operations.CreateInteractionResponse, error) {
+		return textInteractionResponse("empty-1", "   "), nil
+	}
+	if _, err := singleAgent.Run(context.Background(), "UBER", "Analyze UBER"); err == nil || !strings.Contains(err.Error(), "returned empty text response") {
+		t.Fatalf("expected descriptive empty text error from runToolLoop, got %v", err)
+	}
+
+	// 2. Interaction with inter.Errors must return a descriptive error containing the error message.
+	errAgent := NewAgent(AgentConfig{
+		Model:            "gemini-2.5-flash",
+		MaxSteps:         3,
+		ToolTimeout:      2 * time.Second,
+		EnableReflection: false,
+	})
+	errAgent.createInter = func(ctx context.Context, req operations.CreateInteractionRequest, opts ...operations.Option) (*operations.CreateInteractionResponse, error) {
+		resp := textInteractionResponse("err-1", "")
+		code := "RESOURCE_EXHAUSTED"
+		msg := "quota limit exceeded"
+		resp.Interaction.Errors = []ix.Error{{Code: &code, Message: &msg}}
+		return resp, nil
+	}
+	if _, err := errAgent.Run(context.Background(), "UBER", "Analyze UBER"); err == nil || !strings.Contains(err.Error(), "quota limit exceeded") {
+		t.Fatalf("expected interaction error message to propagate, got %v", err)
+	}
+
+	// 3. Multi-model Phase 2 synthesis returning empty text on first attempt must retry once with tool-free synthesisSystemInstruction and succeed.
+	multiAgent := NewAgent(AgentConfig{
+		FastModel:        "gemini-4-hydrogen",
+		ReasoningModel:   "gemini-4-neon",
+		CriticModel:      "gemini-4-argon",
+		MaxSteps:         5,
+		ToolTimeout:      2 * time.Second,
+		EnableReflection: false,
+	})
+	callCount := 0
+	var phase2SysInstructions []string
+	multiAgent.createInter = func(ctx context.Context, req operations.CreateInteractionRequest, opts ...operations.Option) (*operations.CreateInteractionResponse, error) {
+		callCount++
+		switch callCount {
+		case 1:
+			// Phase 1 dossier succeeds
+			return textInteractionResponse("p1-ok", "DOSSIER: UBER close $72.50, WACC 9.1%."), nil
+		case 2:
+			// Phase 2 first attempt returns empty output
+			if req.Body.CreateModelInteraction.SystemInstruction != nil {
+				phase2SysInstructions = append(phase2SysInstructions, *req.Body.CreateModelInteraction.SystemInstruction)
+			}
+			return textInteractionResponse("p2-empty", ""), nil
+		case 3:
+			// Phase 2 automatic retry succeeds
+			if req.Body.CreateModelInteraction.SystemInstruction != nil {
+				phase2SysInstructions = append(phase2SysInstructions, *req.Body.CreateModelInteraction.SystemInstruction)
+			}
+			return textInteractionResponse("p2-retry-ok", sampleCompleteReport), nil
+		default:
+			t.Fatalf("unexpected call %d", callCount)
+			return nil, nil
+		}
+	}
+	report, err := multiAgent.Run(context.Background(), "UBER", "Analyze UBER")
+	if err != nil {
+		t.Fatalf("expected Phase 2 synthesis retry to succeed, got error: %v", err)
+	}
+	if callCount != 3 {
+		t.Fatalf("expected 3 interaction calls (Phase 1 + Phase 2 empty + Phase 2 retry), got %d", callCount)
+	}
+	if !strings.Contains(report, "Executive Summary & Verdict") {
+		t.Fatalf("expected complete report after retry, got %q", report)
+	}
+	if len(phase2SysInstructions) != 2 || !strings.Contains(phase2SysInstructions[0], "Do NOT attempt to call tools") {
+		t.Fatalf("expected Phase 2 to use tool-free synthesisSystemInstruction, got %v", phase2SysInstructions)
+	}
+}
