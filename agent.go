@@ -85,12 +85,14 @@ type AgentConfig struct {
 	MaxSteps         int
 	ToolTimeout      time.Duration
 	EnableReflection bool
+	DisablePrefetch  bool
 	MaxRefinements   int
 	Verbose          bool
 }
 
 type interactionFn func(ctx context.Context, req operations.CreateInteractionRequest, opts ...operations.Option) (*operations.CreateInteractionResponse, error)
 type critiqueFn func(ctx context.Context, ticker, draftReport string, rubric RubricResult, memoryContext string, ledger EvidenceLedger) (CritiqueResult, error)
+type prefetchToolFn func(ctx context.Context, toolName string, args map[string]any) string
 
 // Agent orchestrates multi-step tool-calling research, memory injection,
 // self-improving reflection, and episodic/procedural memory persistence.
@@ -99,6 +101,7 @@ type Agent struct {
 	router        *ModelRouter
 	createInter   interactionFn
 	critiqueDraft critiqueFn
+	prefetchFn    prefetchToolFn
 }
 
 // NewAgent constructs an Agent with sensible defaults for unset config fields.
@@ -159,11 +162,18 @@ func (a *Agent) Run(ctx context.Context, ticker, prompt string) (string, error) 
 	}
 
 	normTicker := normalizeTicker(ticker)
+	evidence := &evidenceCollector{targetTicker: normTicker}
+
+	var prefetchBlock string
+	if normTicker != "" && !a.cfg.DisablePrefetch && (a.prefetchFn != nil || a.cfg.MassiveClient != nil) {
+		prefetchBlock = a.prefetchCoreData(ctx, normTicker, evidence)
+	}
+
 	var memCtx string
 	var appliedLessonIDs []string
 	if a.cfg.MemoryStore != nil {
 		var rawCtx string
-		rawCtx, appliedLessonIDs = a.cfg.MemoryStore.FormatContextForPromptWithIDs(normTicker, prompt, nil, nil)
+		rawCtx, appliedLessonIDs = a.cfg.MemoryStore.FormatContextForPromptWithIDs(normTicker, prompt, evidence.snapshot().RelatedTickers, nil)
 		memCtx = strings.TrimSpace(rawCtx)
 		if calCtx := buildCalibrationContext(a.cfg.MemoryStore); calCtx != "" {
 			if memCtx != "" {
@@ -182,18 +192,21 @@ func (a *Agent) Run(ctx context.Context, ticker, prompt string) (string, error) 
 
 	effectivePrompt := prompt
 	if memCtx != "" {
-		effectivePrompt = fmt.Sprintf("%s\n\n### Relevant Memory & Past Lessons\n%s", prompt, memCtx)
+		effectivePrompt = fmt.Sprintf("%s\n\n### Relevant Memory & Past Lessons\n%s", effectivePrompt, memCtx)
+	}
+	if prefetchBlock != "" {
+		effectivePrompt = fmt.Sprintf("%s\n\n### Prefetched Core Data (Do NOT re-call unless different parameters are needed)\n%s", effectivePrompt, prefetchBlock)
 	}
 
-	evidence := &evidenceCollector{targetTicker: normTicker}
 	var draft string
 	var prevID *string
 
 	if a.router.IsMultiModel() {
 		// Phase 1: Fast tool-calling research dossier
 		fastModel := a.router.For(TierFast)
+		fastThinking := a.router.ThinkingLevelFor(TierFast)
 		p1Start := time.Now()
-		dossier, _, p1Stats, err := a.runToolLoop(ctx, fastModel, researchDossierInstruction, effectivePrompt, nil, evidence, true)
+		dossier, _, p1Stats, err := a.runToolLoop(ctx, fastModel, fastThinking, researchDossierInstruction, effectivePrompt, nil, evidence, true)
 		tracker.RecordWithUsage("research", TierFast, fastModel, p1Stats.steps, time.Since(p1Start),
 			p1Stats.inChars, p1Stats.outChars, p1Stats.inTok, p1Stats.cachedTok, p1Stats.outTok, p1Stats.thoughtTok)
 		if err != nil {
@@ -202,10 +215,11 @@ func (a *Agent) Run(ctx context.Context, ticker, prompt string) (string, error) 
 
 		// Phase 2: Strong reasoning synthesis on a fresh interaction (tool-free to save schema tokens)
 		reasoningModel := a.router.For(TierReasoning)
+		reasoningThinking := a.router.ThinkingLevelFor(TierReasoning)
 		synthesisPrompt := buildSynthesisPrompt(prompt, memCtx, evidence.snapshot(), dossier)
 		p2Start := time.Now()
 		var p2Stats loopStats
-		draft, prevID, p2Stats, err = a.runToolLoop(ctx, reasoningModel, analystSystemInstruction, synthesisPrompt, nil, evidence, false)
+		draft, prevID, p2Stats, err = a.runToolLoop(ctx, reasoningModel, reasoningThinking, analystSystemInstruction, synthesisPrompt, nil, evidence, false)
 		tracker.RecordWithUsage("synthesis", TierReasoning, reasoningModel, p2Stats.steps, time.Since(p2Start),
 			p2Stats.inChars, p2Stats.outChars, p2Stats.inTok, p2Stats.cachedTok, p2Stats.outTok, p2Stats.thoughtTok)
 		if err != nil {
@@ -213,10 +227,11 @@ func (a *Agent) Run(ctx context.Context, ticker, prompt string) (string, error) 
 		}
 	} else {
 		fastModel := a.router.For(TierFast)
+		fastThinking := a.router.ThinkingLevelFor(TierFast)
 		p1Start := time.Now()
 		var p1Stats loopStats
 		var err error
-		draft, prevID, p1Stats, err = a.runToolLoop(ctx, fastModel, analystSystemInstruction, effectivePrompt, nil, evidence, true)
+		draft, prevID, p1Stats, err = a.runToolLoop(ctx, fastModel, fastThinking, analystSystemInstruction, effectivePrompt, nil, evidence, true)
 		tracker.RecordWithUsage("analysis", TierFast, fastModel, p1Stats.steps, time.Since(p1Start),
 			p1Stats.inChars, p1Stats.outChars, p1Stats.inTok, p1Stats.cachedTok, p1Stats.outTok, p1Stats.thoughtTok)
 		if err != nil {
@@ -272,7 +287,8 @@ func (a *Agent) Run(ctx context.Context, ticker, prompt string) (string, error) 
 				revInstructions,
 			)
 			rStart := time.Now()
-			revised, nextID, rStats, revErr := a.runToolLoop(ctx, reasoningModel, analystSystemInstruction, revisionPrompt, prevID, evidence, true)
+			reasoningThinking := a.router.ThinkingLevelFor(TierReasoning)
+			revised, nextID, rStats, revErr := a.runToolLoop(ctx, reasoningModel, reasoningThinking, analystSystemInstruction, revisionPrompt, prevID, evidence, true)
 			tracker.RecordWithUsage("revision", TierReasoning, reasoningModel, rStats.steps, time.Since(rStart),
 				rStats.inChars, rStats.outChars, rStats.inTok, rStats.cachedTok, rStats.outTok, rStats.thoughtTok)
 			if revErr != nil {
@@ -365,6 +381,67 @@ func buildSynthesisPrompt(originalPrompt, memCtx string, ledger EvidenceLedger, 
 	return b.String()
 }
 
+type prefetchSpec struct {
+	name string
+	args map[string]any
+}
+
+func (a *Agent) prefetchCoreData(ctx context.Context, normTicker string, evidence *evidenceCollector) string {
+	specs := []prefetchSpec{
+		{name: "get_current_time", args: map[string]any{}},
+		{name: "get_ticker_overview", args: map[string]any{"ticker": normTicker}},
+		{name: "get_stock_snapshot", args: map[string]any{"ticker": normTicker}},
+		{name: "analyze_price_volatility", args: map[string]any{"ticker": normTicker}},
+		{name: "get_financials", args: map[string]any{"ticker": normTicker, "statement": "all", "timeframe": "quarterly", "limit": float64(4)}},
+		{name: "get_financial_ratios", args: map[string]any{"ticker": normTicker}},
+		{name: "get_related_tickers", args: map[string]any{"ticker": normTicker}},
+	}
+
+	outputs := make([]string, len(specs))
+	var wg sync.WaitGroup
+	start := time.Now()
+
+	for i, spec := range specs {
+		wg.Add(1)
+		go func(idx int, s prefetchSpec) {
+			defer wg.Done()
+			tStart := time.Now()
+			toolCtx, cancel := context.WithTimeout(ctx, a.cfg.ToolTimeout)
+			defer cancel()
+
+			var out string
+			if a.prefetchFn != nil {
+				out = a.prefetchFn(toolCtx, s.name, s.args)
+			} else {
+				out = executeToolWithMemory(toolCtx, a.cfg.MassiveClient, a.cfg.MemoryStore, s.name, s.args)
+			}
+			if evidence != nil {
+				evidence.record(s.name, s.args, out)
+			}
+			if a.cfg.Verbose {
+				fmt.Fprintf(os.Stderr, "[prefetch] %s(%v) -> %d bytes (%s)\n",
+					s.name, s.args, len(out), time.Since(tStart).Round(time.Millisecond))
+			}
+			outputs[idx] = out
+		}(i, spec)
+	}
+	wg.Wait()
+
+	var sb strings.Builder
+	for i, spec := range specs {
+		out := strings.TrimSpace(outputs[i])
+		if out == "" {
+			continue
+		}
+		fmt.Fprintf(&sb, "- **%s**: %s\n", spec.name, out)
+	}
+	if a.cfg.Verbose {
+		fmt.Fprintf(os.Stderr, "[prefetch] completed %d core tools in %s (%d bytes)\n",
+			len(specs), time.Since(start).Round(time.Millisecond), sb.Len())
+	}
+	return strings.TrimSpace(sb.String())
+}
+
 type loopStats struct {
 	steps      int
 	inChars    int
@@ -375,10 +452,16 @@ type loopStats struct {
 	thoughtTok int
 }
 
-func (a *Agent) runToolLoop(ctx context.Context, model, systemInstruction, initialPrompt string, prevID *string, evidence *evidenceCollector, allowTools bool) (string, *string, loopStats, error) {
+func (a *Agent) runToolLoop(ctx context.Context, model, thinkingLevel, systemInstruction, initialPrompt string, prevID *string, evidence *evidenceCollector, allowTools bool) (string, *string, loopStats, error) {
 	var tools []ix.Tool
 	if allowTools {
 		tools = toolDeclarations()
+	}
+	var genCfg *ix.GenerationConfig
+	if strings.TrimSpace(thinkingLevel) != "" {
+		genCfg = &ix.GenerationConfig{
+			ThinkingLevel: ix.ThinkingLevel(thinkingLevel).ToPointer(),
+		}
 	}
 	input := ix.NewInteractionsInput(initialPrompt)
 	stats := loopStats{
@@ -394,6 +477,7 @@ func (a *Agent) runToolLoop(ctx context.Context, model, systemInstruction, initi
 				Input:                 &input,
 				PreviousInteractionID: prevID,
 				Tools:                 tools,
+				GenerationConfig:      genCfg,
 			}),
 		})
 		if err != nil {

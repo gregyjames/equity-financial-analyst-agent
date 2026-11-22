@@ -18,12 +18,71 @@ const (
 	TierCritic    ModelTier = "critic"
 )
 
-// ModelConfig configures per-tier model overrides with a shared fallback default.
+// ModelConfig configures per-tier model overrides and thinking levels with a shared fallback default.
 type ModelConfig struct {
-	DefaultModel   string
-	FastModel      string
-	ReasoningModel string
-	CriticModel    string
+	DefaultModel      string
+	FastModel         string
+	ReasoningModel    string
+	CriticModel       string
+	FastThinking      string
+	ReasoningThinking string
+	CriticThinking    string
+}
+
+// ModelPricing defines per-1M token USD rates for input, cached input, and output/thought tokens.
+type ModelPricing struct {
+	InputPer1M  float64
+	CachedPer1M float64
+	OutputPer1M float64
+}
+
+var modelPricingTable = []struct {
+	prefix  string
+	pricing ModelPricing
+}{
+	{"gemini-4-hydrogen", ModelPricing{InputPer1M: 1.50, CachedPer1M: 0.075, OutputPer1M: 7.50}},
+	{"gemini-4-neon", ModelPricing{InputPer1M: 3.00, CachedPer1M: 0.15, OutputPer1M: 15.00}},
+	{"gemini-4-argon", ModelPricing{InputPer1M: 2.00, CachedPer1M: 0.10, OutputPer1M: 10.00}},
+	{"gemini-4-carbon", ModelPricing{InputPer1M: 2.00, CachedPer1M: 0.10, OutputPer1M: 10.00}},
+	{"gemini-3.8-flash", ModelPricing{InputPer1M: 0.75, CachedPer1M: 0.0375, OutputPer1M: 3.75}},
+	{"gemini-3.7", ModelPricing{InputPer1M: 0.75, CachedPer1M: 0.0375, OutputPer1M: 3.75}},
+	{"gemini-3.6", ModelPricing{InputPer1M: 0.75, CachedPer1M: 0.0375, OutputPer1M: 3.75}},
+	{"gemini-3.5-flash-lite", ModelPricing{InputPer1M: 0.30, CachedPer1M: 0.015, OutputPer1M: 2.50}},
+	{"gemini-2.5-flash", ModelPricing{InputPer1M: 0.30, CachedPer1M: 0.03, OutputPer1M: 2.50}},
+	{"gemini-2.5-pro", ModelPricing{InputPer1M: 1.25, CachedPer1M: 0.125, OutputPer1M: 10.00}},
+}
+
+// LookupModelPricing returns per-1M token USD pricing for known Gemini models by prefix.
+func LookupModelPricing(model string) (ModelPricing, bool) {
+	norm := strings.ToLower(strings.TrimSpace(model))
+	if norm == "" {
+		return ModelPricing{}, false
+	}
+	for _, entry := range modelPricingTable {
+		if strings.HasPrefix(norm, entry.prefix) {
+			return entry.pricing, true
+		}
+	}
+	return ModelPricing{}, false
+}
+
+// EstimatePhaseCostUSD estimates USD cost for a PhaseMetric using actual tokens (or char estimates if 0).
+func EstimatePhaseCostUSD(m PhaseMetric) float64 {
+	pricing, ok := LookupModelPricing(m.Model)
+	if !ok {
+		return 0
+	}
+	inTok, cachedTok, outTok, thoughtTok := m.EstInputTokens, 0, m.EstOutputTokens, 0
+	if m.ActualInputTokens > 0 || m.ActualOutputTokens > 0 || m.ActualThoughtTokens > 0 {
+		inTok = m.ActualInputTokens
+		cachedTok = m.ActualCachedTokens
+		outTok = m.ActualOutputTokens
+		thoughtTok = m.ActualThoughtTokens
+	}
+	nonCachedIn := max(0, inTok-cachedTok)
+	return (float64(nonCachedIn)*pricing.InputPer1M +
+		float64(cachedTok)*pricing.CachedPer1M +
+		float64(outTok+thoughtTok)*pricing.OutputPer1M) / 1_000_000.0
 }
 
 // ModelRouter resolves the concrete model name for each ModelTier.
@@ -37,6 +96,9 @@ func NewModelRouter(cfg ModelConfig) *ModelRouter {
 	cfg.FastModel = strings.TrimSpace(cfg.FastModel)
 	cfg.ReasoningModel = strings.TrimSpace(cfg.ReasoningModel)
 	cfg.CriticModel = strings.TrimSpace(cfg.CriticModel)
+	cfg.FastThinking = strings.ToLower(strings.TrimSpace(cfg.FastThinking))
+	cfg.ReasoningThinking = strings.ToLower(strings.TrimSpace(cfg.ReasoningThinking))
+	cfg.CriticThinking = strings.ToLower(strings.TrimSpace(cfg.CriticThinking))
 	if cfg.DefaultModel == "" {
 		cfg.DefaultModel = defaultFallbackModel
 	}
@@ -69,6 +131,35 @@ func (r *ModelRouter) For(tier ModelTier) string {
 		return r.cfg.DefaultModel
 	default:
 		return r.cfg.DefaultModel
+	}
+}
+
+// ThinkingLevelFor returns the configured thinking level for tier (defaults: fast=low, reasoning=medium, critic=medium).
+func (r *ModelRouter) ThinkingLevelFor(tier ModelTier) string {
+	if r == nil {
+		if tier == TierFast {
+			return "low"
+		}
+		return "medium"
+	}
+	switch tier {
+	case TierFast:
+		if r.cfg.FastThinking != "" {
+			return r.cfg.FastThinking
+		}
+		return "low"
+	case TierReasoning:
+		if r.cfg.ReasoningThinking != "" {
+			return r.cfg.ReasoningThinking
+		}
+		return "medium"
+	case TierCritic:
+		if r.cfg.CriticThinking != "" {
+			return r.cfg.CriticThinking
+		}
+		return "medium"
+	default:
+		return "low"
 	}
 }
 
@@ -190,6 +281,7 @@ func (t *PhaseTracker) Summary() string {
 	var totalDur time.Duration
 	var totalInTok, totalOutTok int
 	var totalActIn, totalActCached, totalActOut, totalActThought int
+	var totalCostUSD float64
 
 	b.WriteString("[telemetry] Phase summary:\n")
 	for _, m := range metrics {
@@ -201,23 +293,33 @@ func (t *PhaseTracker) Summary() string {
 		totalActCached += m.ActualCachedTokens
 		totalActOut += m.ActualOutputTokens
 		totalActThought += m.ActualThoughtTokens
+		cost := EstimatePhaseCostUSD(m)
+		totalCostUSD += cost
+		costSuffix := ""
+		if cost > 0 {
+			costSuffix = fmt.Sprintf(" (~$%.4f)", cost)
+		}
 
 		if m.ActualInputTokens > 0 || m.ActualOutputTokens > 0 || m.ActualThoughtTokens > 0 {
-			fmt.Fprintf(&b, "  - %-12s tier=%-9s model=%-20s steps=%d dur=%s tokens: in=%d cached=%d out=%d thought=%d\n",
+			fmt.Fprintf(&b, "  - %-12s tier=%-9s model=%-20s steps=%d dur=%s tokens: in=%d cached=%d out=%d thought=%d%s\n",
 				m.Phase, m.Tier, m.Model, m.Steps, m.Duration.Round(time.Millisecond),
-				m.ActualInputTokens, m.ActualCachedTokens, m.ActualOutputTokens, m.ActualThoughtTokens)
+				m.ActualInputTokens, m.ActualCachedTokens, m.ActualOutputTokens, m.ActualThoughtTokens, costSuffix)
 		} else {
-			fmt.Fprintf(&b, "  - %-12s tier=%-9s model=%-20s steps=%d dur=%s est_tokens=~%d in / ~%d out\n",
-				m.Phase, m.Tier, m.Model, m.Steps, m.Duration.Round(time.Millisecond), m.EstInputTokens, m.EstOutputTokens)
+			fmt.Fprintf(&b, "  - %-12s tier=%-9s model=%-20s steps=%d dur=%s est_tokens=~%d in / ~%d out%s\n",
+				m.Phase, m.Tier, m.Model, m.Steps, m.Duration.Round(time.Millisecond), m.EstInputTokens, m.EstOutputTokens, costSuffix)
 		}
 	}
+	totalCostSuffix := ""
+	if totalCostUSD > 0 {
+		totalCostSuffix = fmt.Sprintf(" total ~$%.4f", totalCostUSD)
+	}
 	if totalActIn > 0 || totalActOut > 0 || totalActThought > 0 {
-		fmt.Fprintf(&b, "  - %-12s steps=%d dur=%s tokens: in=%d cached=%d out=%d thought=%d",
+		fmt.Fprintf(&b, "  - %-12s steps=%d dur=%s tokens: in=%d cached=%d out=%d thought=%d%s",
 			"TOTAL", totalSteps, totalDur.Round(time.Millisecond),
-			totalActIn, totalActCached, totalActOut, totalActThought)
+			totalActIn, totalActCached, totalActOut, totalActThought, totalCostSuffix)
 	} else {
-		fmt.Fprintf(&b, "  - %-12s steps=%d dur=%s est_tokens=~%d in / ~%d out",
-			"TOTAL", totalSteps, totalDur.Round(time.Millisecond), totalInTok, totalOutTok)
+		fmt.Fprintf(&b, "  - %-12s steps=%d dur=%s est_tokens=~%d in / ~%d out%s",
+			"TOTAL", totalSteps, totalDur.Round(time.Millisecond), totalInTok, totalOutTok, totalCostSuffix)
 	}
 
 	return b.String()

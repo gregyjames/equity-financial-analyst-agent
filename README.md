@@ -14,7 +14,10 @@ It conducts end-to-end institutional equity research using 20 live market, SEC f
   - Captures a thread-safe `EvidenceLedger` during tool execution and verifies draft figures against it (`EvaluateReportRubricWithEvidence`).
   - Runs a Dual-Role Fact-Checker + Adversarial Bear/Risk Manager critique pass (`CritiqueAndDistillWithEvidence`), enforcing the **Echo Gap** guard (unverified critique lessons are capped at `0.40` confidence and only saved when a real gap is caught).
   - Calibrates historical `BUY`/`HOLD`/`SELL` calls against live prices and `SPY` benchmark alpha using volatility-scaled thresholds, computes **Brier score** and per-conviction accuracy, updates **Laplace lesson utility** (auto-deprecating harmful rules), and runs **LLM causal post-mortems** on misses (`-review-outcomes`).
-- **Tiered Multi-Model Routing, Lazy Tool Loading & Real Token Telemetry**: Routes fast parallel tool-calling (`TierFast`, using Gemini `ToolSearch` + `DeferLoading` so only 7 core tools load eagerly and 13 specialized tools load on demand), tool-free deep report synthesis (`TierReasoning`), and adversarial critique/post-mortems (`TierCritic`) across Gemini models with per-phase latency and real `inter.Usage` token tracking (`in`, `cached`, `out`, `thought` tokens in `PhaseTracker`).
+- **Tiered Multi-Model Routing, Deterministic Prefetch, Lazy Tool Loading & `$` Cost Telemetry**:
+  - **Deterministic Parallel Prefetch**: Automatically prefetches 7 core market, quant/volatility, 3-statement fundamental (`statement="all"`), and peer tools in parallel before Turn 1 (can be disabled via `-no-prefetch`), recording results into `EvidenceLedger` and injecting a `### Prefetched Core Data` block so Phase 1 skips 2–3 redundant round-trips.
+  - **Per-Phase Thinking Levels & Lazy Tool Loading**: Routes fast parallel tool-calling (`TierFast` with `thinking_level="low"` and Gemini `ToolSearch` + `DeferLoading`), tool-free deep report synthesis (`TierReasoning` with `thinking_level="medium"`), and adversarial critique/post-mortems (`TierCritic` with `thinking_level="medium"`) across Gemini models.
+  - **Real Token & `$` Cost Telemetry**: Tracks per-phase latency, actual API `inter.Usage` tokens (`in`, `cached`, `out`, `thought`), and estimated USD cost (`~$0.XXXX` per phase and total run cost in `PhaseTracker`).
 
 ## Architecture Map
 
@@ -126,6 +129,7 @@ go build -o gemini-agent .
 | `-verbose` | `false` | Log tool calls, memory injection, reflection passes, and `PhaseTracker` telemetry to `stderr` |
 | `-memory-dir` | `".agent_memory"` | Directory for persistent 3-tier JSON memory files |
 | `-no-memory` | `false` | Disable persistent agent memory |
+| `-no-prefetch` | `false` | Disable deterministic parallel prefetch of core market/quant/fundamental tools before Turn 1 |
 | `-reflect` | `true` | Enable self-improving rubric, evidence, and adversarial critique pass |
 | `-review-outcomes` | `false` | Evaluate past `BUY`/`HOLD`/`SELL` episodes against live prices & `SPY` alpha and print calibration summary |
 | `-min-age` | `24h` | Minimum age of episodes before outcome calibration (e.g., `24h`, `168h`) |

@@ -467,6 +467,9 @@ func CritiqueAndDistillWithEvidence(
 			Model:             ix.Model(model),
 			SystemInstruction: genai.Ptr(critiqueSystemInstruction),
 			Input:             &input,
+			GenerationConfig: &ix.GenerationConfig{
+				ThinkingLevel: ix.ThinkingLevel("medium").ToPointer(),
+			},
 		}),
 	})
 	if err != nil {

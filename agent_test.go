@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -521,10 +522,11 @@ func TestAgentRun_MultiModelTwoPhaseRouting(t *testing.T) {
 	}
 
 	type recordedCall struct {
-		model     string
-		prevID    *string
-		prompt    string
-		toolCount int
+		model         string
+		prevID        *string
+		prompt        string
+		toolCount     int
+		thinkingLevel string
 	}
 	var calls []recordedCall
 
@@ -547,11 +549,16 @@ func TestAgentRun_MultiModelTwoPhaseRouting(t *testing.T) {
 		if req.Body.CreateModelInteraction.Input != nil && req.Body.CreateModelInteraction.Input.Str != nil {
 			inStr = *req.Body.CreateModelInteraction.Input.Str
 		}
+		var tLevel string
+		if req.Body.CreateModelInteraction.GenerationConfig != nil && req.Body.CreateModelInteraction.GenerationConfig.ThinkingLevel != nil {
+			tLevel = string(*req.Body.CreateModelInteraction.GenerationConfig.ThinkingLevel)
+		}
 		calls = append(calls, recordedCall{
-			model:     string(req.Body.CreateModelInteraction.Model),
-			prevID:    req.Body.CreateModelInteraction.PreviousInteractionID,
-			prompt:    inStr,
-			toolCount: len(req.Body.CreateModelInteraction.Tools),
+			model:         string(req.Body.CreateModelInteraction.Model),
+			prevID:        req.Body.CreateModelInteraction.PreviousInteractionID,
+			prompt:        inStr,
+			toolCount:     len(req.Body.CreateModelInteraction.Tools),
+			thinkingLevel: tLevel,
 		})
 
 		switch step {
@@ -620,8 +627,14 @@ func TestAgentRun_MultiModelTwoPhaseRouting(t *testing.T) {
 	if calls[0].model != "gemini-2.5-flash" || calls[1].model != "gemini-2.5-flash" {
 		t.Errorf("expected Phase 1 on gemini-2.5-flash, got %q, %q", calls[0].model, calls[1].model)
 	}
+	if calls[0].thinkingLevel != "low" || calls[1].thinkingLevel != "low" {
+		t.Errorf("expected Phase 1 thinkingLevel 'low', got %q, %q", calls[0].thinkingLevel, calls[1].thinkingLevel)
+	}
 	if calls[2].model != "gemini-2.5-pro" {
 		t.Errorf("expected Phase 2 on gemini-2.5-pro, got %q", calls[2].model)
+	}
+	if calls[2].thinkingLevel != "medium" {
+		t.Errorf("expected Phase 2 thinkingLevel 'medium', got %q", calls[2].thinkingLevel)
 	}
 	if calls[2].prevID != nil {
 		t.Errorf("expected Phase 2 to start fresh interaction (prevID == nil), got %v", *calls[2].prevID)
@@ -638,7 +651,133 @@ func TestAgentRun_MultiModelTwoPhaseRouting(t *testing.T) {
 	if calls[3].model != "gemini-2.5-pro" || calls[3].prevID == nil || *calls[3].prevID != "p2-1" {
 		t.Errorf("expected Phase 3 revision on gemini-2.5-pro chaining from p2-1, got model=%q prevID=%v", calls[3].model, calls[3].prevID)
 	}
+	if calls[3].thinkingLevel != "medium" {
+		t.Errorf("expected Phase 3 thinkingLevel 'medium', got %q", calls[3].thinkingLevel)
+	}
 	if len(criticModels) == 0 || criticModels[0] != "gemini-2.5-pro" {
 		t.Errorf("expected TierCritic model gemini-2.5-pro, got %v", criticModels)
 	}
+}
+
+func TestAgentRun_PrefetchInjectsCoreDataAndPopulatesLedger(t *testing.T) {
+	store, err := NewMemoryStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewMemoryStore: %v", err)
+	}
+
+	prefetchedTools := make(map[string]map[string]any)
+	var mu prefetchMuHelper
+
+	agent := NewAgent(AgentConfig{
+		Model:            "gemini-2.5-flash",
+		MemoryStore:      store,
+		MaxSteps:         5,
+		ToolTimeout:      5 * time.Second,
+		EnableReflection: false,
+	})
+	agent.prefetchFn = func(ctx context.Context, toolName string, args map[string]any) string {
+		mu.record(prefetchedTools, toolName, args)
+		switch toolName {
+		case "get_current_time":
+			return `{"current_time_utc":"2026-11-22T12:00:00Z"}`
+		case "get_ticker_overview":
+			return `{"results":{"market_cap":3200000000000}}`
+		case "get_stock_snapshot":
+			return `{"ticker":{"day":{"c":210.50}}}`
+		case "analyze_price_volatility":
+			return `{"ticker":"AAPL","latest_close":210.50,"annualized_vol_20d_pct":19.5,"max_drawdown_pct":-14.2,"volatility_regime":"moderate","trend_signal":"bullish"}`
+		case "get_financials":
+			return `{"ticker":"AAPL","statement":"all","timeframe":"quarterly"}`
+		case "get_financial_ratios":
+			return `{"ticker":"AAPL","valuation":{"pe_trailing":31.5}}`
+		case "get_related_tickers":
+			return `{"results":[{"ticker":"MSFT"},{"ticker":"GOOGL"}]}`
+		default:
+			return `{}`
+		}
+	}
+
+	var capturedPrompt string
+	agent.createInter = func(ctx context.Context, req operations.CreateInteractionRequest, opts ...operations.Option) (*operations.CreateInteractionResponse, error) {
+		if req.Body.CreateModelInteraction.Input != nil && req.Body.CreateModelInteraction.Input.Str != nil {
+			capturedPrompt = *req.Body.CreateModelInteraction.Input.Str
+		}
+		return textInteractionResponse("pf-1", sampleCompleteReport), nil
+	}
+
+	if _, err := agent.Run(context.Background(), "aapl", "Analyze AAPL"); err != nil {
+		t.Fatalf("Agent.Run error: %v", err)
+	}
+
+	expectedPrefetch := []string{
+		"get_current_time",
+		"get_ticker_overview",
+		"get_stock_snapshot",
+		"analyze_price_volatility",
+		"get_financials",
+		"get_financial_ratios",
+		"get_related_tickers",
+	}
+	for _, name := range expectedPrefetch {
+		if _, ok := prefetchedTools[name]; !ok {
+			t.Errorf("expected tool %q to be prefetched, got %v", name, prefetchedTools)
+		}
+	}
+	if finArgs := prefetchedTools["get_financials"]; finArgs["statement"] != "all" {
+		t.Errorf("expected get_financials prefetched with statement='all', got %v", finArgs)
+	}
+	if !strings.Contains(capturedPrompt, "### Prefetched Core Data (Do NOT re-call unless different parameters are needed)") {
+		t.Fatalf("expected Prefetched Core Data block in Turn 1 prompt, got:\n%s", capturedPrompt)
+	}
+
+	episodes := store.ListEpisodes("AAPL")
+	if len(episodes) != 1 {
+		t.Fatalf("expected 1 saved AAPL episode, got %d", len(episodes))
+	}
+	if episodes[0].AnnualizedVolAt != 19.5 {
+		t.Errorf("expected episode AnnualizedVolAt 19.5 from prefetched evidence ledger, got %.2f", episodes[0].AnnualizedVolAt)
+	}
+	if len(episodes[0].RelatedTickers) != 2 || episodes[0].RelatedTickers[0] != "MSFT" {
+		t.Errorf("expected episode RelatedTickers [MSFT GOOGL] from prefetched evidence ledger, got %v", episodes[0].RelatedTickers)
+	}
+
+	// Verify DisablePrefetch skips prefetching
+	disabledCalled := false
+	agentDisabled := NewAgent(AgentConfig{
+		Model:            "gemini-2.5-flash",
+		DisablePrefetch:  true,
+		MaxSteps:         5,
+		ToolTimeout:      5 * time.Second,
+		EnableReflection: false,
+	})
+	agentDisabled.prefetchFn = func(ctx context.Context, toolName string, args map[string]any) string {
+		disabledCalled = true
+		return `{}`
+	}
+	var disabledPrompt string
+	agentDisabled.createInter = func(ctx context.Context, req operations.CreateInteractionRequest, opts ...operations.Option) (*operations.CreateInteractionResponse, error) {
+		if req.Body.CreateModelInteraction.Input != nil && req.Body.CreateModelInteraction.Input.Str != nil {
+			disabledPrompt = *req.Body.CreateModelInteraction.Input.Str
+		}
+		return textInteractionResponse("pf-2", sampleCompleteReport), nil
+	}
+	if _, err := agentDisabled.Run(context.Background(), "AAPL", "Analyze AAPL"); err != nil {
+		t.Fatalf("Agent.Run (DisablePrefetch) error: %v", err)
+	}
+	if disabledCalled {
+		t.Errorf("expected prefetchFn not to be called when DisablePrefetch is true")
+	}
+	if strings.Contains(disabledPrompt, "### Prefetched Core Data") {
+		t.Errorf("expected no Prefetched Core Data block when DisablePrefetch is true")
+	}
+}
+
+type prefetchMuHelper struct {
+	mu sync.Mutex
+}
+
+func (p *prefetchMuHelper) record(m map[string]map[string]any, name string, args map[string]any) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	m[name] = args
 }
