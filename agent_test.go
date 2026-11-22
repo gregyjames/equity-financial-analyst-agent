@@ -1,0 +1,517 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+
+	ix "google.golang.org/genai/interactions/models/interactions"
+	"google.golang.org/genai/interactions/models/operations"
+)
+
+const sampleCompleteReport = `## 1. Executive Summary & Verdict
+- **Rating**: **BUY**
+- **Conviction**: High | **Suggested Horizon**: 12–18 months
+- **Current Price**: $210.50 | **Market Cap**: $3.2T
+- Thesis: Strong services margin expansion, resilient hardware ecosystem, and disciplined capital return.
+
+## 2. Performance Analysis
+- 1W: +1.2%, 1M: +4.5%, 3M: +8.1%, 6M: +14.0%, 1Y: +22.4% vs 50D SMA ($202.00) and 200D SMA ($190.00).
+- Revenue grew 6% YoY with 46% gross margin and $105B free cash flow.
+
+## 3. Competitive Moat Analysis
+- **Moat Rating**: **Wide** | **Moat Trend**: **Stable**
+- Switching costs across iOS/macOS, intangible brand value, and custom silicon cost advantages.
+
+## 4. Volatility Profile & Navigation Playbook
+- 20D annualized volatility: 19.5%, 60D: 21.0%, 1Y: 22.8% (moderate regime).
+- Max drawdown: -14.2%, ATR-14: $3.80 (1.8%), 95% daily VaR: -2.1%, RSI: 58, MACD positive.
+- Execution: Scale in over 2 tranches; size position for 1.5x ATR stop alert.
+
+## 5. Risk Matrix & Plan of Action
+- **China supply & demand concentration**: Severity High | Early Warning Indicator: >10% YoY Greater China revenue decline | Mitigation: Trim 25% if triggered.
+- **Antitrust / App Store fee pressure**: Severity Medium | Early Warning Indicator: DOJ/EU margin impact >150 bps | Mitigation: Re-underwrite services multiple.
+
+## 6. Actionable Decision Plan & Scenarios
+- Bull ($250): AI upgrade cycle accelerates. Base ($230): Steady services growth. Bear ($175): Tariff & China headwind.
+- Buy trigger: Pullback to 50D SMA ($202). Trim/Invalidation trigger: Gross margin <42% or break below $175.
+- Upcoming catalysts: Q3 earnings, WWDC product cycle.
+
+*Disclaimer: This analysis is for informational purposes only and does not constitute personalized financial advice.*`
+
+func textInteractionResponse(id, text string) *operations.CreateInteractionResponse {
+	idCopy := id
+	textCopy := text
+	return &operations.CreateInteractionResponse{
+		Interaction: &ix.Interaction{
+			ID:         &idCopy,
+			OutputText: &textCopy,
+		},
+	}
+}
+
+func toolCallInteractionResponse(id string, calls ...ix.FunctionCallStep) *operations.CreateInteractionResponse {
+	idCopy := id
+	steps := make([]ix.Step, 0, len(calls))
+	for i := range calls {
+		c := calls[i]
+		steps = append(steps, ix.Step{FunctionCallStep: &c})
+	}
+	return &operations.CreateInteractionResponse{
+		Interaction: &ix.Interaction{
+			ID:    &idCopy,
+			Steps: steps,
+		},
+	}
+}
+
+func TestAgentRun_ToolLoopAndMemoryPersistence(t *testing.T) {
+	store, err := NewMemoryStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewMemoryStore: %v", err)
+	}
+	if _, err := store.UpsertFact(SemanticFact{
+		Ticker:     "AAPL",
+		Category:   "moat",
+		Content:    "High iOS ecosystem switching costs",
+		Importance: 0.9,
+	}); err != nil {
+		t.Fatalf("UpsertFact: %v", err)
+	}
+	if _, err := store.AddLesson(ProceduralLesson{
+		Scope:      "global",
+		Rule:       "Always check FCF conversion alongside GAAP EPS.",
+		Confidence: 0.8,
+	}); err != nil {
+		t.Fatalf("AddLesson: %v", err)
+	}
+
+	step := 0
+	agent := NewAgent(AgentConfig{
+		Model:            "gemini-2.5-flash",
+		MemoryStore:      store,
+		MaxSteps:         10,
+		ToolTimeout:      5 * time.Second,
+		EnableReflection: true,
+		MaxRefinements:   1,
+	})
+	agent.createInter = func(ctx context.Context, req operations.CreateInteractionRequest, opts ...operations.Option) (*operations.CreateInteractionResponse, error) {
+		step++
+		if step == 1 {
+			if req.Body.CreateModelInteraction == nil || req.Body.CreateModelInteraction.Input == nil {
+				t.Fatal("missing initial interaction input")
+			}
+			// Verify memory context was injected into prompt
+			if req.Body.CreateModelInteraction.Input.Str == nil || !strings.Contains(*req.Body.CreateModelInteraction.Input.Str, "switching costs") {
+				t.Fatalf("expected injected memory context in prompt, got %v", req.Body.CreateModelInteraction.Input.Str)
+			}
+			return toolCallInteractionResponse("inter-1",
+				ix.FunctionCallStep{ID: "call-1", Name: "get_current_time"},
+				ix.FunctionCallStep{ID: "call-2", Name: "recall_memory", Arguments: map[string]any{"ticker": "AAPL"}},
+			), nil
+		}
+		if step == 2 {
+			if req.Body.CreateModelInteraction.PreviousInteractionID == nil || *req.Body.CreateModelInteraction.PreviousInteractionID != "inter-1" {
+				t.Fatalf("expected PreviousInteractionID inter-1, got %v", req.Body.CreateModelInteraction.PreviousInteractionID)
+			}
+			if req.Body.CreateModelInteraction.Input == nil || len(req.Body.CreateModelInteraction.Input.ArrayOfStep) != 2 {
+				t.Fatalf("expected 2 tool result steps, got %v", req.Body.CreateModelInteraction.Input)
+			}
+			return textInteractionResponse("inter-2", sampleCompleteReport), nil
+		}
+		t.Fatalf("unexpected interaction step %d", step)
+		return nil, nil
+	}
+	agent.critiqueDraft = func(ctx context.Context, ticker, draftReport string, rubric RubricResult, memoryContext string, ledger EvidenceLedger) (CritiqueResult, error) {
+		return CritiqueResult{
+			Pass:             true,
+			Score:            95,
+			AdversarialRisks: []string{"Watch China tariff exposure."},
+			Lessons:          []string{"Always verify FCF conversion alongside net income."},
+		}, nil
+	}
+
+	out, err := agent.Run(context.Background(), "aapl", "Analyze AAPL")
+	if err != nil {
+		t.Fatalf("Agent.Run error: %v", err)
+	}
+	if !strings.Contains(out, "BUY") {
+		t.Fatalf("expected report output, got %q", out)
+	}
+
+	episodes := store.ListEpisodes("AAPL")
+	if len(episodes) != 1 {
+		t.Fatalf("expected 1 recorded episode, got %d", len(episodes))
+	}
+	if episodes[0].Rating != "BUY" {
+		t.Errorf("expected episode rating BUY, got %q", episodes[0].Rating)
+	}
+	if len(episodes[0].AppliedLessonIDs) == 0 {
+		t.Errorf("expected AppliedLessonIDs to be recorded on episode")
+	}
+
+	lessons := store.ListLessons("AAPL")
+	if len(lessons) != 1 {
+		t.Fatalf("expected 1 AAPL-scoped distilled lesson to be persisted when adversarial gap was flagged, got %d", len(lessons))
+	}
+	for _, l := range lessons {
+		if l.Source == "critique" && l.Confidence > 0.45 {
+			t.Errorf("expected critique lesson confidence capped <= 0.45, got %.2f", l.Confidence)
+		}
+	}
+}
+
+func TestAgentRun_EchoGapSkipsLessonWithoutRealGap(t *testing.T) {
+	store, err := NewMemoryStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewMemoryStore: %v", err)
+	}
+
+	agent := NewAgent(AgentConfig{
+		MemoryStore:      store,
+		MaxSteps:         5,
+		ToolTimeout:      5 * time.Second,
+		EnableReflection: true,
+		MaxRefinements:   1,
+	})
+	agent.createInter = func(ctx context.Context, req operations.CreateInteractionRequest, opts ...operations.Option) (*operations.CreateInteractionResponse, error) {
+		return textInteractionResponse("draft-ok", sampleCompleteReport), nil
+	}
+	agent.critiqueDraft = func(ctx context.Context, ticker, draftReport string, rubric RubricResult, memoryContext string, ledger EvidenceLedger) (CritiqueResult, error) {
+		return CritiqueResult{
+			Pass:    true,
+			Score:   98,
+			Lessons: []string{"Generic unverified self-praise lesson."},
+		}, nil
+	}
+
+	if _, err := agent.Run(context.Background(), "AAPL", "Analyze AAPL"); err != nil {
+		t.Fatalf("Agent.Run error: %v", err)
+	}
+
+	if lessons := store.ListLessons("AAPL"); len(lessons) != 0 {
+		t.Fatalf("expected Echo Gap guard to skip unverified critique lesson when no gap was caught, got %+v", lessons)
+	}
+}
+
+func TestEvidenceCollector_CapturesPriceVolAndMarketCap(t *testing.T) {
+	ec := &evidenceCollector{}
+	ec.record("analyze_price_volatility", map[string]any{"ticker": "NVDA"}, `{"ticker":"NVDA","latest_close":135.50,"annualized_vol_20d_pct":48.2,"max_drawdown_pct":-18.4,"volatility_regime":"high","trend_signal":"bullish_above_50_200"}`)
+	ec.record("get_ticker_overview", map[string]any{"ticker": "NVDA"}, `{"results":{"market_cap":3300000000000}}`)
+
+	snap := ec.snapshot()
+	if snap.LatestPrice != 135.50 {
+		t.Errorf("expected LatestPrice 135.50, got %.2f", snap.LatestPrice)
+	}
+	if snap.AnnualizedVolPct != 48.2 {
+		t.Errorf("expected AnnualizedVolPct 48.2, got %.2f", snap.AnnualizedVolPct)
+	}
+	if snap.MarketCap != 3300000000000 {
+		t.Errorf("expected MarketCap 3.3e12, got %.0f", snap.MarketCap)
+	}
+	if len(snap.Entries) != 2 {
+		t.Errorf("expected 2 evidence entries, got %d", len(snap.Entries))
+	}
+}
+
+func TestAgentRun_ReflectionRevisionPass(t *testing.T) {
+	store, err := NewMemoryStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewMemoryStore: %v", err)
+	}
+
+	step := 0
+	critiqueCalls := 0
+	agent := NewAgent(AgentConfig{
+		MemoryStore:      store,
+		MaxSteps:         10,
+		ToolTimeout:      5 * time.Second,
+		EnableReflection: true,
+		MaxRefinements:   1,
+	})
+	agent.createInter = func(ctx context.Context, req operations.CreateInteractionRequest, opts ...operations.Option) (*operations.CreateInteractionResponse, error) {
+		step++
+		switch step {
+		case 1:
+			return textInteractionResponse("draft-1", "Short incomplete draft without sections."), nil
+		case 2:
+			if req.Body.CreateModelInteraction.PreviousInteractionID == nil || *req.Body.CreateModelInteraction.PreviousInteractionID != "draft-1" {
+				t.Fatalf("expected revision to chain from draft-1")
+			}
+			return textInteractionResponse("draft-2", sampleCompleteReport), nil
+		default:
+			t.Fatalf("unexpected step %d", step)
+			return nil, nil
+		}
+	}
+	agent.critiqueDraft = func(ctx context.Context, ticker, draftReport string, rubric RubricResult, memoryContext string, ledger EvidenceLedger) (CritiqueResult, error) {
+		critiqueCalls++
+		if critiqueCalls == 1 {
+			return CritiqueResult{
+				Pass:                 false,
+				Score:                30,
+				RevisionInstructions: "Include all 6 required sections and explicit BUY/HOLD/SELL rating.",
+			}, nil
+		}
+		return CritiqueResult{Pass: true, Score: 92}, nil
+	}
+
+	out, err := agent.Run(context.Background(), "AAPL", "Analyze AAPL")
+	if err != nil {
+		t.Fatalf("Agent.Run error: %v", err)
+	}
+	if step != 2 {
+		t.Fatalf("expected 2 interaction calls (draft + revision), got %d", step)
+	}
+	if !strings.Contains(out, "Executive Summary & Verdict") {
+		t.Fatalf("expected revised report, got %q", out)
+	}
+}
+
+func TestAgentRun_MaxStepsExceeded(t *testing.T) {
+	agent := NewAgent(AgentConfig{
+		MaxSteps:    2,
+		ToolTimeout: 2 * time.Second,
+	})
+	agent.createInter = func(ctx context.Context, req operations.CreateInteractionRequest, opts ...operations.Option) (*operations.CreateInteractionResponse, error) {
+		return toolCallInteractionResponse("loop", ix.FunctionCallStep{
+			ID:   "c1",
+			Name: "get_current_time",
+		}), nil
+	}
+
+	_, err := agent.Run(context.Background(), "AAPL", "Analyze AAPL")
+	if err == nil || !strings.Contains(err.Error(), "exceeded max steps") {
+		t.Fatalf("expected exceeded max steps error, got %v", err)
+	}
+}
+
+func TestMemoryToolsExecution(t *testing.T) {
+	store, err := NewMemoryStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewMemoryStore: %v", err)
+	}
+	ctx := context.Background()
+
+	saveOut := executeToolWithMemory(ctx, nil, store, "save_memory_fact", map[string]any{
+		"ticker":     "nvda",
+		"category":   "moat",
+		"content":    "CUDA software ecosystem lock-in",
+		"tags":       []any{"gpu", "software"},
+		"importance": 0.95,
+	})
+	if strings.Contains(saveOut, `"error"`) {
+		t.Fatalf("save_memory_fact failed: %s", saveOut)
+	}
+
+	lessonOut := executeToolWithMemory(ctx, nil, store, "save_lesson", map[string]any{
+		"scope":     "NVDA",
+		"rule":      "Check hyperscaler capex guidance before revising AI GPU growth.",
+		"rationale": "Capex cycles drive data center revenue.",
+	})
+	if strings.Contains(lessonOut, `"error"`) {
+		t.Fatalf("save_lesson failed: %s", lessonOut)
+	}
+
+	recallOut := executeToolWithMemory(ctx, nil, store, "recall_memory", map[string]any{
+		"ticker": "NVDA",
+		"query":  "CUDA software",
+		"top_k":  float64(5),
+	})
+	var recalled RecallResult
+	if err := json.Unmarshal([]byte(recallOut), &recalled); err != nil {
+		t.Fatalf("unmarshal recall_memory: %v (%s)", err, recallOut)
+	}
+	if len(recalled.Facts) == 0 {
+		t.Fatal("expected at least 1 recalled fact")
+	}
+
+	ep, err := store.RecordEpisode(Episode{
+		Ticker:          "NVDA",
+		Timestamp:       time.Now().UTC().Add(-48 * time.Hour),
+		Rating:          "BUY",
+		Conviction:      "High",
+		PriceAtAnalysis: 100.0,
+		ThesisSummary:   "AI demand",
+	})
+	if err != nil {
+		t.Fatalf("RecordEpisode: %v", err)
+	}
+	if err := store.UpdateEpisodeOutcome(ep.ID, time.Now().UTC(), 115.0, 15.0, "hit"); err != nil {
+		t.Fatalf("UpdateEpisodeOutcome: %v", err)
+	}
+
+	statsOut := executeToolWithMemory(ctx, nil, store, "get_calibration_stats", map[string]any{
+		"ticker": "NVDA",
+	})
+	var statsPayload map[string]any
+	if err := json.Unmarshal([]byte(statsOut), &statsPayload); err != nil {
+		t.Fatalf("unmarshal get_calibration_stats: %v", err)
+	}
+	if statsPayload["hits"] != float64(1) {
+		t.Fatalf("expected 1 hit in calibration stats, got %v", statsPayload)
+	}
+}
+
+func TestMemoryToolsCrossTickerRecall(t *testing.T) {
+	store, err := NewMemoryStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewMemoryStore: %v", err)
+	}
+	ctx := context.Background()
+
+	if _, err := store.RecordEpisode(Episode{
+		Ticker:          "CRWV",
+		Timestamp:       time.Now().UTC().Add(-24 * time.Hour),
+		Rating:          "BUY",
+		Conviction:      "High",
+		PriceAtAnalysis: 52.0,
+		Sector:          "AI Infrastructure / Neocloud",
+		Tags:            []string{"neocloud", "ai_infrastructure", "gpu_cloud"},
+		ThesisSummary:   "Neocloud GPU cluster capacity expansion backed by hyperscaler contracts.",
+	}); err != nil {
+		t.Fatalf("RecordEpisode: %v", err)
+	}
+
+	if _, err := store.UpsertFact(SemanticFact{
+		Ticker:     "CRWV",
+		Category:   "risk",
+		Content:    "Neocloud providers face high capex debt and customer concentration risk.",
+		Tags:       []string{"neocloud", "capex", "ai_infrastructure"},
+		Importance: 0.9,
+	}); err != nil {
+		t.Fatalf("UpsertFact: %v", err)
+	}
+
+	// Verify FormatContextForPromptWithQuery surfaces Previously Analyzed Tickers for NBIS
+	promptCtx := store.FormatContextForPromptWithQuery("NBIS", "Analyze NBIS neocloud GPU infrastructure", nil, nil)
+	if !strings.Contains(promptCtx, "CRWV") {
+		t.Fatalf("expected cross-ticker context to mention CRWV, got:\n%s", promptCtx)
+	}
+
+	// Verify recall_memory tool with related_tickers + tags recalls CRWV for NBIS
+	recallOut := executeToolWithMemory(ctx, nil, store, "recall_memory", map[string]any{
+		"ticker":          "NBIS",
+		"related_tickers": []any{"CRWV"},
+		"query":           "neocloud gpu infrastructure",
+		"tags":            []any{"neocloud"},
+		"top_k":           float64(5),
+	})
+	var recalled RecallResult
+	if err := json.Unmarshal([]byte(recallOut), &recalled); err != nil {
+		t.Fatalf("unmarshal recall_memory: %v (%s)", err, recallOut)
+	}
+	if len(recalled.Episodes) == 0 || recalled.Episodes[0].Episode.Ticker != "CRWV" {
+		t.Fatalf("expected CRWV episode in cross-ticker recall, got %+v", recalled.Episodes)
+	}
+	if len(recalled.Facts) == 0 || recalled.Facts[0].Fact.Ticker != "CRWV" {
+		t.Fatalf("expected CRWV fact in cross-ticker recall, got %+v", recalled.Facts)
+	}
+}
+
+func TestAgentRun_MultiModelTwoPhaseRouting(t *testing.T) {
+	store, err := NewMemoryStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewMemoryStore: %v", err)
+	}
+
+	type recordedCall struct {
+		model  string
+		prevID *string
+		prompt string
+	}
+	var calls []recordedCall
+
+	agent := NewAgent(AgentConfig{
+		Model:            "gemini-2.5-flash",
+		FastModel:        "gemini-2.5-flash",
+		ReasoningModel:   "gemini-2.5-pro",
+		CriticModel:      "gemini-2.5-pro",
+		MemoryStore:      store,
+		MaxSteps:         10,
+		ToolTimeout:      5 * time.Second,
+		EnableReflection: true,
+		MaxRefinements:   1,
+	})
+
+	step := 0
+	agent.createInter = func(ctx context.Context, req operations.CreateInteractionRequest, opts ...operations.Option) (*operations.CreateInteractionResponse, error) {
+		step++
+		inStr := ""
+		if req.Body.CreateModelInteraction.Input != nil && req.Body.CreateModelInteraction.Input.Str != nil {
+			inStr = *req.Body.CreateModelInteraction.Input.Str
+		}
+		calls = append(calls, recordedCall{
+			model:  string(req.Body.CreateModelInteraction.Model),
+			prevID: req.Body.CreateModelInteraction.PreviousInteractionID,
+			prompt: inStr,
+		})
+
+		switch step {
+		case 1:
+			// Phase 1 step 1 (fast): tool call
+			return toolCallInteractionResponse("p1-1", ix.FunctionCallStep{
+				ID:   "c1",
+				Name: "get_current_time",
+			}), nil
+		case 2:
+			// Phase 1 step 2 (fast): returns research dossier
+			return textInteractionResponse("p1-2", "DOSSIER: AAPL latest close $210.50, 20D vol 19.5%."), nil
+		case 3:
+			// Phase 2 (reasoning): fresh interaction (prevID == nil) returns draft failing rubric
+			return textInteractionResponse("p2-1", "Incomplete draft"), nil
+		case 4:
+			// Phase 3 revision (reasoning): chains from p2-1
+			return textInteractionResponse("p2-2", sampleCompleteReport), nil
+		default:
+			t.Fatalf("unexpected interaction call %d", step)
+			return nil, nil
+		}
+	}
+
+	var criticModels []string
+	critiqueCount := 0
+	agent.critiqueDraft = func(ctx context.Context, ticker, draftReport string, rubric RubricResult, memoryContext string, ledger EvidenceLedger) (CritiqueResult, error) {
+		critiqueCount++
+		criticModels = append(criticModels, agent.router.For(TierCritic))
+		if critiqueCount == 1 {
+			return CritiqueResult{
+				Pass:                 false,
+				Score:                40,
+				RevisionInstructions: "Expand into all 6 required sections.",
+			}, nil
+		}
+		return CritiqueResult{Pass: true, Score: 95}, nil
+	}
+
+	out, err := agent.Run(context.Background(), "AAPL", "Analyze AAPL")
+	if err != nil {
+		t.Fatalf("Agent.Run error: %v", err)
+	}
+	if !strings.Contains(out, "Executive Summary & Verdict") {
+		t.Fatalf("expected revised 6-section report, got %q", out)
+	}
+	if len(calls) != 4 {
+		t.Fatalf("expected 4 interaction calls across phases, got %d", len(calls))
+	}
+	if calls[0].model != "gemini-2.5-flash" || calls[1].model != "gemini-2.5-flash" {
+		t.Errorf("expected Phase 1 on gemini-2.5-flash, got %q, %q", calls[0].model, calls[1].model)
+	}
+	if calls[2].model != "gemini-2.5-pro" {
+		t.Errorf("expected Phase 2 on gemini-2.5-pro, got %q", calls[2].model)
+	}
+	if calls[2].prevID != nil {
+		t.Errorf("expected Phase 2 to start fresh interaction (prevID == nil), got %v", *calls[2].prevID)
+	}
+	if !strings.Contains(calls[2].prompt, "DOSSIER: AAPL") {
+		t.Errorf("expected Phase 2 synthesis prompt to include Phase 1 dossier, got %q", calls[2].prompt)
+	}
+	if calls[3].model != "gemini-2.5-pro" || calls[3].prevID == nil || *calls[3].prevID != "p2-1" {
+		t.Errorf("expected Phase 3 revision on gemini-2.5-pro chaining from p2-1, got model=%q prevID=%v", calls[3].model, calls[3].prevID)
+	}
+	if len(criticModels) == 0 || criticModels[0] != "gemini-2.5-pro" {
+		t.Errorf("expected TierCritic model gemini-2.5-pro, got %v", criticModels)
+	}
+}
