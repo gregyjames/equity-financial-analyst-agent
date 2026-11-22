@@ -340,3 +340,284 @@ func (a *Agent) runToolLoop(ctx context.Context, model, systemInstruction, initi
 
 		inter := resp.GetInteraction()
 		if inter == nil {
+			return "", prevID, step + 1, inChars, outChars, fmt.Errorf("empty interaction response")
+		}
+		prevID = inter.ID
+
+		var calls []*ix.FunctionCallStep
+		for _, s := range inter.Steps {
+			if call := s.FunctionCallStep; call != nil {
+				calls = append(calls, call)
+			}
+		}
+
+		if len(calls) == 0 {
+			if text := inter.GetOutputText(); text != nil {
+				outChars += len(*text)
+				return *text, prevID, step + 1, inChars, outChars, nil
+			}
+			return "", prevID, step + 1, inChars, outChars, nil
+		}
+
+		results, toolOutChars := a.executeToolCalls(ctx, calls, evidence)
+		inChars += toolOutChars
+		input = ix.NewInteractionsInput(results)
+	}
+
+	return "", prevID, a.cfg.MaxSteps, inChars, outChars, fmt.Errorf("exceeded max steps (%d)", a.cfg.MaxSteps)
+}
+
+func (a *Agent) executeToolCalls(ctx context.Context, calls []*ix.FunctionCallStep, evidence *evidenceCollector) ([]ix.Step, int) {
+	results := make([]ix.Step, len(calls))
+	outSizes := make([]int, len(calls))
+	var wg sync.WaitGroup
+
+	for i, call := range calls {
+		wg.Add(1)
+		go func(idx int, fc *ix.FunctionCallStep) {
+			defer wg.Done()
+			start := time.Now()
+			toolCtx, cancel := context.WithTimeout(ctx, a.cfg.ToolTimeout)
+			defer cancel()
+
+			out := executeToolWithMemory(toolCtx, a.cfg.MassiveClient, a.cfg.MemoryStore, fc.Name, fc.Arguments)
+			outSizes[idx] = len(out)
+			if evidence != nil {
+				evidence.record(fc.Name, fc.Arguments, out)
+			}
+			if a.cfg.Verbose {
+				fmt.Fprintf(os.Stderr, "[tool] %s(%v) -> %d bytes (%s)\n",
+					fc.Name, fc.Arguments, len(out), time.Since(start).Round(time.Millisecond))
+			}
+			results[idx] = ix.NewStep(ix.FunctionResultStep{
+				CallID: fc.ID,
+				Name:   genai.Ptr(fc.Name),
+				Result: ix.NewFunctionResultStepResultUnion(out),
+			})
+		}(i, call)
+	}
+
+	wg.Wait()
+	totalBytes := 0
+	for _, n := range outSizes {
+		totalBytes += n
+	}
+	return results, totalBytes
+}
+
+func (a *Agent) persistMemory(
+	ticker, report string,
+	lessons []string,
+	hadRealGap bool,
+	appliedLessonIDs []string,
+	ledger EvidenceLedger,
+	benchTicker string,
+	benchPrice float64,
+) {
+	if a.cfg.MemoryStore == nil || strings.TrimSpace(report) == "" {
+		return
+	}
+
+	var episodeID string
+	snap := ExtractThesisSnapshot(ticker, report)
+	epTicker := normalizeTicker(snap.Ticker)
+	if epTicker == "" {
+		epTicker = ticker
+	}
+	if epTicker != "" && snap.Rating != "" {
+		saved, err := a.cfg.MemoryStore.RecordEpisode(Episode{
+			Ticker:           epTicker,
+			Timestamp:        time.Now().UTC(),
+			Rating:           snap.Rating,
+			Conviction:       snap.Conviction,
+			PriceAtAnalysis:  snap.Price,
+			ThesisSummary:    snap.ThesisSummary,
+			Sector:           snap.Sector,
+			Tags:             snap.Tags,
+			Catalysts:        snap.Catalysts,
+			RiskTriggers:     snap.RiskTriggers,
+			BenchmarkTicker:  benchTicker,
+			BenchmarkPriceAt: benchPrice,
+			AnnualizedVolAt:  ledger.AnnualizedVolPct,
+			AppliedLessonIDs: appliedLessonIDs,
+		})
+		if err != nil {
+			if a.cfg.Verbose {
+				fmt.Fprintf(os.Stderr, "[memory] failed to record episode: %v\n", err)
+			}
+		} else {
+			episodeID = saved.ID
+			if a.cfg.Verbose {
+				fmt.Fprintf(os.Stderr, "[memory] recorded episode %s (%s %s @ %.2f)\n",
+					saved.ID, saved.Ticker, saved.Rating, saved.PriceAtAnalysis)
+			}
+		}
+	}
+
+	// Echo Gap guard: only persist unverified self-critique lessons when a real
+	// rubric, evidence, or adversarial gap was caught, and cap confidence at 0.40.
+	if !hadRealGap {
+		return
+	}
+
+	scope := "global"
+	if epTicker != "" {
+		scope = epTicker
+	}
+	for _, rule := range lessons {
+		trimmed := strings.TrimSpace(rule)
+		if trimmed == "" {
+			continue
+		}
+		if _, err := a.cfg.MemoryStore.AddLesson(ProceduralLesson{
+			Scope:           scope,
+			Rule:            trimmed,
+			Rationale:       "Distilled from verified rubric/evidence gap during self-reflection",
+			SourceEpisodeID: episodeID,
+			Source:          "critique",
+			Confidence:      0.40,
+			CreatedAt:       time.Now().UTC(),
+		}); err != nil && a.cfg.Verbose {
+			fmt.Fprintf(os.Stderr, "[memory] failed to save lesson: %v\n", err)
+		}
+	}
+}
+
+func buildRevisionInstructions(rubric RubricResult, critique CritiqueResult) string {
+	var parts []string
+	if len(critique.EvidenceMismatches) > 0 {
+		parts = append(parts, "Evidence mismatches to fix:\n- "+strings.Join(critique.EvidenceMismatches, "\n- "))
+	}
+	if len(critique.AdversarialRisks) > 0 {
+		parts = append(parts, "Adversarial risks to address:\n- "+strings.Join(critique.AdversarialRisks, "\n- "))
+	}
+	if rev := strings.TrimSpace(critique.RevisionInstructions); rev != "" {
+		parts = append(parts, rev)
+	}
+	if len(parts) == 0 {
+		return rubricRevisionPrompt(rubric)
+	}
+	return strings.Join(parts, "\n\n")
+}
+
+func rubricRevisionPrompt(r RubricResult) string {
+	if len(r.MissingItems) == 0 {
+		return r.Summary
+	}
+	return fmt.Sprintf("Missing or incomplete rubric items: %s.\n%s", strings.Join(r.MissingItems, "; "), r.Summary)
+}
+
+type evidenceCollector struct {
+	mu     sync.Mutex
+	ledger EvidenceLedger
+}
+
+func (e *evidenceCollector) snapshot() EvidenceLedger {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	cp := e.ledger
+	if len(e.ledger.Entries) > 0 {
+		cp.Entries = append([]string(nil), e.ledger.Entries...)
+	}
+	return cp
+}
+
+func (e *evidenceCollector) record(toolName string, args map[string]any, output string) {
+	if toolName == "get_current_time" {
+		return
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	switch toolName {
+	case "analyze_price_volatility":
+		var vol volatilityReport
+		if err := json.Unmarshal([]byte(output), &vol); err == nil && vol.LatestClose > 0 {
+			e.ledger.LatestPrice = vol.LatestClose
+			switch {
+			case vol.AnnualizedVol20DPct != nil && *vol.AnnualizedVol20DPct > 0:
+				e.ledger.AnnualizedVolPct = *vol.AnnualizedVol20DPct
+			case vol.AnnualizedVol60DPct != nil && *vol.AnnualizedVol60DPct > 0:
+				e.ledger.AnnualizedVolPct = *vol.AnnualizedVol60DPct
+			case vol.AnnualizedVolFullPct != nil && *vol.AnnualizedVolFullPct > 0:
+				e.ledger.AnnualizedVolPct = *vol.AnnualizedVolFullPct
+			}
+			e.appendEntryLocked(fmt.Sprintf("%s(%s): close=%.2f, vol_pct=%.2f%%, max_dd=%.2f%%, regime=%s, trend=%s",
+				toolName, vol.Ticker, vol.LatestClose, e.ledger.AnnualizedVolPct, vol.MaxDrawdownPct, vol.VolatilityRegime, vol.TrendSignal))
+			return
+		}
+	case "get_stock_snapshot":
+		var snap struct {
+			Ticker *struct {
+				Day *struct {
+					C float64 `json:"c"`
+				} `json:"day"`
+				PrevDay *struct {
+					C float64 `json:"c"`
+				} `json:"prevDay"`
+			} `json:"ticker"`
+			Results []struct {
+				C float64 `json:"c"`
+			} `json:"results"`
+		}
+		if err := json.Unmarshal([]byte(output), &snap); err == nil {
+			var price float64
+			if snap.Ticker != nil {
+				if snap.Ticker.Day != nil && snap.Ticker.Day.C > 0 {
+					price = snap.Ticker.Day.C
+				} else if snap.Ticker.PrevDay != nil && snap.Ticker.PrevDay.C > 0 {
+					price = snap.Ticker.PrevDay.C
+				}
+			} else if len(snap.Results) > 0 && snap.Results[0].C > 0 {
+				price = snap.Results[0].C
+			}
+			if price > 0 && e.ledger.LatestPrice == 0 {
+				e.ledger.LatestPrice = price
+			}
+		}
+	case "get_ticker_overview":
+		var ov struct {
+			Results *struct {
+				MarketCap float64 `json:"market_cap"`
+			} `json:"results"`
+		}
+		if err := json.Unmarshal([]byte(output), &ov); err == nil && ov.Results != nil && ov.Results.MarketCap > 0 {
+			e.ledger.MarketCap = ov.Results.MarketCap
+		}
+	}
+
+	compact := strings.Join(strings.Fields(output), " ")
+	if len(compact) > 220 {
+		compact = compact[:220] + "..."
+	}
+	e.appendEntryLocked(fmt.Sprintf("%s(%v): %s", toolName, args, compact))
+}
+
+func (e *evidenceCollector) appendEntryLocked(entry string) {
+	const maxEntries = 24
+	if len(e.ledger.Entries) >= maxEntries {
+		return
+	}
+	e.ledger.Entries = append(e.ledger.Entries, entry)
+}
+
+func fetchBenchmarkClose(ctx context.Context, c *rest.Client, ticker string) (string, float64) {
+	if c == nil || ticker == "" {
+		return "", 0
+	}
+	bCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	resp, err := c.GetPreviousStocksAggregatesWithResponse(
+		bCtx,
+		ticker,
+		&gen.GetPreviousStocksAggregatesParams{Adjusted: rest.Ptr(true)},
+	)
+	if err != nil || resp == nil || resp.StatusCode() < 200 || resp.StatusCode() >= 300 || resp.JSON200 == nil || resp.JSON200.Results == nil {
+		return "", 0
+	}
+	results := *resp.JSON200.Results
+	if len(results) == 0 || results[0].C <= 0 {
+		return "", 0
+	}
+	return ticker, results[0].C
+}
