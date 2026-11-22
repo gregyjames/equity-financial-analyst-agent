@@ -948,3 +948,37 @@ func TestParseTopRelatedTickers(t *testing.T) {
 		}
 	}
 }
+
+func TestEvidenceCollector_SPCXNegativeEarningsNetCashAndAlignedPeers(t *testing.T) {
+	ec := &evidenceCollector{targetTicker: "SPCX"}
+	ec.record("get_valuation_analysis", map[string]any{"ticker": "SPCX"}, `{
+		"ticker": "SPCX",
+		"gaap_ttm_net_income": -1200000000.0,
+		"gaap_ttm_pe": null,
+		"gaap_ttm_ev_ebitda": 48.25,
+		"net_debt_used": -50640000000.0,
+		"net_cash": 50640000000.0,
+		"wacc": {"wacc_pct": 10.10},
+		"dcf": {"dcf_applicable": false},
+		"peer_multiples": {
+			"aligned_peers": ["RKLB", "ASTS"],
+			"aligned_peer_medians": {"ev_sales": 12.50, "ev_to_ebitda": 32.10}
+		}
+	}`)
+
+	snap := ec.snapshot()
+	if len(snap.Entries) != 1 {
+		t.Fatalf("expected 1 evidence entry, got %d", len(snap.Entries))
+	}
+	entry := snap.Entries[0]
+	for _, want := range []string{
+		"net_cash=+$50.64B (net_debt=-$50.64B)",
+		"gaap_pe=N/A (negative TTM net income)",
+		"gaap_ev_ebitda=48.25x",
+		"aligned_peers(RKLB,ASTS)=[ev_sales=12.50 ev_to_ebitda=32.10]",
+	} {
+		if !strings.Contains(entry, want) {
+			t.Errorf("expected %q in EvidenceLedger entry, got: %s", want, entry)
+		}
+	}
+}

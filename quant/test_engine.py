@@ -785,6 +785,97 @@ def test_tsla_fixes_gaap_pe_10y_reverse_dcf_and_bundle_peers(monkeypatch):
     assert bundle["valuation"]["peer_multiples"]["aligned_peer_medians"]["pe"] == 15.0
 
 
+def test_spcx_fixes_negative_pe_net_cash_ebitda_and_skew(monkeypatch):
+    import pandas as pd
+    import valuation
+    from options import analyze_option_chain_df
+
+    # 1. Negative TTM GAAP net income -> gaap_ttm_pe=None & peer_multiples["target"]["pe"]=None (even if info.trailingPE=555.61);
+    #    negative net_debt -> positive net_cash; GAAP TTM EV/EBITDA reconciliation & aligned_peers list.
+    class _FakeSPCX:
+        quarterly_income_stmt = pd.DataFrame(
+            {
+                "2026-09-30": [10_000.0, 4_000.0, -500.0, -200.0, 1_500.0],
+                "2026-06-30": [9_500.0, 3_800.0, -400.0, -100.0, 1_400.0],
+                "2026-03-31": [9_000.0, 3_600.0, -300.0, -100.0, 1_300.0],
+                "2025-12-31": [11_500.0, 4_600.0, 200.0, -100.0, 1_800.0],
+            },
+            index=["Total Revenue", "Gross Profit", "Operating Income", "Net Income", "EBITDA"],
+        )
+        quarterly_cashflow = pd.DataFrame(
+            {
+                "2026-09-30": [1_000.0, -200.0],
+                "2026-06-30": [1_000.0, -200.0],
+                "2026-03-31": [1_000.0, -200.0],
+                "2025-12-31": [1_000.0, -200.0],
+            },
+            index=["Operating Cash Flow", "Capital Expenditure"],
+        )
+        quarterly_balance_sheet = pd.DataFrame(
+            {"2026-09-30": [5_000_000_000.0, 55_640_000_000.0]},
+            index=["Total Debt", "Cash And Cash Equivalents"],
+        )
+        info = {
+            "currentPrice": 100.0,
+            "marketCap": 200_000.0,
+            "enterpriseValue": 150_000.0,
+            "trailingPE": 555.61,
+            "enterpriseToEbitda": 999.0,
+            "totalDebt": 5_000_000_000.0,
+            "totalCash": 55_640_000_000.0,
+            "sharesOutstanding": 2_000.0,
+            "beta": 1.1,
+            "grossMargins": 0.40,
+        }
+
+    class _FakePeerA:
+        info = {"trailingPE": 20.0, "enterpriseToEbitda": 12.0, "enterpriseToRevenue": 3.0, "grossMargins": 0.42}
+
+    class _FakePeerB:
+        info = {"trailingPE": 50.0, "enterpriseToEbitda": 30.0, "enterpriseToRevenue": 8.0, "grossMargins": 0.85}  # >20pp outlier
+
+    def _get(sym: str):
+        if sym == "SPCX_TEST":
+            return _FakeSPCX()
+        if sym == "PEER_A":
+            return _FakePeerA()
+        return _FakePeerB()
+
+    monkeypatch.setattr(valuation, "get_yf_ticker", _get)
+    res = valuation.compute_valuation("SPCX_TEST", peers=["PEER_A", "PEER_B"], risk_free_rate_pct=4.5)
+    assert res["gaap_ttm_net_income"] == -500.0
+    assert "gaap_ttm_pe" not in res
+    assert res["yf_info_pe"] == 555.61
+    assert "pe" not in res["peer_multiples"]["target"]
+    assert res["info_net_debt"] == -50_640_000_000.0
+    assert res["net_cash"] == 50_640_000_000.0
+    assert res["gaap_ttm_ebitda"] == 6_000.0
+    assert res["gaap_ttm_ev_ebitda"] == 25.0
+    assert res["peer_multiples"]["target"]["ev_to_ebitda"] == 25.0
+    assert res["peer_multiples"]["aligned_peers"] == ["PEER_A"]
+    assert res["peer_multiples"]["aligned_peer_medians"]["ev_to_ebitda"] == 12.0
+    assert res["peer_multiples"]["peer_medians"]["ev_to_ebitda"] == 21.0
+
+    # 2. Put/Call skew sign convention: Put IV - Call IV
+    calls_call_skew = pd.DataFrame([
+        {"strike": 100.0, "impliedVolatility": 0.30, "bid": 3.8, "ask": 4.2},
+        {"strike": 107.0, "impliedVolatility": 0.38, "bid": 1.2, "ask": 1.4},
+    ])
+    puts_call_skew = pd.DataFrame([
+        {"strike": 92.5, "impliedVolatility": 0.32, "bid": 1.4, "ask": 1.6},
+        {"strike": 100.0, "impliedVolatility": 0.30, "bid": 3.4, "ask": 3.8},
+    ])
+    cs = analyze_option_chain_df(calls_call_skew, puts_call_skew, spot=100.0, expiry="2026-12-18", dte=28)
+    assert cs["put_call_skew_pct"] == -6.0 and cs["skew_direction"] == "call_skewed"
+
+    puts_put_skew = pd.DataFrame([
+        {"strike": 92.5, "impliedVolatility": 0.44, "bid": 1.8, "ask": 2.0},
+        {"strike": 100.0, "impliedVolatility": 0.30, "bid": 3.4, "ask": 3.8},
+    ])
+    ps = analyze_option_chain_df(calls_call_skew, puts_put_skew, spot=100.0, expiry="2026-12-18", dte=28)
+    assert ps["put_call_skew_pct"] == 6.0 and ps["skew_direction"] == "put_skewed"
+
+
 def test_serve_ndjson_persistent_worker_and_error_recovery():
     bars, _ = _make_synthetic_bars(60)
     proc = subprocess.Popen(
