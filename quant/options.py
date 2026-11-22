@@ -145,7 +145,18 @@ def analyze_option_chain_df(
             "downside_floor_pct": round_opt((put_strike - spot) / spot * 100.0, 2),
             "upside_cap_pct": round_opt((call_strike - spot) / spot * 100.0, 2),
         }
+        if iv_regime == "rich_options" and skew_pct is not None and skew_pct < 0.0:
+            wide_calls = otm_calls_all[otm_calls_all["strike"] >= 1.15 * spot]
+            if not wide_calls.empty:
+                collar_raw["wide_call_strike"] = round_opt(float(wide_calls["strike"].min()), 2)
         suggested_collar = {k: v for k, v in collar_raw.items() if v is not None}
+
+    if iv_regime == "rich_options":
+        suggested_strategy = "cash_secured_put_or_wide_collar"
+    elif iv_regime == "cheap_options":
+        suggested_strategy = "outright_protective_put"
+    else:
+        suggested_strategy = "zero_cost_collar"
 
     out: dict[str, Any] = {
         "available": True,
@@ -157,6 +168,7 @@ def analyze_option_chain_df(
         "atm_iv_pct": round_opt(atm_iv_pct, 2),
         "iv_to_garch_ratio": round_opt(iv_to_garch, 2),
         "iv_regime": iv_regime,
+        "suggested_strategy": suggested_strategy,
         "put_call_skew_pct": round_opt(skew_pct, 2),
         "implied_move_pct": round_opt(implied_move_pct, 2),
         "put_call_oi_ratio": round_opt(put_call_oi_ratio, 2),

@@ -372,7 +372,11 @@ func toolDeclarations() []ix.Tool {
 					},
 					"risk_free_rate_pct": map[string]any{
 						"type":        "number",
-						"description": "Optional annualized risk-free rate in % for CAPM WACC (e.g. 4.25). Defaults to live 13-week T-bill yield (^IRX).",
+						"description": "Optional annualized risk-free rate in % for CAPM WACC (e.g. 4.25). Defaults to live 10-Year Treasury yield (^TNX).",
+					},
+					"extra_net_debt": map[string]any{
+						"type":        "number",
+						"description": "Optional pro-forma incremental net debt in USD (e.g. 2300000000 for a $2.3B cash/debt acquisition disclosed in 8-K/news) to include in DCF and Reverse-DCF enterprise-to-equity bridge.",
 					},
 				},
 				"required": []string{"ticker"},
@@ -863,11 +867,13 @@ func executeToolWithMemory(ctx context.Context, c *rest.Client, store *MemorySto
 			peers[i] = normalizeTicker(p)
 		}
 		rfPtr := optFloatArg(args, "risk_free_rate_pct", 0.0, 25.0)
+		extraDebtPtr := optFloatArg(args, "extra_net_debt", -1e13, 1e13)
 		out, err := runQuantPython(ctx, quantRequest{
 			Action:          "valuation",
 			Ticker:          ticker,
 			Peers:           peers,
 			RiskFreeRatePct: rfPtr,
+			ExtraNetDebt:    extraDebtPtr,
 		})
 		if err != nil {
 			return jsonError(fmt.Sprintf("%v (ensure quant/.venv is set up per README)", err))

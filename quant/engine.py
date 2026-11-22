@@ -98,7 +98,8 @@ def handle_request(req: dict[str, Any]) -> dict[str, Any]:
         peers = req.get("peers") if isinstance(req.get("peers"), list) else None
         rf = float(req["risk_free_rate_pct"]) if req.get("risk_free_rate_pct") is not None else None
         beta = float(req["beta"]) if req.get("beta") is not None else None
-        return compute_valuation(ticker, peers=peers, risk_free_rate_pct=rf, beta=beta)
+        extra_nd = float(req["extra_net_debt"]) if req.get("extra_net_debt") is not None else 0.0
+        return compute_valuation(ticker, peers=peers, risk_free_rate_pct=rf, beta=beta, extra_net_debt=extra_nd)
     if action == "options_iv":
         ticker = str(req.get("ticker", "")).strip().upper()
         garch = float(req["garch_vol_pct"]) if req.get("garch_vol_pct") is not None else None

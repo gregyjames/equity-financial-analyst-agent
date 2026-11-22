@@ -158,6 +158,15 @@ def compute_dcf_matrix(
             row[g_label] = round_opt(ps, 2)
         matrix[w_label] = row
 
+    tg_grid = {"tg_0.0": 0.0, "tg_1.5": 1.5, "tg_2.5": 2.5}
+    tg_matrix: dict[str, dict[str, float | None]] = {}
+    for w_label, w_val in wacc_grid.items():
+        tg_row: dict[str, float | None] = {}
+        for tg_label, tg_val in tg_grid.items():
+            ps = _dcf_per_share(base_fcf, shares, net_debt, w_val, fcf_growth_pct, tg_val, years)
+            tg_row[tg_label] = round_opt(ps, 2)
+        tg_matrix[w_label] = tg_row
+
     base_val = matrix["base_wacc"]["base"]
     upside_pct: float | None = None
     if base_val is not None and current_price is not None and current_price > 0.0:
@@ -173,8 +182,10 @@ def compute_dcf_matrix(
         "dcf_bear_value": matrix["base_wacc"]["bear"],
         "dcf_base_value": base_val,
         "dcf_bull_value": matrix["base_wacc"]["bull"],
+        "dcf_zero_terminal_value": tg_matrix["base_wacc"]["tg_0.0"],
         "base_upside_pct": upside_pct,
         "sensitivity_matrix": matrix,
+        "terminal_growth_matrix": tg_matrix,
     }
     return {k: v for k, v in out.items() if v is not None}
 
@@ -260,6 +271,33 @@ def compute_ttm_fcf_from_cashflow(cf_df: pd.DataFrame | None) -> dict[str, float
     }
 
 
+def compute_ttm_margins_from_income(inc_df: pd.DataFrame | None) -> dict[str, float | None]:
+    """Compute GAAP TTM revenue, gross profit, gross margin %, and operating margin %."""
+    rev = _sum_ttm_row(inc_df, ["Total Revenue", "Operating Revenue"], max_quarters=4)
+    gp = _sum_ttm_row(inc_df, ["Gross Profit"], max_quarters=4)
+    op_inc = _sum_ttm_row(inc_df, ["Operating Income", "EBIT"], max_quarters=4)
+    gm_pct = (gp / rev * 100.0) if (rev and rev > 0 and gp is not None) else None
+    om_pct = (op_inc / rev * 100.0) if (rev and rev > 0 and op_inc is not None) else None
+    return {
+        "gaap_ttm_revenue": rev,
+        "gaap_ttm_gross_profit": gp,
+        "gaap_gross_margin_pct": gm_pct,
+        "gaap_operating_margin_pct": om_pct,
+    }
+
+
+def extract_balance_sheet_net_debt(bs_df: pd.DataFrame | None) -> dict[str, float | None]:
+    """Extract latest balance sheet total debt, cash, and net debt (excluding operating lease delta if separate)."""
+    debt = _sum_ttm_row(bs_df, ["Total Debt", "Long Term Debt And Capital Lease Obligation"], max_quarters=1)
+    cash = _sum_ttm_row(bs_df, ["Cash Cash Equivalents And Short Term Investments", "Cash And Cash Equivalents"], max_quarters=1)
+    net_debt = (debt - cash) if (debt is not None and cash is not None) else None
+    return {
+        "balance_sheet_total_debt": debt,
+        "balance_sheet_cash": cash,
+        "balance_sheet_net_debt": net_debt,
+    }
+
+
 def extract_ttm_interest_expense(t_obj: Any) -> float:
     """Extract TTM interest expense from quarterly_income_stmt (or annual income_stmt fallback), >= 0."""
     q_inc = getattr(t_obj, "quarterly_income_stmt", None)
@@ -294,8 +332,9 @@ def fetch_peer_multiples(
     ticker: str,
     peers: list[str] | None,
     target_fcf_override: float | None = None,
+    target_gross_margin_pct: float | None = None,
 ) -> dict[str, Any]:
-    """Fetch valuation & profitability multiples for target and up to 5 peers, plus peer medians."""
+    """Fetch valuation & profitability multiples for target and up to 5 peers, plus all & margin-aligned medians."""
     norm_target = ticker.strip().upper()
     clean_peers: list[str] = []
     seen = {norm_target}
@@ -309,12 +348,20 @@ def fetch_peer_multiples(
 
     target_info = get_yf_ticker(norm_target).info or {}
     target_row = _extract_peer_row(norm_target, target_info, fcf_override=target_fcf_override)
+    t_gm = target_gross_margin_pct if target_gross_margin_pct is not None else target_row.get("gross_margin_pct")
 
     peer_rows: list[dict[str, Any]] = []
+    excluded_outlier_peers: list[str] = []
     for sym in clean_peers:
         try:
             p_info = get_yf_ticker(sym).info or {}
-            peer_rows.append(_extract_peer_row(sym, p_info))
+            row = _extract_peer_row(sym, p_info)
+            p_gm = row.get("gross_margin_pct")
+            aligned = True if (t_gm is None or p_gm is None or abs(float(p_gm) - float(t_gm)) <= 20.0) else False
+            row["margin_aligned"] = aligned
+            if not aligned:
+                excluded_outlier_peers.append(sym)
+            peer_rows.append(row)
         except Exception:
             continue
 
@@ -322,23 +369,33 @@ def fetch_peer_multiples(
         "pe", "forward_pe", "ev_to_ebitda", "ev_to_sales",
         "price_to_fcf", "gross_margin_pct", "operating_margin_pct", "roe_pct",
     ]
-    peer_medians: dict[str, float] = {}
-    target_vs_peer_pct: dict[str, float] = {}
-    for k in metric_keys:
-        vals = [r[k] for r in peer_rows if r.get(k) is not None and math.isfinite(r[k])]
-        if vals:
-            med = float(np.median(vals))
-            peer_medians[k] = round_opt(med, 2)  # type: ignore[assignment]
-            t_val = target_row.get(k)
-            if t_val is not None and abs(med) > 1e-6:
-                prem = (float(t_val) - med) / abs(med) * 100.0
-                target_vs_peer_pct[k] = round_opt(prem, 2)  # type: ignore[assignment]
+
+    def _compute_medians(rows: list[dict[str, Any]]) -> tuple[dict[str, float], dict[str, float]]:
+        medians: dict[str, float] = {}
+        vs_peer: dict[str, float] = {}
+        for k in metric_keys:
+            vals = [r[k] for r in rows if r.get(k) is not None and math.isfinite(r[k])]
+            if vals:
+                med = float(np.median(vals))
+                medians[k] = round_opt(med, 2)  # type: ignore[assignment]
+                t_val = target_row.get(k)
+                if t_val is not None and abs(med) > 1e-6:
+                    prem = (float(t_val) - med) / abs(med) * 100.0
+                    vs_peer[k] = round_opt(prem, 2)  # type: ignore[assignment]
+        return medians, vs_peer
+
+    peer_medians, target_vs_peer_pct = _compute_medians(peer_rows)
+    aligned_rows = [r for r in peer_rows if r.get("margin_aligned", True)]
+    aligned_peer_medians, aligned_target_vs_peer_pct = _compute_medians(aligned_rows)
 
     return {
         "target": {k: v for k, v in target_row.items() if v is not None},
         "peers": [{k: v for k, v in r.items() if v is not None} for r in peer_rows],
         "peer_medians": peer_medians,
         "target_vs_peer_pct": target_vs_peer_pct,
+        "aligned_peer_medians": aligned_peer_medians,
+        "aligned_target_vs_peer_pct": aligned_target_vs_peer_pct,
+        "excluded_outlier_peers": excluded_outlier_peers,
     }
 
 
@@ -348,6 +405,7 @@ def compute_valuation(
     risk_free_rate_pct: float | None = None,
     beta: float | None = None,
     beta_r2: float | None = None,
+    extra_net_debt: float = 0.0,
 ) -> dict[str, Any]:
     """Orchestrate WACC, Bear/Base/Bull DCF, Reverse-DCF, and Peer Multiples (300s TTL cache)."""
     norm = ticker.strip().upper()
@@ -355,7 +413,15 @@ def compute_valuation(
         raise ValueError("ticker is required")
 
     peer_tuple = tuple(sorted({str(p).strip().upper() for p in (peers or []) if str(p).strip()}))
-    cache_key = ("valuation", norm, peer_tuple, round_opt(risk_free_rate_pct, 2), round_opt(beta, 2), round_opt(beta_r2, 3))
+    cache_key = (
+        "valuation",
+        norm,
+        peer_tuple,
+        round_opt(risk_free_rate_pct, 2),
+        round_opt(beta, 2),
+        round_opt(beta_r2, 3),
+        round_opt(extra_net_debt, 0),
+    )
     hit, cached = ttl_cache_get(cache_key)
     if hit:
         return cached
@@ -378,8 +444,22 @@ def compute_valuation(
     mcap = info.get("marketCap")
     total_debt = float(info.get("totalDebt") or 0.0)
     total_cash = float(info.get("totalCash") or 0.0)
-    net_debt = total_debt - total_cash
+    info_net_debt = total_debt - total_cash
+    extra_nd = float(extra_net_debt) if (extra_net_debt and math.isfinite(float(extra_net_debt))) else 0.0
+    net_debt_used = info_net_debt + extra_nd
     shares = info.get("sharesOutstanding") or info.get("impliedSharesOutstanding")
+
+    bs_df = getattr(t_obj, "quarterly_balance_sheet", None)
+    if bs_df is None or (hasattr(bs_df, "empty") and bs_df.empty):
+        bs_df = getattr(t_obj, "balance_sheet", None)
+    bs_nd = extract_balance_sheet_net_debt(bs_df)
+    net_debt_lease_delta = (
+        (info_net_debt - bs_nd["balance_sheet_net_debt"])
+        if bs_nd["balance_sheet_net_debt"] is not None
+        else None
+    )
+
+    inc_margins = compute_ttm_margins_from_income(getattr(t_obj, "quarterly_income_stmt", None))
 
     tax_rate = 0.21
     cf_ttm = compute_ttm_fcf_from_cashflow(getattr(t_obj, "quarterly_cashflow", None))
@@ -424,7 +504,7 @@ def compute_valuation(
     dcf_info = compute_dcf_matrix(
         base_fcf=fcff_ttm,
         shares=shares,
-        net_debt=net_debt,
+        net_debt=net_debt_used,
         wacc_pct=wacc_pct,
         fcf_growth_pct=fcf_growth_pct,
         current_price=float(spot) if spot is not None else None,
@@ -433,10 +513,15 @@ def compute_valuation(
         target_price=float(spot) if spot is not None else None,
         base_fcf=fcff_ttm,
         shares=shares,
-        net_debt=net_debt,
+        net_debt=net_debt_used,
         wacc_pct=wacc_pct,
     )
-    peer_info = fetch_peer_multiples(norm, peers, target_fcf_override=levered_fcf)
+    peer_info = fetch_peer_multiples(
+        norm,
+        peers,
+        target_fcf_override=levered_fcf,
+        target_gross_margin_pct=inc_margins["gaap_gross_margin_pct"],
+    )
 
     out: dict[str, Any] = {
         "ticker": norm,
@@ -451,6 +536,17 @@ def compute_valuation(
         "yf_info_fcf": round_opt(yf_info_fcf, 0),
         "p_fcf_gaap": round_opt(p_fcf_gaap, 2),
         "p_fcf_sbc_adj": round_opt(p_fcf_sbc_adj, 2),
+        "gaap_ttm_revenue": round_opt(inc_margins["gaap_ttm_revenue"], 0),
+        "gaap_ttm_gross_profit": round_opt(inc_margins["gaap_ttm_gross_profit"], 0),
+        "gaap_gross_margin_pct": round_opt(inc_margins["gaap_gross_margin_pct"], 2),
+        "gaap_operating_margin_pct": round_opt(inc_margins["gaap_operating_margin_pct"], 2),
+        "info_net_debt": round_opt(info_net_debt, 0),
+        "balance_sheet_total_debt": round_opt(bs_nd["balance_sheet_total_debt"], 0),
+        "balance_sheet_cash": round_opt(bs_nd["balance_sheet_cash"], 0),
+        "balance_sheet_net_debt": round_opt(bs_nd["balance_sheet_net_debt"], 0),
+        "net_debt_lease_delta": round_opt(net_debt_lease_delta, 0),
+        "pro_forma_extra_net_debt": round_opt(extra_nd, 0) if extra_nd != 0.0 else None,
+        "net_debt_used": round_opt(net_debt_used, 0),
         "wacc": wacc_info,
         "dcf": dcf_info,
         "reverse_dcf_implied_cagr_pct": reverse_cagr,

@@ -612,6 +612,106 @@ def test_blume_beta_low_r2_guard_and_tnx_wacc(monkeypatch):
     assert res["wacc"]["beta_source"] == "1y_daily_r2_shrunk"
 
 
+def test_uber_audit_margins_net_debt_pro_forma_peers_tg_and_options_strategy(monkeypatch):
+    import pandas as pd
+    import valuation
+    from options import analyze_option_chain_df
+
+    # 1. GAAP TTM margins, balance-sheet vs lease-adjusted net debt, pro-forma M&A debt,
+    #    terminal growth matrix, and margin-aligned peer medians.
+    class _FakeUberTicker:
+        quarterly_income_stmt = pd.DataFrame(
+            {
+                "2026-09-30": [12_000.0, 4_800.0, 1_200.0, 100.0],
+                "2026-06-30": [11_500.0, 4_600.0, 1_100.0, 100.0],
+                "2026-03-31": [11_000.0, 4_400.0, 1_000.0, 100.0],
+                "2025-12-31": [10_500.0, 4_200.0, 900.0, 100.0],
+            },
+            index=["Total Revenue", "Gross Profit", "Operating Income", "Interest Expense"],
+        )
+        quarterly_cashflow = pd.DataFrame(
+            {
+                "2026-09-30": [2_000.0, -100.0, 400.0],
+                "2026-06-30": [1_900.0, -100.0, 400.0],
+                "2026-03-31": [1_800.0, -100.0, 400.0],
+                "2025-12-31": [1_700.0, -100.0, 400.0],
+            },
+            index=["Operating Cash Flow", "Capital Expenditure", "Stock Based Compensation"],
+        )
+        quarterly_balance_sheet = pd.DataFrame(
+            {"2026-09-30": [10_000.0, 7_000.0]},
+            index=["Total Debt", "Cash Cash Equivalents And Short Term Investments"],
+        )
+        info = {
+            "currentPrice": 60.0,
+            "marketCap": 120_000.0,
+            "totalDebt": 12_000.0,  # Includes 2,000 operating lease delta vs BS 10,000
+            "totalCash": 7_000.0,
+            "sharesOutstanding": 2_000.0,
+            "beta": 1.2,
+            "revenueGrowth": 0.15,
+            "grossMargins": 0.40,
+            "trailingPE": 22.0,
+        }
+
+    class _FakePeerAligned:
+        info = {"trailingPE": 25.0, "grossMargins": 0.35}  # 35% vs 40% -> aligned
+
+    class _FakePeerOutlier:
+        info = {"trailingPE": 40.0, "grossMargins": 0.80}  # 80% vs 40% -> outlier (>20pp)
+
+    def _fake_ticker(sym: str):
+        if sym == "UBER_TEST":
+            return _FakeUberTicker()
+        if sym == "LYFT_P":
+            return _FakePeerAligned()
+        return _FakePeerOutlier()
+
+    monkeypatch.setattr(valuation, "get_yf_ticker", _fake_ticker)
+
+    base_res = valuation.compute_valuation("UBER_TEST", peers=["LYFT_P", "DASH_OUTLIER"], risk_free_rate_pct=4.5)
+    assert base_res["gaap_ttm_revenue"] == 45_000.0
+    assert base_res["gaap_gross_margin_pct"] == 40.0
+    assert base_res["balance_sheet_net_debt"] == 3_000.0
+    assert base_res["info_net_debt"] == 5_000.0
+    assert base_res["net_debt_lease_delta"] == 2_000.0
+    assert base_res["dcf"]["dcf_zero_terminal_value"] < base_res["dcf"]["dcf_base_value"]
+    assert "tg_0.0" in base_res["dcf"]["terminal_growth_matrix"]["base_wacc"]
+    pm = base_res["peer_multiples"]
+    assert pm["excluded_outlier_peers"] == ["DASH_OUTLIER"]
+    assert pm["peer_medians"]["pe"] == 32.5
+    assert pm["aligned_peer_medians"]["pe"] == 25.0
+
+    # Pro-forma M&A debt reduces DCF equity value per share by extra_net_debt / shares = 4,000 / 2,000 = $2.00
+    pf_res = valuation.compute_valuation(
+        "UBER_TEST", peers=["LYFT_P", "DASH_OUTLIER"], risk_free_rate_pct=4.5, extra_net_debt=4_000.0
+    )
+    assert pf_res["pro_forma_extra_net_debt"] == 4_000.0
+    assert pf_res["net_debt_used"] == 9_000.0
+    assert abs((base_res["dcf"]["dcf_base_value"] - pf_res["dcf"]["dcf_base_value"]) - 2.0) <= 0.02
+
+    # 2. Options suggested_strategy across regimes + wide_call_strike on inverted skew + rich_options
+    calls = pd.DataFrame([
+        {"strike": 100.0, "impliedVolatility": 0.40, "bid": 4.0, "ask": 4.4, "openInterest": 500},
+        {"strike": 107.0, "impliedVolatility": 0.45, "bid": 2.0, "ask": 2.2, "openInterest": 400},
+        {"strike": 116.0, "impliedVolatility": 0.42, "bid": 0.8, "ask": 1.0, "openInterest": 300},
+    ])
+    puts = pd.DataFrame([
+        {"strike": 92.5, "impliedVolatility": 0.36, "bid": 1.5, "ask": 1.7, "openInterest": 400},
+        {"strike": 100.0, "impliedVolatility": 0.42, "bid": 3.8, "ask": 4.2, "openInterest": 500},
+    ])
+    rich_inv = analyze_option_chain_df(calls, puts, spot=100.0, expiry="2026-12-18", dte=28, garch_vol_pct=25.0)
+    assert rich_inv["suggested_strategy"] == "cash_secured_put_or_wide_collar"
+    assert rich_inv["put_call_skew_pct"] < 0
+    assert rich_inv["suggested_collar"]["wide_call_strike"] == 116.0
+
+    cheap = analyze_option_chain_df(calls, puts, spot=100.0, expiry="2026-12-18", dte=28, garch_vol_pct=60.0)
+    assert cheap["suggested_strategy"] == "outright_protective_put"
+
+    fair = analyze_option_chain_df(calls, puts, spot=100.0, expiry="2026-12-18", dte=28, garch_vol_pct=41.0)
+    assert fair["suggested_strategy"] == "zero_cost_collar"
+
+
 def test_serve_ndjson_persistent_worker_and_error_recovery():
     bars, _ = _make_synthetic_bars(60)
     proc = subprocess.Popen(

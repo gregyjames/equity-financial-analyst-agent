@@ -217,8 +217,8 @@ func TestEvidenceCollector_CapturesPriceVolMarketCapAndIgnoresPeers(t *testing.T
 	ec.record("analyze_price_volatility", map[string]any{"ticker": "NBIS"}, `{"ticker":"NBIS","latest_close":135.50,"annualized_vol_20d_pct":48.2,"max_drawdown_pct":-18.4,"volatility_regime":"extreme","hmm_regime":"calm","trend_signal":"bullish_above_50_200","benchmark_ticker":"SPY","benchmark_close":595.25,"volume_profile":{"poc":130.00,"vah":138.00,"val":122.00,"price_position":"inside_value_area","nearest_support":130.00,"nearest_resistance":138.00}}`)
 	ec.record("get_ticker_overview", map[string]any{"ticker": "NBIS"}, `{"results":{"market_cap":3300000000000}}`)
 	ec.record("get_related_tickers", map[string]any{"ticker": "NBIS"}, `{"results":[{"ticker":"CRWV"},{"ticker":"SMCI"}]}`)
-	ec.record("get_valuation_analysis", map[string]any{"ticker": "NBIS"}, `{"ticker":"NBIS","wacc":{"wacc_pct":9.25},"dcf":{"dcf_applicable":true,"dcf_base_value":148.00},"reverse_dcf_implied_cagr_pct":18.4}`)
-	ec.record("get_options_iv", map[string]any{"ticker": "NBIS"}, `{"ticker":"NBIS","available":true,"atm_iv_pct":54.0,"iv_to_garch_ratio":1.22,"iv_regime":"rich_options","put_call_skew_pct":4.15,"implied_move_pct":7.80,"suggested_collar":{"expiry":"2026-12-18","dte":26,"put_strike":120.00,"put_mid":3.40,"call_strike":150.00,"call_mid":3.30,"net_cost":0.10,"downside_floor_pct":-11.44,"upside_cap_pct":10.70}}`)
+	ec.record("get_valuation_analysis", map[string]any{"ticker": "NBIS"}, `{"ticker":"NBIS","wacc":{"wacc_pct":9.25},"dcf":{"dcf_applicable":true,"dcf_base_value":148.00,"dcf_zero_terminal_value":118.50},"reverse_dcf_implied_cagr_pct":18.4}`)
+	ec.record("get_options_iv", map[string]any{"ticker": "NBIS"}, `{"ticker":"NBIS","available":true,"atm_iv_pct":54.0,"iv_to_garch_ratio":1.22,"iv_regime":"rich_options","suggested_strategy":"cash_secured_put_or_wide_collar","put_call_skew_pct":4.15,"implied_move_pct":7.80,"suggested_collar":{"expiry":"2026-12-18","dte":26,"put_strike":120.00,"put_mid":3.40,"call_strike":150.00,"call_mid":3.30,"net_cost":0.10,"downside_floor_pct":-11.44,"upside_cap_pct":10.70}}`)
 
 	snap := ec.snapshot()
 	if snap.LatestPrice != 135.50 {
@@ -268,14 +268,22 @@ func TestEvidenceCollector_CapturesPriceVolMarketCapAndIgnoresPeers(t *testing.T
 		t.Errorf("expected NBIS entry to preserve regime=extreme and hmm_rel=calm, got %v", snap.Entries)
 	}
 	foundCollar := false
+	foundTG0 := false
 	for _, entry := range snap.Entries {
-		if strings.Contains(entry, "get_options_iv(NBIS)") && strings.Contains(entry, "collar=$120.00P/$150.00C exp=2026-12-18 net=$0.10") {
+		if strings.Contains(entry, "get_options_iv(NBIS)") &&
+			strings.Contains(entry, "strat=cash_secured_put_or_wide_collar") &&
+			strings.Contains(entry, "collar=$120.00P/$150.00C exp=2026-12-18 net=$0.10") {
 			foundCollar = true
-			break
+		}
+		if strings.Contains(entry, "get_valuation_analysis(NBIS)") && strings.Contains(entry, "tg0=$118.50") {
+			foundTG0 = true
 		}
 	}
 	if !foundCollar {
-		t.Errorf("expected NBIS get_options_iv entry to include deterministic suggested_collar strikes, got %v", snap.Entries)
+		t.Errorf("expected NBIS get_options_iv entry to include strat and suggested_collar strikes, got %v", snap.Entries)
+	}
+	if !foundTG0 {
+		t.Errorf("expected NBIS get_valuation_analysis entry to include tg0=$118.50, got %v", snap.Entries)
 	}
 }
 

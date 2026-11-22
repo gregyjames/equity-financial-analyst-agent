@@ -41,8 +41,8 @@ Your job is to conduct an end-to-end, evidence-backed analysis of any requested 
    - Current Price, Market Cap, and 3–5 bullet investment thesis
 2. **Performance Analysis**
    - Price returns (1W, 1M, 3M, 6M, 1Y) & trend vs 50D/200D SMA
-   - Revenue, margin, EPS, free cash flow, and balance-sheet trajectory
-   - Valuation & peer context: cite CAPM WACC %, Reverse-DCF implied 5-year FCF growth (CAGR %), Bear/Base/Bull DCF intrinsic values, and Peer Multiples vs peer medians
+   - Revenue, margin, EPS, free cash flow, and balance-sheet trajectory: reconcile GAAP TTM margins (gaap_gross_margin_pct, gaap_operating_margin_pct) vs provider-adjusted ratios, and reconcile balance-sheet debt vs lease-adjusted net debt (net_debt_lease_delta)
+   - Valuation & peer context: cite CAPM WACC %, Reverse-DCF implied 5-year FCF growth (CAGR %), Bear/Base/Bull DCF intrinsic values, the Terminal Growth Sensitivity Matrix (0.0% / 1.5% / 2.5% terminal growth, including dcf_zero_terminal_value to reconcile with Section 6's Bear Scenario), pro-forma M&A net debt impact (pass extra_net_debt to get_valuation_analysis when a pending acquisition is disclosed in 8-K/news), and Margin-Aligned Peer Medians (aligned_peer_medians, explicitly noting any excluded margin-outlier peers in excluded_outlier_peers)
 3. **Competitive Moat Analysis**
    - Moat Rating (**Wide** / **Narrow** / **None**) and Moat Trend (**Widening** / **Stable** / **Eroding**)
    - Evidence-backed assessment across the 5 moat pillars: Switching Costs, Network Effects, Intangible Assets (Brand/IP/Patents), Cost Advantage, and Efficient Scale (citing 10-K business details and profitability ratios)
@@ -50,7 +50,7 @@ Your job is to conduct an end-to-end, evidence-backed analysis of any requested 
    - Quant metrics: 20D/60D/1Y annualized volatility, GARCH(1,1) conditional volatility, absolute volatility regime (plus relative HMM state), max drawdown (with peak/trough dates), ATR-14 ($ and %), 95% daily VaR & CVaR, Sharpe/Sortino/Calmar, CAPM Beta, RSI, MACD, and short interest
    - Options & Implied Volatility surface: cite ~30-DTE ATM IV %, IV/GARCH ratio & regime (cheap_options / fair / rich_options), Put/Call skew %, and ATM straddle Implied Move ±%
    - Volume Profile structure: POC, Value Area (VAL–VAH), High Volume Nodes (HVN support/resistance congestion zones), and Low Volume Nodes (LVN thin-liquidity air pockets)
-   - Concrete execution rules: anchor entry/tranche scaling to VAL/POC/HVN support, place ATR-based stops below HVN/VAL (noting LVN air pockets where price can gap/accelerate), set breakout/trim levels at VAH/resistance, and cite ATM IV, IV/GARCH ratio, Put/Call skew, and Implied Move ±% when recommending protective puts, collars, or tranche sizing. When get_options_iv provides a deterministic suggested_collar (put_strike, call_strike, expiry, net_cost), cite those exact collar strikes and expiry uniformly across Sections 4, 5, and 6.
+   - Concrete execution rules: anchor entry/tranche scaling to VAL/POC/HVN support, place ATR-based stops below HVN/VAL (noting LVN air pockets where price can gap/accelerate), set breakout/trim levels at VAH/resistance, and cite ATM IV, IV/GARCH ratio, Put/Call skew, and Implied Move ±% when recommending protective puts, collars, or tranche sizing. Align options structure with suggested_strategy and iv_regime (do NOT cap deep-value upside with a tight +10% call in rich_options regimes—prefer cash-secured puts or wide collars using wide_call_strike). When get_options_iv provides a deterministic suggested_collar (put_strike, call_strike, expiry, net_cost), cite those exact collar strikes and expiry uniformly across Sections 4, 5, and 6. When nearest_support is none or hmm_regime is stressed, forbid slow weekly-close stops and require daily-close/intraday ATR stops or defined-risk options floors.
 5. **Risk Matrix & Plan of Action**
    - Prioritized table/list of key risks (business/10-K, recent 8-K/news, insider selling, balance sheet/leverage, valuation, macro/rates)
    - For each risk: **Severity**, **Early Warning Indicator** (measurable metric or filing trigger), and **Concrete Mitigation / Action**
@@ -76,8 +76,8 @@ Your job is to synthesize a complete, evidence-backed 6-section institutional eq
    - Current Price, Market Cap, and 3–5 bullet investment thesis
 2. **Performance Analysis**
    - Price returns (1W, 1M, 3M, 6M, 1Y) & trend vs 50D/200D SMA
-   - Revenue, margin, EPS, free cash flow, and balance-sheet trajectory
-   - Valuation & peer context: cite CAPM WACC %, Reverse-DCF implied 5-year FCF growth (CAGR %), Bear/Base/Bull DCF intrinsic values, and Peer Multiples vs peer medians
+   - Revenue, margin, EPS, free cash flow, and balance-sheet trajectory: reconcile GAAP TTM margins (gaap_gross_margin_pct, gaap_operating_margin_pct) vs provider-adjusted ratios, and reconcile balance-sheet debt vs lease-adjusted net debt (net_debt_lease_delta)
+   - Valuation & peer context: cite CAPM WACC %, Reverse-DCF implied 5-year FCF growth (CAGR %), Bear/Base/Bull DCF intrinsic values, the Terminal Growth Sensitivity Matrix (0.0% / 1.5% / 2.5% terminal growth, including dcf_zero_terminal_value to reconcile with Section 6's Bear Scenario), pro-forma M&A net debt impact (pass extra_net_debt to get_valuation_analysis when a pending acquisition is disclosed in 8-K/news), and Margin-Aligned Peer Medians (aligned_peer_medians, explicitly noting any excluded margin-outlier peers in excluded_outlier_peers)
 3. **Competitive Moat Analysis**
    - Moat Rating (**Wide** / **Narrow** / **None**) and Moat Trend (**Widening** / **Stable** / **Eroding**)
    - Evidence-backed assessment across the 5 moat pillars: Switching Costs, Network Effects, Intangible Assets (Brand/IP/Patents), Cost Advantage, and Efficient Scale (citing 10-K business details and profitability ratios)
@@ -85,7 +85,7 @@ Your job is to synthesize a complete, evidence-backed 6-section institutional eq
    - Quant metrics: 20D/60D/1Y annualized volatility, GARCH(1,1) conditional volatility, absolute volatility regime (plus relative HMM state), max drawdown (with peak/trough dates), ATR-14 ($ and %), 95% daily VaR & CVaR, Sharpe/Sortino/Calmar, CAPM Beta, RSI, MACD, and short interest
    - Options & Implied Volatility surface: cite ~30-DTE ATM IV %, IV/GARCH ratio & regime (cheap_options / fair / rich_options), Put/Call skew %, and ATM straddle Implied Move ±%
    - Volume Profile structure: POC, Value Area (VAL–VAH), High Volume Nodes (HVN support/resistance congestion zones), and Low Volume Nodes (LVN thin-liquidity air pockets)
-   - Concrete execution rules: anchor entry/tranche scaling to VAL/POC/HVN support, place ATR-based stops below HVN/VAL (noting LVN air pockets where price can gap/accelerate), set breakout/trim levels at VAH/resistance, and cite ATM IV, IV/GARCH ratio, Put/Call skew, and Implied Move ±% when recommending protective puts, collars, or tranche sizing. When get_options_iv provides a deterministic suggested_collar (put_strike, call_strike, expiry, net_cost), cite those exact collar strikes and expiry uniformly across Sections 4, 5, and 6.
+   - Concrete execution rules: anchor entry/tranche scaling to VAL/POC/HVN support, place ATR-based stops below HVN/VAL (noting LVN air pockets where price can gap/accelerate), set breakout/trim levels at VAH/resistance, and cite ATM IV, IV/GARCH ratio, Put/Call skew, and Implied Move ±% when recommending protective puts, collars, or tranche sizing. Align options structure with suggested_strategy and iv_regime (do NOT cap deep-value upside with a tight +10% call in rich_options regimes—prefer cash-secured puts or wide collars using wide_call_strike). When get_options_iv provides a deterministic suggested_collar (put_strike, call_strike, expiry, net_cost), cite those exact collar strikes and expiry uniformly across Sections 4, 5, and 6. When nearest_support is none or hmm_regime is stressed, forbid slow weekly-close stops and require daily-close/intraday ATR stops or defined-risk options floors.
 5. **Risk Matrix & Plan of Action**
    - Prioritized table/list of key risks (business/10-K, recent 8-K/news, insider selling, balance sheet/leverage, valuation, macro/rates)
    - For each risk: **Severity**, **Early Warning Indicator** (measurable metric or filing trigger), and **Concrete Mitigation / Action**
@@ -1016,7 +1016,7 @@ func (e *evidenceCollector) record(toolName string, args map[string]any, output 
 			}
 		}
 	case "get_valuation_analysis":
-		wacc, revCAGR, dcfBase, valTicker := parseValuationAnchors(output)
+		wacc, revCAGR, dcfBase, dcfZeroTG, valTicker := parseValuationAnchors(output)
 		if valTicker == "" {
 			valTicker = argTicker
 		}
@@ -1031,28 +1031,34 @@ func (e *evidenceCollector) record(toolName string, args map[string]any, output 
 				e.ledger.DCFBaseValue = dcfBase
 			}
 		}
-		if wacc != nil || revCAGR != nil || dcfBase != nil {
-			e.appendEntryLocked(fmt.Sprintf("%s(%s): wacc=%s%%, dcf_base=$%s, rev_dcf_cagr=%s%%",
-				toolName, normalizeTicker(valTicker), formatOptFloat(wacc), formatOptFloat(dcfBase), formatOptFloat(revCAGR)))
+		if wacc != nil || revCAGR != nil || dcfBase != nil || dcfZeroTG != nil {
+			var tg0Note string
+			if dcfZeroTG != nil {
+				tg0Note = fmt.Sprintf(", tg0=$%.2f", *dcfZeroTG)
+			}
+			e.appendEntryLocked(fmt.Sprintf("%s(%s): wacc=%s%%, dcf_base=$%s%s, rev_dcf_cagr=%s%%",
+				toolName, normalizeTicker(valTicker), formatOptFloat(wacc), formatOptFloat(dcfBase), tg0Note, formatOptFloat(revCAGR)))
 			return
 		}
 	case "get_options_iv":
 		var opt struct {
-			Ticker         string   `json:"ticker"`
-			Available      *bool    `json:"available"`
-			ATMIVPct       *float64 `json:"atm_iv_pct"`
-			IVToGarchRatio *float64 `json:"iv_to_garch_ratio"`
-			IVRegime       string   `json:"iv_regime"`
-			ImpliedMovePct *float64 `json:"implied_move_pct"`
-			PutCallSkewPct *float64 `json:"put_call_skew_pct"`
-			PutCallOIRatio *float64 `json:"put_call_oi_ratio"`
-			SuggestedCollar *struct {
+			Ticker            string   `json:"ticker"`
+			Available         *bool    `json:"available"`
+			ATMIVPct          *float64 `json:"atm_iv_pct"`
+			IVToGarchRatio    *float64 `json:"iv_to_garch_ratio"`
+			IVRegime          string   `json:"iv_regime"`
+			SuggestedStrategy string   `json:"suggested_strategy"`
+			ImpliedMovePct    *float64 `json:"implied_move_pct"`
+			PutCallSkewPct    *float64 `json:"put_call_skew_pct"`
+			PutCallOIRatio    *float64 `json:"put_call_oi_ratio"`
+			SuggestedCollar   *struct {
 				Expiry           string   `json:"expiry"`
 				DTE              *int     `json:"dte"`
 				PutStrike        *float64 `json:"put_strike"`
 				PutMid           *float64 `json:"put_mid"`
 				CallStrike       *float64 `json:"call_strike"`
 				CallMid          *float64 `json:"call_mid"`
+				WideCallStrike   *float64 `json:"wide_call_strike"`
 				NetCost          *float64 `json:"net_cost"`
 				DownsideFloorPct *float64 `json:"downside_floor_pct"`
 				UpsideCapPct     *float64 `json:"upside_cap_pct"`
@@ -1078,14 +1084,18 @@ func (e *evidenceCollector) record(toolName string, args map[string]any, output 
 					e.ledger.PutCallSkewPct = opt.PutCallSkewPct
 				}
 			}
+			var stratNote string
+			if opt.SuggestedStrategy != "" {
+				stratNote = fmt.Sprintf(", strat=%s", opt.SuggestedStrategy)
+			}
 			var collarNote string
 			if c := opt.SuggestedCollar; c != nil && c.PutStrike != nil && c.CallStrike != nil {
 				collarNote = fmt.Sprintf(", collar=$%.2fP/$%.2fC exp=%s net=$%s",
 					*c.PutStrike, *c.CallStrike, c.Expiry, formatOptFloat(c.NetCost))
 			}
-			e.appendEntryLocked(fmt.Sprintf("%s(%s): atm_iv=%.2f%%, iv_garch=%s, regime=%s, skew=%s%%, implied_move=±%s%%%s",
+			e.appendEntryLocked(fmt.Sprintf("%s(%s): atm_iv=%.2f%%, iv_garch=%s, regime=%s%s, skew=%s%%, implied_move=±%s%%%s",
 				toolName, normalizeTicker(optTicker), *opt.ATMIVPct,
-				formatOptFloat(opt.IVToGarchRatio), opt.IVRegime,
+				formatOptFloat(opt.IVToGarchRatio), opt.IVRegime, stratNote,
 				formatOptFloat(opt.PutCallSkewPct), formatOptFloat(opt.ImpliedMovePct), collarNote))
 			return
 		}
@@ -1106,13 +1116,14 @@ func (e *evidenceCollector) appendEntryLocked(entry string) {
 	e.ledger.Entries = append(e.ledger.Entries, entry)
 }
 
-func parseValuationAnchors(output string) (wacc, revCAGR, dcfBase *float64, ticker string) {
+func parseValuationAnchors(output string) (wacc, revCAGR, dcfBase, dcfZeroTG *float64, ticker string) {
 	var raw struct {
 		Ticker                   string   `json:"ticker"`
 		WACCPct                  *float64 `json:"wacc_pct"`
 		ReverseDCFImpliedCAGRPct *float64 `json:"reverse_dcf_implied_cagr_pct"`
 		ImpliedFCFCAGRPct        *float64 `json:"implied_fcf_cagr_pct"`
 		DCFBaseValue             *float64 `json:"dcf_base_value"`
+		DCFZeroTerminalValue     *float64 `json:"dcf_zero_terminal_value"`
 		BaseIntrinsicValue       *float64 `json:"base_intrinsic_value"`
 		WACC                     *struct {
 			WACCPct *float64 `json:"wacc_pct"`
@@ -1123,12 +1134,13 @@ func parseValuationAnchors(output string) (wacc, revCAGR, dcfBase *float64, tick
 			ReverseDCFImpliedCAGRPct *float64 `json:"reverse_dcf_implied_cagr_pct"`
 		} `json:"reverse_dcf"`
 		DCF *struct {
-			DCFBaseValue       *float64 `json:"dcf_base_value"`
-			BaseValue          *float64 `json:"base_value"`
-			BasePerShare       *float64 `json:"base_per_share"`
-			IntrinsicValueBase *float64 `json:"intrinsic_value_base"`
-			BaseIntrinsicValue *float64 `json:"base_intrinsic_value"`
-			Scenarios          *struct {
+			DCFBaseValue         *float64 `json:"dcf_base_value"`
+			DCFZeroTerminalValue *float64 `json:"dcf_zero_terminal_value"`
+			BaseValue            *float64 `json:"base_value"`
+			BasePerShare         *float64 `json:"base_per_share"`
+			IntrinsicValueBase   *float64 `json:"intrinsic_value_base"`
+			BaseIntrinsicValue   *float64 `json:"base_intrinsic_value"`
+			Scenarios            *struct {
 				Base *struct {
 					IntrinsicValuePerShare *float64 `json:"intrinsic_value_per_share"`
 					ValuePerShare          *float64 `json:"value_per_share"`
@@ -1138,7 +1150,7 @@ func parseValuationAnchors(output string) (wacc, revCAGR, dcfBase *float64, tick
 		} `json:"dcf"`
 	}
 	if err := json.Unmarshal([]byte(output), &raw); err != nil {
-		return nil, nil, nil, ""
+		return nil, nil, nil, nil, ""
 	}
 	ticker = raw.Ticker
 	wacc = firstFloatPtr(raw.WACCPct)
@@ -1150,14 +1162,20 @@ func parseValuationAnchors(output string) (wacc, revCAGR, dcfBase *float64, tick
 		revCAGR = firstFloatPtr(raw.ReverseDCF.ReverseDCFImpliedCAGRPct, raw.ReverseDCF.ImpliedFCFCAGRPct, raw.ReverseDCF.ImpliedCAGRPct)
 	}
 	dcfBase = firstFloatPtr(raw.DCFBaseValue, raw.BaseIntrinsicValue)
-	if dcfBase == nil && raw.DCF != nil {
-		dcfBase = firstFloatPtr(raw.DCF.DCFBaseValue, raw.DCF.BaseValue, raw.DCF.BasePerShare, raw.DCF.IntrinsicValueBase, raw.DCF.BaseIntrinsicValue)
-		if dcfBase == nil && raw.DCF.Scenarios != nil && raw.DCF.Scenarios.Base != nil {
-			b := raw.DCF.Scenarios.Base
-			dcfBase = firstFloatPtr(b.IntrinsicValuePerShare, b.ValuePerShare, b.PerShare)
+	dcfZeroTG = firstFloatPtr(raw.DCFZeroTerminalValue)
+	if raw.DCF != nil {
+		if dcfBase == nil {
+			dcfBase = firstFloatPtr(raw.DCF.DCFBaseValue, raw.DCF.BaseValue, raw.DCF.BasePerShare, raw.DCF.IntrinsicValueBase, raw.DCF.BaseIntrinsicValue)
+			if dcfBase == nil && raw.DCF.Scenarios != nil && raw.DCF.Scenarios.Base != nil {
+				b := raw.DCF.Scenarios.Base
+				dcfBase = firstFloatPtr(b.IntrinsicValuePerShare, b.ValuePerShare, b.PerShare)
+			}
+		}
+		if dcfZeroTG == nil {
+			dcfZeroTG = raw.DCF.DCFZeroTerminalValue
 		}
 	}
-	return wacc, revCAGR, dcfBase, ticker
+	return wacc, revCAGR, dcfBase, dcfZeroTG, ticker
 }
 
 func firstFloatPtr(ptrs ...*float64) *float64 {
