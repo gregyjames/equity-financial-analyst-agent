@@ -11,7 +11,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from data import bars_to_dataframe, round_opt
+from data import bars_to_dataframe, round_opt, ttl_cache_get, ttl_cache_set
 from engine import handle_request
 from fundamentals import fetch_financials, fetch_ratios
 from models import classify_vol_regime, fit_garch, fit_hmm_regime
@@ -66,6 +66,13 @@ def test_data_helpers():
         {"date": "2026-01-02", "close": 100, "high": 101, "low": 99, "open": 100, "volume": 90},
     ])
     assert list(df["Date"]) == ["2026-01-02", "2026-01-03"]
+
+    ttl_cache_set(("test", "k1"), {"v": 42}, ttl=60.0)
+    hit, val = ttl_cache_get(("test", "k1"))
+    assert hit is True and val == {"v": 42}
+    ttl_cache_set(("test", "expired"), {"v": 1}, ttl=-1.0)
+    hit_exp, _ = ttl_cache_get(("test", "expired"))
+    assert hit_exp is False
 
 
 def test_technicals_and_trend():
@@ -173,3 +180,46 @@ def test_cli_stdin_stdout_and_error_handling():
     assert err_proc.returncode == 1
     err_out = json.loads(err_proc.stdout)
     assert "unknown action" in err_out["error"]
+
+
+def test_serve_ndjson_persistent_worker_and_error_recovery():
+    bars, _ = _make_synthetic_bars(60)
+    proc = subprocess.Popen(
+        [sys.executable, str(ENGINE_PATH), "--serve"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    assert proc.stdin is not None and proc.stdout is not None
+
+    try:
+        requests = [
+            {"id": "req-1", "action": "ping"},
+            {"id": "req-2", "action": "volatility_quant", "ticker": "AAPL", "bars": bars},
+            {"id": "req-3", "action": "unknown_action"},
+            {"id": "req-4", "action": "ping"},
+        ]
+        responses = []
+        for req in requests:
+            proc.stdin.write(json.dumps(req) + "\n")
+            proc.stdin.flush()
+            line = proc.stdout.readline()
+            assert line, "expected NDJSON response line"
+            responses.append(json.loads(line))
+
+        proc.stdin.close()
+        rc = proc.wait(timeout=10)
+        assert rc == 0
+
+        assert responses[0] == {"id": "req-1", "ok": True, "result": {"status": "ok"}}
+        assert responses[1]["id"] == "req-2" and responses[1]["ok"] is True
+        assert responses[1]["result"]["ticker"] == "AAPL"
+        assert responses[1]["result"]["engine"] == "python-quant"
+        assert responses[2]["id"] == "req-3" and responses[2]["ok"] is False
+        assert "unknown action" in responses[2]["error"]
+        assert responses[3] == {"id": "req-4", "ok": True, "result": {"status": "ok"}}
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=5)

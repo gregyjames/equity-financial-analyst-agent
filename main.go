@@ -24,6 +24,7 @@ func buildAnalysisPrompt(ticker string) string {
 
 func main() {
 	_ = godotenv.Load()
+	defer closeQuantPool()
 
 	tickerFlag := flag.String("ticker", "", "Stock ticker symbol for a full end-to-end analysis (e.g. AAPL)")
 	outFlag := flag.String("out", "", "Optional file path to save the Markdown report")

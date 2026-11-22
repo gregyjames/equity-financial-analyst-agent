@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -88,6 +89,7 @@ func TestRunQuantPython_OfflineSyntheticBars(t *testing.T) {
 
 func TestRunPriceVolatilityAnalysis_ErrorsWhenPythonMissing(t *testing.T) {
 	t.Setenv("QUANT_PYTHON", "/nonexistent/python")
+	defer closeQuantPool()
 	out := runPriceVolatilityAnalysis(context.Background(), "AAPL", 365)
 	var payload map[string]string
 	if err := json.Unmarshal([]byte(out), &payload); err != nil {
@@ -95,5 +97,83 @@ func TestRunPriceVolatilityAnalysis_ErrorsWhenPythonMissing(t *testing.T) {
 	}
 	if !strings.Contains(payload["error"], "quant") {
 		t.Fatalf("expected clear quant setup error, got %q", payload["error"])
+	}
+}
+
+func TestQuantPool_ConcurrentGoroutines(t *testing.T) {
+	if !quantAvailable() {
+		t.Skip("quant/.venv not available")
+	}
+	t.Setenv("QUANT_WORKERS", "2")
+	defer closeQuantPool()
+
+	bars := makeQuantTestBars(220, 100.0)
+	const n = 4
+	var wg sync.WaitGroup
+	errs := make(chan error, n)
+
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			out, err := runQuantPython(context.Background(), quantRequest{
+				Action:       "volatility_quant",
+				Ticker:       "AAPL",
+				LookbackDays: 365,
+				Bars:         bars,
+			})
+			if err != nil {
+				errs <- err
+				return
+			}
+			var parsed map[string]any
+			if err := json.Unmarshal([]byte(out), &parsed); err != nil {
+				errs <- err
+				return
+			}
+			if parsed["engine"] != "python-quant" {
+				errs <- err
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("concurrent quant pool call failed: %v", err)
+		}
+	}
+}
+
+func TestQuantPool_CleanShutdownAndErrorRecovery(t *testing.T) {
+	if !quantAvailable() {
+		t.Skip("quant/.venv not available")
+	}
+	t.Setenv("QUANT_WORKERS", "1")
+	defer closeQuantPool()
+
+	// App-level error must keep the worker alive for subsequent calls.
+	_, err := runQuantPython(context.Background(), quantRequest{
+		Action: "unknown_action",
+		Ticker: "AAPL",
+	})
+	if err == nil {
+		t.Fatal("expected error for unknown_action")
+	}
+
+	out, err := runQuantPython(context.Background(), quantRequest{
+		Action: "ping",
+	})
+	if err != nil {
+		t.Fatalf("expected worker to stay alive after app error, got: %v", err)
+	}
+	if !strings.Contains(out, "ok") {
+		t.Fatalf("expected ping ok response, got %q", out)
+	}
+
+	closeQuantPool()
+	if globalQuantP != nil {
+		t.Fatal("expected globalQuantP to be nil after closeQuantPool")
 	}
 }

@@ -3,12 +3,47 @@
 from __future__ import annotations
 
 import math
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import numpy as np
 import pandas as pd
 import yfinance as yf
+
+DEFAULT_CACHE_TTL_SEC = 300.0
+_CACHE: dict[tuple[Any, ...], tuple[float, Any]] = {}
+
+
+def ttl_cache_get(key: tuple[Any, ...]) -> tuple[bool, Any]:
+    """Return (True, value) if key exists in the in-process TTL cache and has not expired."""
+    entry = _CACHE.get(key)
+    if entry is None:
+        return False, None
+    expires_at, val = entry
+    if time.monotonic() >= expires_at:
+        _CACHE.pop(key, None)
+        return False, None
+    return True, val
+
+
+def ttl_cache_set(key: tuple[Any, ...], value: Any, ttl: float = DEFAULT_CACHE_TTL_SEC) -> None:
+    """Store value in the in-process TTL cache for ttl seconds."""
+    if ttl <= 0:
+        return
+    _CACHE[key] = (time.monotonic() + ttl, value)
+
+
+def get_yf_ticker(ticker: str) -> yf.Ticker:
+    """Return a cached yfinance.Ticker instance for ticker."""
+    norm = ticker.strip().upper()
+    key = ("yf_ticker", norm)
+    hit, cached = ttl_cache_get(key)
+    if hit:
+        return cached
+    t = yf.Ticker(norm)
+    ttl_cache_set(key, t)
+    return t
 
 
 def round_opt(val: float | None, digits: int = 2) -> float | None:
@@ -46,10 +81,16 @@ def bars_to_dataframe(bars: list[dict[str, Any]]) -> pd.DataFrame:
 
 
 def fetch_yf_ohlcv(ticker: str, lookback_days: int) -> pd.DataFrame:
-    """Fetch adjusted daily OHLCV bars for ticker from yfinance."""
+    """Fetch adjusted daily OHLCV bars for ticker from yfinance (with 300s TTL cache)."""
+    norm = ticker.strip().upper()
+    cache_key = ("ohlcv", norm, int(lookback_days))
+    hit, cached = ttl_cache_get(cache_key)
+    if hit:
+        return cached.copy()
+
     end_dt = datetime.now(timezone.utc).date() + timedelta(days=1)
     start_dt = end_dt - timedelta(days=max(lookback_days, 30))
-    hist = yf.Ticker(ticker).history(
+    hist = get_yf_ticker(norm).history(
         start=start_dt.isoformat(),
         end=end_dt.isoformat(),
         interval="1d",
@@ -60,8 +101,10 @@ def fetch_yf_ohlcv(ticker: str, lookback_days: int) -> pd.DataFrame:
     hist = hist.reset_index()
     date_col = "Date" if "Date" in hist.columns else hist.columns[0]
     hist["Date"] = pd.to_datetime(hist[date_col]).dt.strftime("%Y-%m-%d")
-    return (
+    df = (
         hist[["Date", "Open", "High", "Low", "Close", "Volume"]]
         .dropna(subset=["Close"])
         .reset_index(drop=True)
     )
+    ttl_cache_set(cache_key, df)
+    return df.copy()

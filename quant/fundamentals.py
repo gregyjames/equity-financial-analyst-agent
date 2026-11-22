@@ -6,11 +6,12 @@ import math
 from typing import Any
 
 import pandas as pd
-import yfinance as yf
+
+from data import get_yf_ticker, ttl_cache_get, ttl_cache_set
 
 
 def fetch_financials(req: dict[str, Any]) -> dict[str, Any]:
-    """Fetch income statement, balance sheet, or cash flow periods for ticker."""
+    """Fetch income statement, balance sheet, or cash flow periods for ticker (300s TTL cache)."""
     ticker = str(req.get("ticker", "")).strip().upper()
     statement = str(req.get("statement", "income_statement")).strip().lower()
     timeframe = str(req.get("timeframe", "quarterly")).strip().lower()
@@ -18,7 +19,12 @@ def fetch_financials(req: dict[str, Any]) -> dict[str, Any]:
     if not ticker:
         raise ValueError("ticker is required")
 
-    t = yf.Ticker(ticker)
+    cache_key = ("financials", ticker, statement, timeframe, limit)
+    hit, cached = ttl_cache_get(cache_key)
+    if hit:
+        return cached
+
+    t = get_yf_ticker(ticker)
     quarterly = timeframe == "quarterly"
     if statement == "income_statement":
         df = t.quarterly_income_stmt if quarterly else t.income_stmt
@@ -43,22 +49,29 @@ def fetch_financials(req: dict[str, Any]) -> dict[str, Any]:
                     metrics[str(idx_name)] = fval
         periods.append({"period_end": period_str, "metrics": metrics})
 
-    return {
+    out = {
         "ticker": ticker,
         "statement": statement,
         "timeframe": timeframe,
         "source": "yfinance",
         "periods": periods,
     }
+    ttl_cache_set(cache_key, out)
+    return out
 
 
 def fetch_ratios(req: dict[str, Any]) -> dict[str, Any]:
-    """Fetch valuation, profitability, liquidity, and leverage ratios from yfinance info."""
+    """Fetch valuation, profitability, liquidity, and leverage ratios from yfinance info (300s TTL cache)."""
     ticker = str(req.get("ticker", "")).strip().upper()
     if not ticker:
         raise ValueError("ticker is required")
 
-    info = yf.Ticker(ticker).info or {}
+    cache_key = ("ratios", ticker)
+    hit, cached = ttl_cache_get(cache_key)
+    if hit:
+        return cached
+
+    info = get_yf_ticker(ticker).info or {}
     keys = [
         "currentPrice", "marketCap", "enterpriseValue",
         "trailingPE", "forwardPE", "pegRatio", "priceToBook", "priceToSalesTrailing12Months",
@@ -77,8 +90,10 @@ def fetch_ratios(req: dict[str, Any]) -> dict[str, Any]:
                 continue
             ratios[k] = val
 
-    return {
+    out = {
         "ticker": ticker,
         "source": "yfinance",
         "ratios": ratios,
     }
+    ttl_cache_set(cache_key, out)
+    return out

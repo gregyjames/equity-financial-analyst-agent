@@ -175,8 +175,8 @@ Every `-ticker` analysis outputs a structured Markdown report containing:
 | `memory.go` | Thread-safe, atomic JSON `MemoryStore` (episodic, semantic with A-MEM links, procedural with Laplace utility & deprecation) |
 | `feedback.go` | `EvaluateReportRubricWithEvidence`, `CritiqueAndDistillWithEvidence`, `ExtractThesisSnapshot`, `ReviewPastOutcomesWithLLM` |
 | `tools.go` | 21 LLM tool declarations and execution handlers |
-| `quant_bridge.go` | Go-to-Python JSON stdin/stdout bridge (`quant/engine.py`) |
-| `quant/engine.py` | Modular Python quant sidecar (`data.py`, `technicals.py`, `models.py`, `volatility.py`, `fundamentals.py`) |
+| `quant_bridge.go` | Persistent NDJSON Python worker pool (`QUANT_WORKERS`, default `2`) bridging Go to `quant/engine.py --serve` |
+| `quant/engine.py` | Modular Python quant sidecar (`data.py`, `technicals.py`, `models.py`, `volatility.py`, `fundamentals.py`) with 300s `yfinance` TTL cache |
 | `retry.go` | Massive API `http.RoundTripper` with exponential backoff, jitter, shared `429` cooldown, pacing, and concurrency semaphore |
 | `analytics.go` | Quant response types, Python sidecar invocation, and shared rounding helpers |
 | `*_test.go` | Unit tests (`agent_test.go`, `feedback_test.go`, `memory_test.go`, `model_router_test.go`, `quant_bridge_test.go`, `retry_test.go`, `tools_test.go`) |

@@ -1,14 +1,19 @@
 package main
 
 import (
-	"bytes"
+	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 )
 
 type priceBar struct {
@@ -21,6 +26,7 @@ type priceBar struct {
 }
 
 type quantRequest struct {
+	ID           string     `json:"id,omitempty"`
 	Action       string     `json:"action"`
 	Ticker       string     `json:"ticker"`
 	LookbackDays int        `json:"lookback_days,omitempty"`
@@ -28,6 +34,13 @@ type quantRequest struct {
 	Statement    string     `json:"statement,omitempty"`
 	Timeframe    string     `json:"timeframe,omitempty"`
 	Limit        int        `json:"limit,omitempty"`
+}
+
+type quantServeResponse struct {
+	ID     string          `json:"id"`
+	OK     bool            `json:"ok"`
+	Result json.RawMessage `json:"result,omitempty"`
+	Error  string          `json:"error,omitempty"`
 }
 
 // findQuantPython locates the Python interpreter for quant/engine.py,
@@ -62,42 +75,301 @@ func quantAvailable() bool {
 	return ok
 }
 
-// runQuantPython executes quant/engine.py with a JSON request on stdin and returns
-// its raw JSON stdout response.
+func parseQuantWorkers() int {
+	const defaultWorkers = 2
+	raw := strings.TrimSpace(os.Getenv("QUANT_WORKERS"))
+	if raw == "" {
+		return defaultWorkers
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 1 {
+		return defaultWorkers
+	}
+	if n > 16 {
+		return 16
+	}
+	return n
+}
+
+var (
+	quantPoolMu  sync.Mutex
+	globalQuantP *quantPool
+	quantReqSeq  atomic.Uint64
+)
+
+func getQuantPool(pyBin, script string) *quantPool {
+	poolSize := parseQuantWorkers()
+	quantPoolMu.Lock()
+	defer quantPoolMu.Unlock()
+
+	if globalQuantP != nil &&
+		!globalQuantP.isClosed() &&
+		globalQuantP.pythonBin == pyBin &&
+		globalQuantP.script == script &&
+		globalQuantP.poolSize == poolSize {
+		return globalQuantP
+	}
+	if globalQuantP != nil {
+		globalQuantP.close()
+	}
+	globalQuantP = newQuantPool(pyBin, script, poolSize)
+	return globalQuantP
+}
+
+// closeQuantPool shuts down all idle persistent Python quant workers.
+func closeQuantPool() {
+	quantPoolMu.Lock()
+	p := globalQuantP
+	globalQuantP = nil
+	quantPoolMu.Unlock()
+	if p != nil {
+		p.close()
+	}
+}
+
+type quantPool struct {
+	pythonBin string
+	script    string
+	poolSize  int
+	slots     chan struct{}
+	idle      chan *quantWorker
+
+	mu     sync.Mutex
+	closed bool
+}
+
+func newQuantPool(pyBin, script string, poolSize int) *quantPool {
+	if poolSize < 1 {
+		poolSize = 2
+	}
+	return &quantPool{
+		pythonBin: pyBin,
+		script:    script,
+		poolSize:  poolSize,
+		slots:     make(chan struct{}, poolSize),
+		idle:      make(chan *quantWorker, poolSize),
+	}
+}
+
+func (p *quantPool) isClosed() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.closed
+}
+
+func (p *quantPool) close() {
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		return
+	}
+	p.closed = true
+	p.mu.Unlock()
+
+	for {
+		select {
+		case w := <-p.idle:
+			w.close()
+		default:
+			return
+		}
+	}
+}
+
+func (p *quantPool) acquire(ctx context.Context) (*quantWorker, error) {
+	select {
+	case p.slots <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+
+	if p.isClosed() {
+		<-p.slots
+		return nil, fmt.Errorf("quant worker pool is closed")
+	}
+
+	select {
+	case w := <-p.idle:
+		if !w.isClosed() {
+			return w, nil
+		}
+	default:
+	}
+
+	w, err := startQuantWorker(p.pythonBin, p.script)
+	if err != nil {
+		<-p.slots
+		return nil, err
+	}
+	return w, nil
+}
+
+func (p *quantPool) release(w *quantWorker, healthy bool) {
+	if w != nil {
+		if healthy && !p.isClosed() && !w.isClosed() {
+			select {
+			case p.idle <- w:
+			default:
+				w.close()
+			}
+		} else {
+			w.close()
+		}
+	}
+	<-p.slots
+}
+
+type quantWorker struct {
+	cmd     *exec.Cmd
+	stdin   io.WriteCloser
+	scanner *bufio.Scanner
+
+	mu     sync.Mutex
+	closed bool
+}
+
+func startQuantWorker(pyBin, script string) (*quantWorker, error) {
+	cmd := exec.Command(pyBin, script, "--serve")
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, fmt.Errorf("quant stdin pipe: %w", err)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		_ = stdin.Close()
+		return nil, fmt.Errorf("quant stdout pipe: %w", err)
+	}
+	cmd.Stderr = io.Discard
+
+	if err := cmd.Start(); err != nil {
+		_ = stdin.Close()
+		return nil, fmt.Errorf("start quant worker: %w", err)
+	}
+
+	scanner := bufio.NewScanner(stdout)
+	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
+
+	return &quantWorker{
+		cmd:     cmd,
+		stdin:   stdin,
+		scanner: scanner,
+	}, nil
+}
+
+func (w *quantWorker) isClosed() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.closed
+}
+
+func (w *quantWorker) close() {
+	w.mu.Lock()
+	if w.closed {
+		w.mu.Unlock()
+		return
+	}
+	w.closed = true
+	w.mu.Unlock()
+
+	_ = w.stdin.Close()
+	if w.cmd.Process != nil {
+		_ = w.cmd.Process.Kill()
+	}
+	_ = w.cmd.Wait()
+}
+
+var errQuantApp = errors.New("quant application error")
+
+func (w *quantWorker) call(ctx context.Context, line []byte) (string, error) {
+	type res struct {
+		out string
+		err error
+	}
+	ch := make(chan res, 1)
+	go func() {
+		if _, err := w.stdin.Write(append(line, '\n')); err != nil {
+			ch <- res{err: fmt.Errorf("write quant worker stdin: %w", err)}
+			return
+		}
+		if !w.scanner.Scan() {
+			if err := w.scanner.Err(); err != nil {
+				ch <- res{err: fmt.Errorf("read quant worker stdout: %w", err)}
+				return
+			}
+			ch <- res{err: io.EOF}
+			return
+		}
+		raw := strings.TrimSpace(w.scanner.Text())
+		if raw == "" {
+			ch <- res{err: fmt.Errorf("quant worker returned empty line")}
+			return
+		}
+		var resp quantServeResponse
+		if err := json.Unmarshal([]byte(raw), &resp); err != nil {
+			ch <- res{err: fmt.Errorf("parse quant worker response: %w", err)}
+			return
+		}
+		if !resp.OK {
+			msg := resp.Error
+			if msg == "" {
+				msg = "unknown quant error"
+			}
+			ch <- res{err: fmt.Errorf("%w: %s", errQuantApp, msg)}
+			return
+		}
+		ch <- res{out: string(resp.Result)}
+	}()
+
+	select {
+	case r := <-ch:
+		return r.out, r.err
+	case <-ctx.Done():
+		w.close()
+		return "", ctx.Err()
+	}
+}
+
+// runQuantPython executes a request against the persistent Python NDJSON worker pool,
+// automatically restarting a dead worker once on EOF/broken pipe.
 func runQuantPython(ctx context.Context, req quantRequest) (string, error) {
 	pyBin, script, ok := findQuantPython()
 	if !ok {
 		return "", fmt.Errorf("python quant sidecar not available (missing quant/.venv/bin/python or quant/engine.py)")
 	}
 
+	if req.ID == "" {
+		req.ID = fmt.Sprintf("req-%d", quantReqSeq.Add(1))
+	}
 	payload, err := json.Marshal(req)
 	if err != nil {
 		return "", fmt.Errorf("marshal quant request: %w", err)
 	}
 
-	cmd := exec.CommandContext(ctx, pyBin, script)
-	cmd.Stdin = bytes.NewReader(payload)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-
-	if err := cmd.Run(); err != nil {
-		errMsg := strings.TrimSpace(stderr.String())
-		if errMsg == "" {
-			errMsg = err.Error()
+	pool := getQuantPool(pyBin, script)
+	for attempt := 0; attempt < 2; attempt++ {
+		w, err := pool.acquire(ctx)
+		if err != nil {
+			return "", err
 		}
-		return "", fmt.Errorf("quant engine failed: %s", errMsg)
+
+		out, callErr := w.call(ctx, payload)
+		if callErr == nil {
+			pool.release(w, true)
+			return out, nil
+		}
+
+		if errors.Is(callErr, errQuantApp) {
+			// Worker itself is still healthy; return it to the pool and surface the app error.
+			pool.release(w, true)
+			return "", callErr
+		}
+
+		// Transport / EOF / cancellation error: discard worker and retry once if ctx is alive.
+		pool.release(w, false)
+		if ctx.Err() != nil || attempt == 1 {
+			return "", callErr
+		}
 	}
 
-	out := strings.TrimSpace(stdout.String())
-	if out == "" {
-		return "", fmt.Errorf("quant engine returned empty output")
-	}
-	var errPayload struct {
-		Error string `json:"error"`
-	}
-	if json.Unmarshal([]byte(out), &errPayload) == nil && errPayload.Error != "" {
-		return "", fmt.Errorf("quant engine error: %s", errPayload.Error)
-	}
-	return out, nil
+	return "", fmt.Errorf("quant worker failed after retry")
 }
