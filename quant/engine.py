@@ -56,7 +56,12 @@ def handle_full_quant_bundle(req: dict[str, Any]) -> dict[str, Any]:
     vol_res = _safe_call(compute_volatility_quant, vol_req)
     beta_val = vol_res.get("beta_spy") if isinstance(vol_res, dict) else None
     beta_r2 = vol_res.get("r_squared_spy") if isinstance(vol_res, dict) else None
-    explicit_rf = float(req["risk_free_rate_pct"]) if req.get("risk_free_rate_pct") is not None else None
+    if req.get("wacc_risk_free_rate_pct") is not None:
+        wacc_rf: float | None = float(req["wacc_risk_free_rate_pct"])
+    elif req.get("risk_free_rate_pct") is not None:
+        wacc_rf = float(req["risk_free_rate_pct"])
+    else:
+        wacc_rf = None
     garch_val = vol_res.get("garch_vol_annualized_pct") if isinstance(vol_res, dict) else None
     peers = req.get("peers") if isinstance(req.get("peers"), list) else None
 
@@ -69,7 +74,7 @@ def handle_full_quant_bundle(req: dict[str, Any]) -> dict[str, Any]:
             compute_valuation,
             ticker,
             peers=peers,
-            risk_free_rate_pct=explicit_rf,
+            risk_free_rate_pct=wacc_rf,
             beta=beta_val,
             beta_r2=beta_r2,
         ),

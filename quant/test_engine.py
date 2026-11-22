@@ -370,9 +370,14 @@ def test_full_quant_bundle_offline(monkeypatch):
         "spy_bars": spy_bars,
         "timeframe": "quarterly",
         "limit": 2,
+        "risk_free_rate_pct": 4.10,
+        "wacc_risk_free_rate_pct": 5.04,
     })
     assert res["ticker"] == "BUNDLETEST"
     assert res["volatility"]["engine"] == "python-quant"
+    assert res["volatility"]["risk_free_rate_pct"] == 4.10
+    assert res["valuation"]["wacc"]["risk_free_pct"] == 5.04
+    assert res["valuation"]["wacc"]["rf_source"] == "explicit"
     assert res["financials"]["statement"] == "all"
     assert res["financials"]["income_statement"][0]["metrics"]["Total Revenue"] == 200.0
     assert res["ratios"]["ratios"]["trailingPE"] == 25.4
@@ -459,6 +464,14 @@ def test_options_chain_iv_skew_and_implied_move():
     assert res["implied_move_pct"] == 7.6
     # Put/Call OI = (900+1200+150) / (200+1000+300) = 2250 / 1500 = 1.5
     assert res["put_call_oi_ratio"] == 1.5
+
+    collar = res["suggested_collar"]
+    assert collar["expiry"] == "2026-12-18" and collar["dte"] == 28
+    assert collar["put_strike"] == 92.5 and collar["put_mid"] == 1.5
+    assert collar["call_strike"] == 107.0 and collar["call_mid"] == 1.2
+    assert collar["net_cost"] == 0.3
+    assert collar["downside_floor_pct"] == -7.5
+    assert collar["upside_cap_pct"] == 7.0
 
 
 def test_gaap_ttm_fcf_and_sbc_adjustment(monkeypatch):

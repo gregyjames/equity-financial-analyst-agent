@@ -50,7 +50,7 @@ Your job is to conduct an end-to-end, evidence-backed analysis of any requested 
    - Quant metrics: 20D/60D/1Y annualized volatility, GARCH(1,1) conditional volatility, absolute volatility regime (plus relative HMM state), max drawdown (with peak/trough dates), ATR-14 ($ and %), 95% daily VaR & CVaR, Sharpe/Sortino/Calmar, CAPM Beta, RSI, MACD, and short interest
    - Options & Implied Volatility surface: cite ~30-DTE ATM IV %, IV/GARCH ratio & regime (cheap_options / fair / rich_options), Put/Call skew %, and ATM straddle Implied Move ±%
    - Volume Profile structure: POC, Value Area (VAL–VAH), High Volume Nodes (HVN support/resistance congestion zones), and Low Volume Nodes (LVN thin-liquidity air pockets)
-   - Concrete execution rules: anchor entry/tranche scaling to VAL/POC/HVN support, place ATR-based stops below HVN/VAL (noting LVN air pockets where price can gap/accelerate), set breakout/trim levels at VAH/resistance, and cite ATM IV, IV/GARCH ratio, Put/Call skew, and Implied Move ±% when recommending protective puts, collars, or tranche sizing
+   - Concrete execution rules: anchor entry/tranche scaling to VAL/POC/HVN support, place ATR-based stops below HVN/VAL (noting LVN air pockets where price can gap/accelerate), set breakout/trim levels at VAH/resistance, and cite ATM IV, IV/GARCH ratio, Put/Call skew, and Implied Move ±% when recommending protective puts, collars, or tranche sizing. When get_options_iv provides a deterministic suggested_collar (put_strike, call_strike, expiry, net_cost), cite those exact collar strikes and expiry uniformly across Sections 4, 5, and 6.
 5. **Risk Matrix & Plan of Action**
    - Prioritized table/list of key risks (business/10-K, recent 8-K/news, insider selling, balance sheet/leverage, valuation, macro/rates)
    - For each risk: **Severity**, **Early Warning Indicator** (measurable metric or filing trigger), and **Concrete Mitigation / Action**
@@ -85,7 +85,7 @@ Your job is to synthesize a complete, evidence-backed 6-section institutional eq
    - Quant metrics: 20D/60D/1Y annualized volatility, GARCH(1,1) conditional volatility, absolute volatility regime (plus relative HMM state), max drawdown (with peak/trough dates), ATR-14 ($ and %), 95% daily VaR & CVaR, Sharpe/Sortino/Calmar, CAPM Beta, RSI, MACD, and short interest
    - Options & Implied Volatility surface: cite ~30-DTE ATM IV %, IV/GARCH ratio & regime (cheap_options / fair / rich_options), Put/Call skew %, and ATM straddle Implied Move ±%
    - Volume Profile structure: POC, Value Area (VAL–VAH), High Volume Nodes (HVN support/resistance congestion zones), and Low Volume Nodes (LVN thin-liquidity air pockets)
-   - Concrete execution rules: anchor entry/tranche scaling to VAL/POC/HVN support, place ATR-based stops below HVN/VAL (noting LVN air pockets where price can gap/accelerate), set breakout/trim levels at VAH/resistance, and cite ATM IV, IV/GARCH ratio, Put/Call skew, and Implied Move ±% when recommending protective puts, collars, or tranche sizing
+   - Concrete execution rules: anchor entry/tranche scaling to VAL/POC/HVN support, place ATR-based stops below HVN/VAL (noting LVN air pockets where price can gap/accelerate), set breakout/trim levels at VAH/resistance, and cite ATM IV, IV/GARCH ratio, Put/Call skew, and Implied Move ±% when recommending protective puts, collars, or tranche sizing. When get_options_iv provides a deterministic suggested_collar (put_strike, call_strike, expiry, net_cost), cite those exact collar strikes and expiry uniformly across Sections 4, 5, and 6.
 5. **Risk Matrix & Plan of Action**
    - Prioritized table/list of key risks (business/10-K, recent 8-K/news, insider selling, balance sheet/leverage, valuation, macro/rates)
    - For each risk: **Severity**, **Early Warning Indicator** (measurable metric or filing trigger), and **Concrete Mitigation / Action**
@@ -472,6 +472,7 @@ func (a *Agent) prefetchCoreData(ctx context.Context, normTicker string, evidenc
 		{name: "get_valuation_analysis", args: map[string]any{"ticker": normTicker}},
 		{name: "get_options_iv", args: map[string]any{"ticker": normTicker}},
 		{name: "get_related_tickers", args: map[string]any{"ticker": normTicker}},
+		{name: "get_macro_context", args: map[string]any{"dataset": "treasury_yields", "limit": float64(1)}},
 	}
 
 	outputs := make([]string, len(specs))
@@ -493,15 +494,35 @@ func (a *Agent) prefetchCoreData(ctx context.Context, normTicker string, evidenc
 			}(i, spec)
 		}
 	} else {
-		// Batch all 5 Python quant/yfinance calls into a single full_quant_bundle RPC (slots 3, 4, 5, 6, 7).
+		// Fetch Fed treasury_yields first inside the quant worker goroutine so yield_10_year
+		// and yield_3_month feed directly into full_quant_bundle (zero WACC vs macro rate drift).
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			var yield3M, yield10Y *float64
+			macroIdx := 9
+			macroSpec := specs[macroIdx]
+			if a.cfg.MassiveClient != nil {
+				mStart := time.Now()
+				mCtx, mCancel := context.WithTimeout(ctx, a.cfg.ToolTimeout)
+				macroOut := executeToolWithMemory(mCtx, a.cfg.MassiveClient, a.cfg.MemoryStore, macroSpec.name, macroSpec.args)
+				mCancel()
+				outputs[macroIdx] = macroOut
+				if evidence != nil {
+					evidence.record(macroSpec.name, macroSpec.args, macroOut)
+				}
+				yield3M, yield10Y = parseTreasuryYields(macroOut)
+				if a.cfg.Verbose {
+					fmt.Fprintf(os.Stderr, "[prefetch] %s(%v) -> %d bytes (%s)\n",
+						macroSpec.name, macroSpec.args, len(macroOut), time.Since(mStart).Round(time.Millisecond))
+				}
+			}
+
 			tStart := time.Now()
 			toolCtx, cancel := context.WithTimeout(ctx, a.cfg.ToolTimeout)
 			defer cancel()
 
-			bundle, err := runQuantBundle(toolCtx, normTicker, 365, "quarterly", 4, nil)
+			bundle, err := runQuantBundle(toolCtx, normTicker, 365, "quarterly", 4, yield3M, yield10Y)
 			var volOut, finOut, ratiosOut, valOut, optOut string
 			if err != nil {
 				errOut := jsonError(fmt.Sprintf("%v (ensure quant/.venv is set up per README)", err))
@@ -1017,14 +1038,25 @@ func (e *evidenceCollector) record(toolName string, args map[string]any, output 
 		}
 	case "get_options_iv":
 		var opt struct {
-			Ticker           string   `json:"ticker"`
-			Available        *bool    `json:"available"`
-			ATMIVPct         *float64 `json:"atm_iv_pct"`
-			IVToGarchRatio   *float64 `json:"iv_to_garch_ratio"`
-			IVRegime         string   `json:"iv_regime"`
-			ImpliedMovePct   *float64 `json:"implied_move_pct"`
-			PutCallSkewPct   *float64 `json:"put_call_skew_pct"`
-			PutCallOIRatio   *float64 `json:"put_call_oi_ratio"`
+			Ticker         string   `json:"ticker"`
+			Available      *bool    `json:"available"`
+			ATMIVPct       *float64 `json:"atm_iv_pct"`
+			IVToGarchRatio *float64 `json:"iv_to_garch_ratio"`
+			IVRegime       string   `json:"iv_regime"`
+			ImpliedMovePct *float64 `json:"implied_move_pct"`
+			PutCallSkewPct *float64 `json:"put_call_skew_pct"`
+			PutCallOIRatio *float64 `json:"put_call_oi_ratio"`
+			SuggestedCollar *struct {
+				Expiry           string   `json:"expiry"`
+				DTE              *int     `json:"dte"`
+				PutStrike        *float64 `json:"put_strike"`
+				PutMid           *float64 `json:"put_mid"`
+				CallStrike       *float64 `json:"call_strike"`
+				CallMid          *float64 `json:"call_mid"`
+				NetCost          *float64 `json:"net_cost"`
+				DownsideFloorPct *float64 `json:"downside_floor_pct"`
+				UpsideCapPct     *float64 `json:"upside_cap_pct"`
+			} `json:"suggested_collar"`
 		}
 		if err := json.Unmarshal([]byte(output), &opt); err == nil && opt.ATMIVPct != nil {
 			optTicker := opt.Ticker
@@ -1046,10 +1078,15 @@ func (e *evidenceCollector) record(toolName string, args map[string]any, output 
 					e.ledger.PutCallSkewPct = opt.PutCallSkewPct
 				}
 			}
-			e.appendEntryLocked(fmt.Sprintf("%s(%s): atm_iv=%.2f%%, iv_garch=%s, regime=%s, skew=%s%%, implied_move=±%s%%",
+			var collarNote string
+			if c := opt.SuggestedCollar; c != nil && c.PutStrike != nil && c.CallStrike != nil {
+				collarNote = fmt.Sprintf(", collar=$%.2fP/$%.2fC exp=%s net=$%s",
+					*c.PutStrike, *c.CallStrike, c.Expiry, formatOptFloat(c.NetCost))
+			}
+			e.appendEntryLocked(fmt.Sprintf("%s(%s): atm_iv=%.2f%%, iv_garch=%s, regime=%s, skew=%s%%, implied_move=±%s%%%s",
 				toolName, normalizeTicker(optTicker), *opt.ATMIVPct,
 				formatOptFloat(opt.IVToGarchRatio), opt.IVRegime,
-				formatOptFloat(opt.PutCallSkewPct), formatOptFloat(opt.ImpliedMovePct)))
+				formatOptFloat(opt.PutCallSkewPct), formatOptFloat(opt.ImpliedMovePct), collarNote))
 			return
 		}
 	}
@@ -1130,6 +1167,28 @@ func firstFloatPtr(ptrs ...*float64) *float64 {
 		}
 	}
 	return nil
+}
+
+func parseTreasuryYields(output string) (yield3M, yield10Y *float64) {
+	var raw struct {
+		Results []struct {
+			Yield3Month *float64 `json:"yield_3_month"`
+			Yield10Year *float64 `json:"yield_10_year"`
+		} `json:"results"`
+	}
+	if err := json.Unmarshal([]byte(output), &raw); err != nil || len(raw.Results) == 0 {
+		return nil, nil
+	}
+	r := raw.Results[0]
+	if r.Yield3Month != nil && *r.Yield3Month >= 0.05 && *r.Yield3Month <= 25.0 {
+		v := *r.Yield3Month
+		yield3M = &v
+	}
+	if r.Yield10Year != nil && *r.Yield10Year >= 0.05 && *r.Yield10Year <= 25.0 {
+		v := *r.Yield10Year
+		yield10Y = &v
+	}
+	return yield3M, yield10Y
 }
 
 func formatInteractionErrors(errs []ix.Error) string {

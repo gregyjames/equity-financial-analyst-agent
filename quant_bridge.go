@@ -26,17 +26,18 @@ type priceBar struct {
 }
 
 type quantRequest struct {
-	ID              string     `json:"id,omitempty"`
-	Action          string     `json:"action"`
-	Ticker          string     `json:"ticker"`
-	LookbackDays    int        `json:"lookback_days,omitempty"`
-	RiskFreeRatePct *float64   `json:"risk_free_rate_pct,omitempty"`
-	GarchVolPct     *float64   `json:"garch_vol_pct,omitempty"`
-	Peers           []string   `json:"peers,omitempty"`
-	Bars            []priceBar `json:"bars,omitempty"`
-	Statement       string     `json:"statement,omitempty"`
-	Timeframe       string     `json:"timeframe,omitempty"`
-	Limit           int        `json:"limit,omitempty"`
+	ID                  string     `json:"id,omitempty"`
+	Action              string     `json:"action"`
+	Ticker              string     `json:"ticker"`
+	LookbackDays        int        `json:"lookback_days,omitempty"`
+	RiskFreeRatePct     *float64   `json:"risk_free_rate_pct,omitempty"`
+	WaccRiskFreeRatePct *float64   `json:"wacc_risk_free_rate_pct,omitempty"`
+	GarchVolPct         *float64   `json:"garch_vol_pct,omitempty"`
+	Peers               []string   `json:"peers,omitempty"`
+	Bars                []priceBar `json:"bars,omitempty"`
+	Statement           string     `json:"statement,omitempty"`
+	Timeframe           string     `json:"timeframe,omitempty"`
+	Limit               int        `json:"limit,omitempty"`
 }
 
 type quantServeResponse struct {
@@ -57,16 +58,17 @@ type quantBundleResult struct {
 
 // runQuantBundle executes a single batched "full_quant_bundle" RPC to fetch
 // volatility_quant, financials (statement="all"), ratios, valuation, and options_iv in one round-trip.
-func runQuantBundle(ctx context.Context, ticker string, lookbackDays int, timeframe string, limit int, riskFreeRatePct *float64, peers ...string) (quantBundleResult, error) {
+func runQuantBundle(ctx context.Context, ticker string, lookbackDays int, timeframe string, limit int, riskFreeRatePct, waccRiskFreeRatePct *float64, peers ...string) (quantBundleResult, error) {
 	raw, err := runQuantPython(ctx, quantRequest{
-		Action:          "full_quant_bundle",
-		Ticker:          ticker,
-		LookbackDays:    lookbackDays,
-		Statement:       "all",
-		Timeframe:       timeframe,
-		Limit:           limit,
-		RiskFreeRatePct: riskFreeRatePct,
-		Peers:           peers,
+		Action:              "full_quant_bundle",
+		Ticker:              ticker,
+		LookbackDays:        lookbackDays,
+		Statement:           "all",
+		Timeframe:           timeframe,
+		Limit:               limit,
+		RiskFreeRatePct:     riskFreeRatePct,
+		WaccRiskFreeRatePct: waccRiskFreeRatePct,
+		Peers:               peers,
 	})
 	if err != nil {
 		return quantBundleResult{}, err

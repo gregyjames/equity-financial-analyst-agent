@@ -218,7 +218,7 @@ func TestEvidenceCollector_CapturesPriceVolMarketCapAndIgnoresPeers(t *testing.T
 	ec.record("get_ticker_overview", map[string]any{"ticker": "NBIS"}, `{"results":{"market_cap":3300000000000}}`)
 	ec.record("get_related_tickers", map[string]any{"ticker": "NBIS"}, `{"results":[{"ticker":"CRWV"},{"ticker":"SMCI"}]}`)
 	ec.record("get_valuation_analysis", map[string]any{"ticker": "NBIS"}, `{"ticker":"NBIS","wacc":{"wacc_pct":9.25},"dcf":{"dcf_applicable":true,"dcf_base_value":148.00},"reverse_dcf_implied_cagr_pct":18.4}`)
-	ec.record("get_options_iv", map[string]any{"ticker": "NBIS"}, `{"ticker":"NBIS","available":true,"atm_iv_pct":54.0,"iv_to_garch_ratio":1.22,"iv_regime":"rich_options","put_call_skew_pct":4.15,"implied_move_pct":7.80}`)
+	ec.record("get_options_iv", map[string]any{"ticker": "NBIS"}, `{"ticker":"NBIS","available":true,"atm_iv_pct":54.0,"iv_to_garch_ratio":1.22,"iv_regime":"rich_options","put_call_skew_pct":4.15,"implied_move_pct":7.80,"suggested_collar":{"expiry":"2026-12-18","dte":26,"put_strike":120.00,"put_mid":3.40,"call_strike":150.00,"call_mid":3.30,"net_cost":0.10,"downside_floor_pct":-11.44,"upside_cap_pct":10.70}}`)
 
 	snap := ec.snapshot()
 	if snap.LatestPrice != 135.50 {
@@ -266,6 +266,16 @@ func TestEvidenceCollector_CapturesPriceVolMarketCapAndIgnoresPeers(t *testing.T
 	}
 	if !foundRegimes {
 		t.Errorf("expected NBIS entry to preserve regime=extreme and hmm_rel=calm, got %v", snap.Entries)
+	}
+	foundCollar := false
+	for _, entry := range snap.Entries {
+		if strings.Contains(entry, "get_options_iv(NBIS)") && strings.Contains(entry, "collar=$120.00P/$150.00C exp=2026-12-18 net=$0.10") {
+			foundCollar = true
+			break
+		}
+	}
+	if !foundCollar {
+		t.Errorf("expected NBIS get_options_iv entry to include deterministic suggested_collar strikes, got %v", snap.Entries)
 	}
 }
 
@@ -713,6 +723,8 @@ func TestAgentRun_PrefetchInjectsCoreDataAndPopulatesLedger(t *testing.T) {
 			return `{"ticker":"AAPL","available":true,"atm_iv_pct":22.0,"iv_to_garch_ratio":1.05,"iv_regime":"fair","put_call_skew_pct":2.1,"implied_move_pct":3.4}`
 		case "get_related_tickers":
 			return `{"results":[{"ticker":"MSFT"},{"ticker":"GOOGL"}]}`
+		case "get_macro_context":
+			return `{"results":[{"date":"2026-11-20","yield_3_month":5.25,"yield_10_year":5.04}]}`
 		default:
 			return `{}`
 		}
@@ -740,6 +752,7 @@ func TestAgentRun_PrefetchInjectsCoreDataAndPopulatesLedger(t *testing.T) {
 		"get_valuation_analysis",
 		"get_options_iv",
 		"get_related_tickers",
+		"get_macro_context",
 	}
 	for _, name := range expectedPrefetch {
 		if _, ok := prefetchedTools[name]; !ok {
@@ -888,5 +901,22 @@ func TestAgentRun_EmptyOutputErrorsAndPhase2RetrySucceeds(t *testing.T) {
 	}
 	if len(phase2SysInstructions) != 2 || !strings.Contains(phase2SysInstructions[0], "Do NOT attempt to call tools") {
 		t.Fatalf("expected Phase 2 to use tool-free synthesisSystemInstruction, got %v", phase2SysInstructions)
+	}
+}
+
+func TestParseTreasuryYields(t *testing.T) {
+	y3m, y10y := parseTreasuryYields(`{"results":[{"date":"2026-11-20","yield_3_month":5.25,"yield_10_year":5.04}]}`)
+	if y3m == nil || *y3m != 5.25 {
+		t.Fatalf("expected yield_3_month=5.25, got %v", y3m)
+	}
+	if y10y == nil || *y10y != 5.04 {
+		t.Fatalf("expected yield_10_year=5.04, got %v", y10y)
+	}
+
+	if a, b := parseTreasuryYields(`{"results":[]}`); a != nil || b != nil {
+		t.Fatalf("expected nil yields on empty results, got %v, %v", a, b)
+	}
+	if a, b := parseTreasuryYields(`not-json`); a != nil || b != nil {
+		t.Fatalf("expected nil yields on invalid JSON, got %v, %v", a, b)
 	}
 }

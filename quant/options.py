@@ -100,6 +100,53 @@ def analyze_option_chain_df(
         if call_oi > 0.0:
             put_call_oi_ratio = put_oi / call_oi
 
+    suggested_collar: dict[str, Any] | None = None
+    otm_puts_all = puts[puts["strike"] < spot]
+    otm_calls_all = calls[calls["strike"] > spot]
+    if not otm_puts_all.empty and not otm_calls_all.empty:
+        put_candidates = [
+            (row, _mid_price(row)) for _, row in otm_puts_all.iterrows()
+        ]
+        liquid_puts = [(r, m) for r, m in put_candidates if m is not None and m > 0.0]
+        put_pool = liquid_puts if liquid_puts else put_candidates
+        best_put_row, best_put_mid = min(
+            put_pool, key=lambda item: abs(float(item[0]["strike"]) - 0.90 * spot)
+        )
+        put_strike = float(best_put_row["strike"])
+
+        call_candidates = [
+            (row, _mid_price(row)) for _, row in otm_calls_all.iterrows()
+        ]
+        liquid_calls = [(r, m) for r, m in call_candidates if m is not None and m > 0.0]
+        if best_put_mid is not None and liquid_calls:
+            best_call_row, best_call_mid = min(
+                liquid_calls,
+                key=lambda item: (
+                    abs(float(item[1]) - float(best_put_mid)),
+                    abs(float(item[0]["strike"]) - 1.12 * spot),
+                ),
+            )
+        else:
+            call_pool = liquid_calls if liquid_calls else call_candidates
+            best_call_row, best_call_mid = min(
+                call_pool, key=lambda item: abs(float(item[0]["strike"]) - 1.12 * spot)
+            )
+        call_strike = float(best_call_row["strike"])
+
+        net_cost = (best_put_mid - best_call_mid) if (best_put_mid is not None and best_call_mid is not None) else None
+        collar_raw: dict[str, Any] = {
+            "expiry": expiry,
+            "dte": int(dte),
+            "put_strike": round_opt(put_strike, 2),
+            "put_mid": round_opt(best_put_mid, 2),
+            "call_strike": round_opt(call_strike, 2),
+            "call_mid": round_opt(best_call_mid, 2),
+            "net_cost": round_opt(net_cost, 2),
+            "downside_floor_pct": round_opt((put_strike - spot) / spot * 100.0, 2),
+            "upside_cap_pct": round_opt((call_strike - spot) / spot * 100.0, 2),
+        }
+        suggested_collar = {k: v for k, v in collar_raw.items() if v is not None}
+
     out: dict[str, Any] = {
         "available": True,
         "expiry": expiry,
@@ -113,6 +160,7 @@ def analyze_option_chain_df(
         "put_call_skew_pct": round_opt(skew_pct, 2),
         "implied_move_pct": round_opt(implied_move_pct, 2),
         "put_call_oi_ratio": round_opt(put_call_oi_ratio, 2),
+        "suggested_collar": suggested_collar,
     }
     return {k: v for k, v in out.items() if v is not None}
 
