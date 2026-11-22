@@ -1,1 +1,177 @@
-# equity-financial-analyst-agent-
+# Equity Financial Analyst Agent (Go)
+
+An autonomous, self-improving equity research and risk analysis agent in Go powered by [`google.golang.org/genai`](https://pkg.go.dev/google.golang.org/genai) and [`github.com/massive-com/client-go/v3`](https://github.com/massive-com/client-go/v3).
+
+It conducts end-to-end institutional equity research using 21 live market, SEC filing, quantitative volatility, and persistent memory tools—grounded by an evidence ledger, adversarial self-critique, and benchmark-adjusted outcome calibration.
+
+## Highlights
+
+- **21 Parallel Tools + Deterministic Quant Engine**: Combines Massive REST market/fundamental/SEC/macro endpoints with a local `analytics.go` engine (20D/60D/1Y annualized volatility, volatility regime, max drawdown, ATR-14, SMA 50/200 trend signal, and 95% daily VaR) and 4 memory/calibration tools.
+- **3-Tier Local-First Memory (`A-MEM` + `FinMem` + `HippoRAG`)**: JSON-persisted `.agent_memory/` store (`episodes.json`, `facts.json`, `lessons.json`) with category-specific temporal decay, bidirectional A-MEM associative fact linking, 1-hop graph boost, and **cross-ticker / peer / sector recall** (e.g., recalling prior neocloud analyses when researching a peer).
+- **Tool-Grounded Adversarial Critique & Outcome Calibration**:
+  - Captures a thread-safe `EvidenceLedger` during tool execution and verifies draft figures against it (`EvaluateReportRubricWithEvidence`).
+  - Runs a Dual-Role Fact-Checker + Adversarial Bear/Risk Manager critique pass (`CritiqueAndDistillWithEvidence`), enforcing the **Echo Gap** guard (unverified critique lessons are capped at `0.40` confidence and only saved when a real gap is caught).
+  - Calibrates historical `BUY`/`HOLD`/`SELL` calls against live prices and `SPY` benchmark alpha using volatility-scaled thresholds, computes **Brier score** and per-conviction accuracy, updates **Laplace lesson utility** (auto-deprecating harmful rules), and runs **LLM causal post-mortems** on misses (`-review-outcomes`).
+- **Tiered Multi-Model Routing & Phase Telemetry**: Routes fast parallel tool-calling (`TierFast`), deep report synthesis/revision (`TierReasoning`), and adversarial critique/post-mortems (`TierCritic`) across Gemini models with per-phase latency and estimated token tracking (`PhaseTracker`).
+
+## Architecture Map
+
+```mermaid
+flowchart TD
+    CLI["CLI Entrypoint (main.go)"] --> Agent["Agent Orchestrator (agent.go)"]
+    CLI --> Router["ModelRouter & PhaseTracker (model_router.go)"]
+    CLI -->|"-review-outcomes"| Calibrate["Outcome Calibration (ReviewPastOutcomesWithLLM)"]
+
+    Agent -->|"Inject Context + Applied Lesson IDs"| Mem[("3-Tier MemoryStore (.agent_memory/)\nepisodes.json | facts.json | lessons.json")]
+    Agent -->|"Phase 1: TierFast Research Loop"| Tools["21 Parallel Tools (tools.go)"]
+    Tools --> Massive["Massive REST API (Market, SEC, Macro)"]
+    Tools --> Quant["Quant Engine (analytics.go)"]
+    Tools --> Mem
+    Tools -->|"Capture Price, Vol, MCap & Summaries"| Ledger["Thread-Safe EvidenceLedger"]
+
+    Agent -->|"Phase 2: TierReasoning (Fresh Interaction)"| Draft["6-Section Equity Research Report"]
+    Ledger --> Draft
+
+    Draft -->|"Phase 3: Critique Loop"| Critic["TierCritic: Rubric + Fact-Checker + Bear Risk Manager"]
+    Ledger --> Critic
+    Critic -->|"Gaps Found & MaxRefinements > 0"| Revise["TierReasoning Revision Pass"]
+    Revise --> Draft
+
+    Draft -->|"ExtractThesisSnapshot + SPY Entry Close"| Mem
+    Critic -->|"Echo Gap Guard (Confidence <= 0.40)"| Mem
+
+    Mem <-->|"SPY Alpha, Vol-Scaled Score, Brier & Causal Post-Mortem"| Calibrate
+    Calibrate -->|"Laplace Utility Update & Auto-Deprecation"| Mem
+```
+
+## Quickstart & Setup
+
+### 1. Configure Environment
+
+```bash
+cp .env.example .env
+```
+
+Add your `GEMINI_API_KEY` and `MASSIVE_API_KEY` to `.env`. For tiered Gemini 4 multi-model routing (fast research → strong synthesis → critic), configure:
+
+```env
+GEMINI_API_KEY=your-api-key
+MASSIVE_API_KEY=your-massive-api-key
+
+# Recommended Gemini 4 tiered multi-model setup:
+GEMINI_FAST_MODEL=gemini-4-hydrogen
+GEMINI_REASONING_MODEL=gemini-4-neon
+GEMINI_CRITIC_MODEL=gemini-4-argon
+```
+
+*(If only `GEMINI_MODEL` is set, all tiers fall back to that single model in a 1-phase loop with zero extra round-trips.)*
+
+### 2. Run an Analysis
+
+```bash
+# Full end-to-end equity research report
+go run . -ticker AAPL
+
+# Verbose mode: logs tool timings, memory injection, rubric/critique, and phase telemetry
+go run . -verbose -ticker NVDA -out nvda_report.md
+
+# Override models via CLI flags
+go run . -verbose -ticker NVDA -fast-model gemini-4-hydrogen -reasoning-model gemini-4-neon -critic-model gemini-4-argon
+
+# Calibrate past BUY/HOLD/SELL calls against live prices & SPY alpha
+go run . -review-outcomes
+
+# Custom prompt or stateless run without memory/reflection
+go run . "Compare MSFT and GOOGL moats and valuation."
+go run . -ticker MSFT -no-memory -reflect=false
+```
+
+### 3. Build Binary
+
+```bash
+go build -o gemini-agent .
+./gemini-agent -ticker AAPL
+```
+
+## CLI Flags Reference
+
+| Flag | Default | Description |
+| :--- | :--- | :--- |
+| `-ticker` | `""` | Stock ticker symbol for a full end-to-end analysis (e.g., `AAPL`) |
+| `-out` | `""` | Optional file path to save the generated Markdown report |
+| `-verbose` | `false` | Log tool calls, memory injection, reflection passes, and `PhaseTracker` telemetry to `stderr` |
+| `-memory-dir` | `".agent_memory"` | Directory for persistent 3-tier JSON memory files |
+| `-no-memory` | `false` | Disable persistent agent memory |
+| `-reflect` | `true` | Enable self-improving rubric, evidence, and adversarial critique pass |
+| `-review-outcomes` | `false` | Evaluate past `BUY`/`HOLD`/`SELL` episodes against live prices & `SPY` alpha and print calibration summary |
+| `-model` | `""` | Default Gemini model (overrides `GEMINI_MODEL`, defaults to `gemini-2.5-flash`) |
+| `-fast-model` | `""` | Fast/low-cost model for Phase 1 tool-calling research (overrides `GEMINI_FAST_MODEL`) |
+| `-reasoning-model` | `""` | Strong reasoning model for Phase 2 synthesis & revisions (overrides `GEMINI_REASONING_MODEL`) |
+| `-critic-model` | `""` | Model for adversarial critique & causal post-mortems (overrides `GEMINI_CRITIC_MODEL`) |
+
+## Tools (21 Total)
+
+### Core Market & Fundamentals
+- `get_current_time` — Current UTC time in RFC3339 format
+- `get_ticker_overview` — Company profile, market cap, shares outstanding, and sector details
+- `get_stock_price_history` — Historical OHLCV aggregate bars over a date range
+- `get_stock_snapshot` — Latest market snapshot (with automatic fallback to previous-day bar on lower tiers)
+- `get_financials` — Quarterly, annual, or TTM income statements, balance sheets, and cash flow statements
+- `get_financial_ratios` — Valuation, profitability, liquidity, and leverage ratios
+- `get_stock_news` — Recent news articles, summaries, and sentiment
+- `get_related_tickers` — Peer/related company tickers
+
+### Qualitative & SEC Filings
+- `get_10k_sections` — Plain-text extracts from annual 10-K filings (Business, Risk Factors)
+- `get_8k_filings` — SEC Form 8-K material event text and categorized disclosures
+- `get_insider_activity` — Corporate insider trading activity and Form 4 transactions
+- `get_13f_holdings` — Institutional Form 13-F holdings by manager CIK
+
+### Quantitative Volatility, Technicals, Positioning & Macro
+- `analyze_price_volatility` — Period returns (1W–1Y), annualized volatility (20D/60D/full), volatility regime, max drawdown, ATR-14, SMA 50/200 trend signal, volume ratio, and 95% daily VaR
+- `get_technical_indicators` — Server-computed SMA, EMA, RSI, and MACD indicators
+- `get_short_interest` — FINRA bi-weekly short interest & days-to-cover, or daily short sale volume
+- `get_corporate_actions` — Historical cash dividends and stock splits
+- `get_macro_context` — Federal Reserve U.S. Treasury yields (1M–30Y) and inflation indicators
+
+### Agent Memory & Self-Calibration
+- `recall_memory` — Retrieve relevant past episodes, semantic facts, and procedural lessons (supports `related_tickers` and sector/industry `query`/`tags` for cross-company recall)
+- `save_memory_fact` — Persist a durable semantic fact (`moat`, `risk`, `valuation`, `catalyst`, `macro`) with industry/sector tags
+- `save_lesson` — Persist a reusable procedural analytical rule or heuristic
+- `get_calibration_stats` — Retrieve historical thesis hit rate and average return by rating
+
+## Required 6-Section Report Format
+
+Every `-ticker` analysis outputs a structured Markdown report containing:
+1. **Executive Summary & Verdict** (`BUY` / `HOLD` / `SELL`, Conviction, Horizon, Price, Market Cap, 3–5 bullet thesis)
+2. **Performance Analysis** (1W–1Y returns, 50D/200D SMA trend, revenue/margin/EPS/FCF trajectory, valuation & peers)
+3. **Competitive Moat Analysis** (Wide/Narrow/None, Widening/Stable/Eroding across the 5 moat pillars)
+4. **Volatility Profile & Navigation Playbook** (20D/60D/1Y vol, max drawdown, ATR-14, 95% VaR, RSI, MACD, position sizing & stop rules)
+5. **Risk Matrix & Plan of Action** (Severity, measurable Early Warning Indicator, concrete Mitigation)
+6. **Actionable Decision Plan & Scenarios** (Bull/Base/Bear scenarios, Buy/Add & Trim/Invalidation triggers, catalysts)
+
+## Repository File Map
+
+| File | Purpose |
+| :--- | :--- |
+| `main.go` | CLI flag parsing, environment setup, `-review-outcomes`, and report output |
+| `agent.go` | `Agent`, `AgentConfig`, 1-phase/2-phase loop, concurrent tool execution, `evidenceCollector`, reflection & memory persistence |
+| `model_router.go` | `ModelRouter` tier fallback chains (`TierFast`, `TierReasoning`, `TierCritic`) and `PhaseTracker` telemetry |
+| `memory.go` | Thread-safe, atomic JSON `MemoryStore` (episodic, semantic with A-MEM links, procedural with Laplace utility & deprecation) |
+| `feedback.go` | `EvaluateReportRubricWithEvidence`, `CritiqueAndDistillWithEvidence`, `ExtractThesisSnapshot`, `ReviewPastOutcomesWithLLM` |
+| `tools.go` | 21 LLM tool declarations and execution handlers |
+| `analytics.go` | Local quantitative volatility, drawdown, ATR-14, SMA, and 95% VaR calculations |
+| `*_test.go` | Unit tests (`agent_test.go`, `analytics_test.go`, `feedback_test.go`, `memory_test.go`, `model_router_test.go`, `tools_test.go`) |
+
+## Testing
+
+Run the full test suite with the Go race detector:
+
+```bash
+go test -v -race ./...
+```
+
+---
+
+*Disclaimer: This software and any reports it generates are for informational and research purposes only and do not constitute personalized financial or investment advice.*
+
