@@ -92,7 +92,17 @@ func TestPhaseTrackerConcurrencyAndSummary(t *testing.T) {
 	if !strings.Contains(summary, "[telemetry] Phase summary:") ||
 		!strings.Contains(summary, "TOTAL") ||
 		!strings.Contains(summary, "steps=16") ||
-		!strings.Contains(summary, "est_tokens=800 in / 1600 out") {
+		!strings.Contains(summary, "est_tokens=~800 in / ~1600 out") {
 		t.Fatalf("unexpected Summary() output:\n%s", summary)
+	}
+
+	// Actual API usage telemetry via RecordWithUsage.
+	uTracker := NewPhaseTracker()
+	uTracker.RecordWithUsage("research", TierFast, "gemini-2.5-flash", 3, 250*time.Millisecond, 1000, 2000, 1200, 300, 450, 80)
+	uTracker.RecordWithUsage("synthesis", TierReasoning, "gemini-2.5-pro", 1, 500*time.Millisecond, 3000, 4000, 2500, 1000, 900, 400)
+	uSummary := uTracker.Summary()
+	if !strings.Contains(uSummary, "tokens: in=1200 cached=300 out=450 thought=80") ||
+		!strings.Contains(uSummary, "tokens: in=3700 cached=1300 out=1350 thought=480") {
+		t.Fatalf("unexpected actual-usage Summary() output:\n%s", uSummary)
 	}
 }

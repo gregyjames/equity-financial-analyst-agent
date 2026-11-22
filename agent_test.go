@@ -521,9 +521,10 @@ func TestAgentRun_MultiModelTwoPhaseRouting(t *testing.T) {
 	}
 
 	type recordedCall struct {
-		model  string
-		prevID *string
-		prompt string
+		model     string
+		prevID    *string
+		prompt    string
+		toolCount int
 	}
 	var calls []recordedCall
 
@@ -547,21 +548,38 @@ func TestAgentRun_MultiModelTwoPhaseRouting(t *testing.T) {
 			inStr = *req.Body.CreateModelInteraction.Input.Str
 		}
 		calls = append(calls, recordedCall{
-			model:  string(req.Body.CreateModelInteraction.Model),
-			prevID: req.Body.CreateModelInteraction.PreviousInteractionID,
-			prompt: inStr,
+			model:     string(req.Body.CreateModelInteraction.Model),
+			prevID:    req.Body.CreateModelInteraction.PreviousInteractionID,
+			prompt:    inStr,
+			toolCount: len(req.Body.CreateModelInteraction.Tools),
 		})
 
 		switch step {
 		case 1:
-			// Phase 1 step 1 (fast): tool call
-			return toolCallInteractionResponse("p1-1", ix.FunctionCallStep{
+			// Phase 1 step 1 (fast): tool call with Usage
+			resp := toolCallInteractionResponse("p1-1", ix.FunctionCallStep{
 				ID:   "c1",
 				Name: "get_current_time",
-			}), nil
+			})
+			in1, cached1, out1, thought1 := 1200, 400, 80, 50
+			resp.Interaction.Usage = &ix.Usage{
+				TotalInputTokens:   &in1,
+				TotalCachedTokens:  &cached1,
+				TotalOutputTokens:  &out1,
+				TotalThoughtTokens: &thought1,
+			}
+			return resp, nil
 		case 2:
-			// Phase 1 step 2 (fast): returns research dossier
-			return textInteractionResponse("p1-2", "DOSSIER: AAPL latest close $210.50, 20D vol 19.5%."), nil
+			// Phase 1 step 2 (fast): returns research dossier with Usage
+			resp := textInteractionResponse("p1-2", "DOSSIER: AAPL latest close $210.50, 20D vol 19.5%.")
+			in2, cached2, out2, thought2 := 1500, 900, 320, 110
+			resp.Interaction.Usage = &ix.Usage{
+				TotalInputTokens:   &in2,
+				TotalCachedTokens:  &cached2,
+				TotalOutputTokens:  &out2,
+				TotalThoughtTokens: &thought2,
+			}
+			return resp, nil
 		case 3:
 			// Phase 2 (reasoning): fresh interaction (prevID == nil) returns draft failing rubric
 			return textInteractionResponse("p2-1", "Incomplete draft"), nil
@@ -607,6 +625,9 @@ func TestAgentRun_MultiModelTwoPhaseRouting(t *testing.T) {
 	}
 	if calls[2].prevID != nil {
 		t.Errorf("expected Phase 2 to start fresh interaction (prevID == nil), got %v", *calls[2].prevID)
+	}
+	if calls[2].toolCount != 0 {
+		t.Errorf("expected Phase 2 synthesis to be tool-free (toolCount == 0), got %d", calls[2].toolCount)
 	}
 	if !strings.Contains(calls[2].prompt, "DOSSIER: AAPL") {
 		t.Errorf("expected Phase 2 synthesis prompt to include Phase 1 dossier, got %q", calls[2].prompt)

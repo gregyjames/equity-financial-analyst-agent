@@ -17,6 +17,7 @@ const maxToolResponseBytes = 60000
 
 func toolDeclarations() []ix.Tool {
 	return []ix.Tool{
+		ix.NewTool(ix.ToolSearch{}),
 		ix.NewTool(ix.Function{
 			Name:        genai.Ptr("get_current_time"),
 			Description: genai.Ptr("Returns the current UTC time in RFC3339 format. Call this before resolving relative dates like YTD, last quarter, or recent news."),
@@ -36,8 +37,10 @@ func toolDeclarations() []ix.Tool {
 			},
 		}),
 		ix.NewTool(ix.Function{
-			Name:        genai.Ptr("get_stock_price_history"),
-			Description: genai.Ptr("Retrieve historical OHLCV aggregate bars for a stock ticker over a date range."),
+			Name:             genai.Ptr("get_stock_price_history"),
+			ShortDescription: genai.Ptr("Historical OHLCV aggregate bars for a stock over a date range."),
+			DeferLoading:     genai.Ptr(true),
+			Description:      genai.Ptr("Retrieve historical OHLCV aggregate bars for a stock ticker over a date range."),
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -91,7 +94,7 @@ func toolDeclarations() []ix.Tool {
 		}),
 		ix.NewTool(ix.Function{
 			Name:        genai.Ptr("get_financials"),
-			Description: genai.Ptr("Retrieve company financial statements (income statement, balance sheet, or cash flow statement) sorted most recent first, powered by Python yfinance."),
+			Description: genai.Ptr("Retrieve company financial statements ('all' for a compact 3-statement snapshot in 1 call, or 'income_statement', 'balance_sheet', 'cash_flow') sorted most recent first, powered by Python yfinance."),
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -101,8 +104,8 @@ func toolDeclarations() []ix.Tool {
 					},
 					"statement": map[string]any{
 						"type":        "string",
-						"enum":        []string{"income_statement", "balance_sheet", "cash_flow"},
-						"description": "Financial statement type to retrieve.",
+						"enum":        []string{"all", "income_statement", "balance_sheet", "cash_flow"},
+						"description": "Financial statement type to retrieve. Use 'all' (recommended) to fetch core income, balance sheet, and cash flow lines in one call.",
 					},
 					"timeframe": map[string]any{
 						"type":        "string",
@@ -136,8 +139,10 @@ func toolDeclarations() []ix.Tool {
 			},
 		}),
 		ix.NewTool(ix.Function{
-			Name:        genai.Ptr("get_stock_news"),
-			Description: genai.Ptr("Retrieve recent news articles, summaries, and sentiment, optionally filtered by ticker."),
+			Name:             genai.Ptr("get_stock_news"),
+			ShortDescription: genai.Ptr("Recent news headlines, summaries, and sentiment for a ticker."),
+			DeferLoading:     genai.Ptr(true),
+			Description:      genai.Ptr("Retrieve recent news articles, summaries, and sentiment, optionally filtered by ticker."),
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -153,8 +158,10 @@ func toolDeclarations() []ix.Tool {
 			},
 		}),
 		ix.NewTool(ix.Function{
-			Name:        genai.Ptr("get_related_tickers"),
-			Description: genai.Ptr("Retrieve peer or related company tickers for comparative analysis."),
+			Name:             genai.Ptr("get_related_tickers"),
+			ShortDescription: genai.Ptr("Peer and competitor ticker symbols for a company."),
+			DeferLoading:     genai.Ptr(true),
+			Description:      genai.Ptr("Retrieve peer or related company tickers for comparative analysis."),
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -167,8 +174,10 @@ func toolDeclarations() []ix.Tool {
 			},
 		}),
 		ix.NewTool(ix.Function{
-			Name:        genai.Ptr("get_10k_sections"),
-			Description: genai.Ptr("Retrieve clean plain-text extracts from annual 10-K SEC filings, such as Business and Risk Factors."),
+			Name:             genai.Ptr("get_10k_sections"),
+			ShortDescription: genai.Ptr("Plain-text Business and Risk Factors extracts from SEC 10-K filings."),
+			DeferLoading:     genai.Ptr(true),
+			Description:      genai.Ptr("Retrieve clean plain-text extracts from annual 10-K SEC filings, such as Business and Risk Factors."),
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -183,15 +192,17 @@ func toolDeclarations() []ix.Tool {
 					},
 					"limit": map[string]any{
 						"type":        "integer",
-						"description": "Maximum number of section records to return (1-10). Defaults to 2.",
+						"description": "Maximum number of section records to return (1-10). Defaults to 1.",
 					},
 				},
 				"required": []string{"ticker"},
 			},
 		}),
 		ix.NewTool(ix.Function{
-			Name:        genai.Ptr("get_8k_filings"),
-			Description: genai.Ptr("Retrieve material current event disclosures or plain-text items from SEC Form 8-K filings."),
+			Name:             genai.Ptr("get_8k_filings"),
+			ShortDescription: genai.Ptr("Material event disclosures and text from SEC Form 8-K filings."),
+			DeferLoading:     genai.Ptr(true),
+			Description:      genai.Ptr("Retrieve material current event disclosures or plain-text items from SEC Form 8-K filings."),
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -217,8 +228,10 @@ func toolDeclarations() []ix.Tool {
 			},
 		}),
 		ix.NewTool(ix.Function{
-			Name:        genai.Ptr("get_insider_activity"),
-			Description: genai.Ptr("Retrieve corporate insider buying/selling activity (daily aggregated summary or individual Form 4 transactions)."),
+			Name:             genai.Ptr("get_insider_activity"),
+			ShortDescription: genai.Ptr("Corporate insider buying/selling summary and Form 4 transactions."),
+			DeferLoading:     genai.Ptr(true),
+			Description:      genai.Ptr("Retrieve corporate insider buying/selling activity (daily aggregated summary or individual Form 4 transactions)."),
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -244,8 +257,10 @@ func toolDeclarations() []ix.Tool {
 			},
 		}),
 		ix.NewTool(ix.Function{
-			Name:        genai.Ptr("get_13f_holdings"),
-			Description: genai.Ptr("Retrieve quarterly institutional holdings from SEC Form 13-F filings for a given institutional manager CIK."),
+			Name:             genai.Ptr("get_13f_holdings"),
+			ShortDescription: genai.Ptr("Quarterly institutional manager holdings from SEC Form 13-F by CIK."),
+			DeferLoading:     genai.Ptr(true),
+			Description:      genai.Ptr("Retrieve quarterly institutional holdings from SEC Form 13-F filings for a given institutional manager CIK."),
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -288,8 +303,10 @@ func toolDeclarations() []ix.Tool {
 			},
 		}),
 		ix.NewTool(ix.Function{
-			Name:        genai.Ptr("get_short_interest"),
-			Description: genai.Ptr("Retrieve FINRA bi-weekly short interest & days-to-cover ('interest') or daily off-exchange short sale volume ('volume')."),
+			Name:             genai.Ptr("get_short_interest"),
+			ShortDescription: genai.Ptr("FINRA short interest, days-to-cover, or daily short sale volume."),
+			DeferLoading:     genai.Ptr(true),
+			Description:      genai.Ptr("Retrieve FINRA bi-weekly short interest & days-to-cover ('interest') or daily off-exchange short sale volume ('volume')."),
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -311,8 +328,10 @@ func toolDeclarations() []ix.Tool {
 			},
 		}),
 		ix.NewTool(ix.Function{
-			Name:        genai.Ptr("get_corporate_actions"),
-			Description: genai.Ptr("Retrieve historical cash dividend distributions ('dividends') or stock split events ('splits') for a ticker."),
+			Name:             genai.Ptr("get_corporate_actions"),
+			ShortDescription: genai.Ptr("Historical cash dividends or stock split events for a ticker."),
+			DeferLoading:     genai.Ptr(true),
+			Description:      genai.Ptr("Retrieve historical cash dividend distributions ('dividends') or stock split events ('splits') for a ticker."),
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -334,8 +353,10 @@ func toolDeclarations() []ix.Tool {
 			},
 		}),
 		ix.NewTool(ix.Function{
-			Name:        genai.Ptr("get_macro_context"),
-			Description: genai.Ptr("Retrieve U.S. macroeconomic data from Federal Reserve sources: Treasury yields (1M-30Y curve) or realized inflation indicators."),
+			Name:             genai.Ptr("get_macro_context"),
+			ShortDescription: genai.Ptr("U.S. Treasury yield curve (1M-30Y) or Federal Reserve inflation data."),
+			DeferLoading:     genai.Ptr(true),
+			Description:      genai.Ptr("Retrieve U.S. macroeconomic data from Federal Reserve sources: Treasury yields (1M-30Y curve) or realized inflation indicators."),
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -384,8 +405,10 @@ func toolDeclarations() []ix.Tool {
 			},
 		}),
 		ix.NewTool(ix.Function{
-			Name:        genai.Ptr("save_memory_fact"),
-			Description: genai.Ptr("Persist a durable semantic fact (moat, risk, valuation, catalyst, or macro) into long-term agent memory."),
+			Name:             genai.Ptr("save_memory_fact"),
+			ShortDescription: genai.Ptr("Save a durable company, moat, risk, valuation, catalyst, or macro fact to memory."),
+			DeferLoading:     genai.Ptr(true),
+			Description:      genai.Ptr("Persist a durable semantic fact (moat, risk, valuation, catalyst, or macro) into long-term agent memory."),
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -416,8 +439,10 @@ func toolDeclarations() []ix.Tool {
 			},
 		}),
 		ix.NewTool(ix.Function{
-			Name:        genai.Ptr("save_lesson"),
-			Description: genai.Ptr("Persist a reusable procedural analytical rule or heuristic into long-term agent memory."),
+			Name:             genai.Ptr("save_lesson"),
+			ShortDescription: genai.Ptr("Save a reusable procedural analytical rule or heuristic to memory."),
+			DeferLoading:     genai.Ptr(true),
+			Description:      genai.Ptr("Persist a reusable procedural analytical rule or heuristic into long-term agent memory."),
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -438,8 +463,10 @@ func toolDeclarations() []ix.Tool {
 			},
 		}),
 		ix.NewTool(ix.Function{
-			Name:        genai.Ptr("get_calibration_stats"),
-			Description: genai.Ptr("Retrieve historical thesis calibration statistics (hit rate, average return by rating, and memory counts) from evaluated past episodes."),
+			Name:             genai.Ptr("get_calibration_stats"),
+			ShortDescription: genai.Ptr("Historical hit rate, Brier score, and return calibration stats from past episodes."),
+			DeferLoading:     genai.Ptr(true),
+			Description:      genai.Ptr("Retrieve historical thesis calibration statistics (hit rate, average return by rating, and memory counts) from evaluated past episodes."),
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -553,9 +580,9 @@ func executeToolWithMemory(ctx context.Context, c *rest.Client, store *MemorySto
 			timeframe = "quarterly"
 		}
 		switch statement {
-		case "income_statement", "balance_sheet", "cash_flow":
+		case "all", "income_statement", "balance_sheet", "cash_flow":
 		default:
-			return jsonError(fmt.Sprintf("invalid statement %q: expected income_statement, balance_sheet, or cash_flow", statement))
+			return jsonError(fmt.Sprintf("invalid statement %q: expected all, income_statement, balance_sheet, or cash_flow", statement))
 		}
 		limit := intArg(args, "limit", 4, 1, 20)
 		out, err := runQuantPython(ctx, quantRequest{
@@ -603,6 +630,9 @@ func executeToolWithMemory(ctx context.Context, c *rest.Client, store *MemorySto
 		if err != nil {
 			return formatAPIResponse(0, nil, err)
 		}
+		if resp.StatusCode() >= 200 && resp.StatusCode() < 300 {
+			return formatAPIResponse(resp.StatusCode(), compactNewsResponse(resp.Body), nil)
+		}
 		return formatAPIResponse(resp.StatusCode(), resp.Body, nil)
 
 	case "get_related_tickers":
@@ -638,7 +668,7 @@ func executeToolWithMemory(ctx context.Context, c *rest.Client, store *MemorySto
 		default:
 			return jsonError(fmt.Sprintf("invalid section %q: expected business or risk_factors", section))
 		}
-		limit := intArg(args, "limit", 2, 1, 10)
+		limit := intArg(args, "limit", 1, 1, 10)
 		resp, err := c.GetStocksFilings10KVXSectionsWithResponse(ctx, &gen.GetStocksFilings10KVXSectionsParams{
 			Ticker:  rest.Ptr(ticker),
 			Section: sectionPtr,
@@ -647,6 +677,9 @@ func executeToolWithMemory(ctx context.Context, c *rest.Client, store *MemorySto
 		})
 		if err != nil {
 			return formatAPIResponse(0, nil, err)
+		}
+		if resp.StatusCode() >= 200 && resp.StatusCode() < 300 {
+			return formatAPIResponse(resp.StatusCode(), compact10KResponse(resp.Body), nil)
 		}
 		return formatAPIResponse(resp.StatusCode(), resp.Body, nil)
 
@@ -1137,4 +1170,84 @@ func formatAPIResponse(statusCode int, body []byte, err error) string {
 		return "{}"
 	}
 	return text
+}
+
+const (
+	maxNewsDescriptionChars = 280
+	max10KSectionTextBytes  = 15000
+)
+
+func compactNewsResponse(body []byte) []byte {
+	var raw struct {
+		Results []struct {
+			PublishedUTC string `json:"published_utc"`
+			Title        string `json:"title"`
+			Description  string `json:"description"`
+			Publisher    *struct {
+				Name string `json:"name"`
+			} `json:"publisher"`
+			Insights []struct {
+				Ticker             string `json:"ticker"`
+				Sentiment          string `json:"sentiment"`
+				SentimentReasoning string `json:"sentiment_reasoning,omitempty"`
+			} `json:"insights"`
+		} `json:"results"`
+	}
+	if err := json.Unmarshal(body, &raw); err != nil || raw.Results == nil {
+		return body
+	}
+
+	type compactArticle struct {
+		PublishedUTC string `json:"published_utc,omitempty"`
+		Title        string `json:"title,omitempty"`
+		Publisher    string `json:"publisher,omitempty"`
+		Description  string `json:"description,omitempty"`
+		Insights     any    `json:"insights,omitempty"`
+	}
+	items := make([]compactArticle, 0, len(raw.Results))
+	for _, r := range raw.Results {
+		desc := strings.TrimSpace(r.Description)
+		if len(desc) > maxNewsDescriptionChars {
+			desc = desc[:maxNewsDescriptionChars] + "..."
+		}
+		pub := ""
+		if r.Publisher != nil {
+			pub = r.Publisher.Name
+		}
+		var ins any
+		if len(r.Insights) > 0 {
+			ins = r.Insights
+		}
+		items = append(items, compactArticle{
+			PublishedUTC: r.PublishedUTC,
+			Title:        r.Title,
+			Publisher:    pub,
+			Description:  desc,
+			Insights:     ins,
+		})
+	}
+	out, err := json.Marshal(map[string]any{"results": items})
+	if err != nil {
+		return body
+	}
+	return out
+}
+
+func compact10KResponse(body []byte) []byte {
+	var raw struct {
+		Results []map[string]any `json:"results"`
+	}
+	if err := json.Unmarshal(body, &raw); err != nil || raw.Results == nil {
+		return body
+	}
+	for _, item := range raw.Results {
+		if text, ok := item["text"].(string); ok && len(text) > max10KSectionTextBytes {
+			item["text"] = text[:max10KSectionTextBytes] + "\n... [truncated]"
+		}
+	}
+	out, err := json.Marshal(map[string]any{"results": raw.Results})
+	if err != nil {
+		return body
+	}
+	return out
 }

@@ -14,7 +14,7 @@ It conducts end-to-end institutional equity research using 20 live market, SEC f
   - Captures a thread-safe `EvidenceLedger` during tool execution and verifies draft figures against it (`EvaluateReportRubricWithEvidence`).
   - Runs a Dual-Role Fact-Checker + Adversarial Bear/Risk Manager critique pass (`CritiqueAndDistillWithEvidence`), enforcing the **Echo Gap** guard (unverified critique lessons are capped at `0.40` confidence and only saved when a real gap is caught).
   - Calibrates historical `BUY`/`HOLD`/`SELL` calls against live prices and `SPY` benchmark alpha using volatility-scaled thresholds, computes **Brier score** and per-conviction accuracy, updates **Laplace lesson utility** (auto-deprecating harmful rules), and runs **LLM causal post-mortems** on misses (`-review-outcomes`).
-- **Tiered Multi-Model Routing & Phase Telemetry**: Routes fast parallel tool-calling (`TierFast`), deep report synthesis/revision (`TierReasoning`), and adversarial critique/post-mortems (`TierCritic`) across Gemini models with per-phase latency and estimated token tracking (`PhaseTracker`).
+- **Tiered Multi-Model Routing, Lazy Tool Loading & Real Token Telemetry**: Routes fast parallel tool-calling (`TierFast`, using Gemini `ToolSearch` + `DeferLoading` so only 7 core tools load eagerly and 13 specialized tools load on demand), tool-free deep report synthesis (`TierReasoning`), and adversarial critique/post-mortems (`TierCritic`) across Gemini models with per-phase latency and real `inter.Usage` token tracking (`in`, `cached`, `out`, `thought` tokens in `PhaseTracker`).
 
 ## Architecture Map
 
@@ -141,7 +141,7 @@ go build -o gemini-agent .
 - `get_ticker_overview` — Company profile, market cap, shares outstanding, and sector details
 - `get_stock_price_history` — Historical OHLCV aggregate bars over a date range
 - `get_stock_snapshot` — Latest market snapshot (with automatic fallback to previous-day bar on lower tiers)
-- `get_financials` — Quarterly, annual, or TTM income statements, balance sheets, and cash flow statements (`yfinance`)
+- `get_financials` — Compact 3-statement snapshot (`statement="all"`) or individual quarterly/annual income statements, balance sheets, and cash flow statements (`yfinance`)
 - `get_financial_ratios` — Valuation, profitability, liquidity, and leverage ratios (`yfinance`)
 - `get_stock_news` — Recent news articles, summaries, and sentiment
 - `get_related_tickers` — Peer/related company tickers

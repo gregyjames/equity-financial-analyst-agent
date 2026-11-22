@@ -180,7 +180,10 @@ def test_volatility_quant_synthetic_bars():
     assert hv_res["volatility_regime"] in {"high", "extreme"}
 
 
-def test_fundamentals_validation_and_dispatcher():
+def test_fundamentals_validation_and_dispatcher(monkeypatch):
+    import pandas as pd
+    import fundamentals
+
     with pytest.raises(ValueError, match="ticker is required"):
         fetch_financials({"ticker": ""})
     with pytest.raises(ValueError, match="unsupported statement type"):
@@ -189,6 +192,29 @@ def test_fundamentals_validation_and_dispatcher():
         fetch_ratios({})
     with pytest.raises(ValueError, match="unknown action"):
         handle_request({"action": "nope"})
+
+    class _FakeTicker:
+        quarterly_income_stmt = pd.DataFrame(
+            {"2026-09-30": [100.0, 45.0, 999.0], "2026-06-30": [95.0, 42.0, 888.0]},
+            index=["Total Revenue", "Gross Profit", "Obscure Non Core Line Item"],
+        )
+        quarterly_balance_sheet = pd.DataFrame(
+            {"2026-09-30": [50.0, 10.0], "2026-06-30": [48.0, 12.0]},
+            index=["Total Assets", "Total Debt"],
+        )
+        quarterly_cashflow = pd.DataFrame(
+            {"2026-09-30": [30.0, -5.0, 25.0], "2026-06-30": [28.0, -4.0, 24.0]},
+            index=["Operating Cash Flow", "Capital Expenditure", "Free Cash Flow"],
+        )
+
+    monkeypatch.setattr(fundamentals, "get_yf_ticker", lambda _t: _FakeTicker())
+    all_res = fetch_financials({"ticker": "TESTALL", "statement": "all", "timeframe": "quarterly", "limit": 2})
+    assert all_res["statement"] == "all"
+    assert len(all_res["income_statement"]) == 2
+    assert "Total Revenue" in all_res["income_statement"][0]["metrics"]
+    assert "Obscure Non Core Line Item" not in all_res["income_statement"][0]["metrics"]
+    assert "Total Debt" in all_res["balance_sheet"][0]["metrics"]
+    assert "Free Cash Flow" in all_res["cash_flow"][0]["metrics"]
 
 
 def test_beta_spy_gap_and_minimum_sample_size():

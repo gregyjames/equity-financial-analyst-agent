@@ -32,19 +32,40 @@ func TestToolDeclarations(t *testing.T) {
 		"save_lesson",
 		"get_calibration_stats",
 	}
-	if len(tools) != len(expected) {
-		t.Fatalf("expected %d tools, got %d", len(expected), len(tools))
+	if len(tools) != len(expected)+1 {
+		t.Fatalf("expected %d tool entries (ToolSearch + %d functions), got %d", len(expected)+1, len(expected), len(tools))
 	}
 
-	got := make(map[string]bool, len(tools))
+	got := make(map[string]bool, len(expected))
+	hasToolSearch := false
+	eagerCount := 0
+	deferredCount := 0
 	for _, tool := range tools {
+		if tool.ToolSearch != nil {
+			hasToolSearch = true
+			continue
+		}
 		if tool.Function == nil || tool.Function.Name == nil {
 			t.Fatal("tool missing Function or Name")
 		}
 		if tool.Function.Description == nil || strings.TrimSpace(*tool.Function.Description) == "" {
 			t.Fatalf("tool %q missing Description", *tool.Function.Name)
 		}
+		if tool.Function.DeferLoading != nil && *tool.Function.DeferLoading {
+			deferredCount++
+			if tool.Function.ShortDescription == nil || strings.TrimSpace(*tool.Function.ShortDescription) == "" {
+				t.Fatalf("deferred tool %q missing ShortDescription", *tool.Function.Name)
+			}
+		} else {
+			eagerCount++
+		}
 		got[*tool.Function.Name] = true
+	}
+	if !hasToolSearch {
+		t.Fatal("expected ToolSearch tool in toolDeclarations")
+	}
+	if eagerCount != 7 || deferredCount != 13 {
+		t.Fatalf("expected 7 eager and 13 deferred tools, got eager=%d deferred=%d", eagerCount, deferredCount)
 	}
 
 	for _, name := range expected {
@@ -162,5 +183,24 @@ func TestBuildAnalysisPrompt(t *testing.T) {
 		if !strings.Contains(got, want) {
 			t.Errorf("buildAnalysisPrompt missing %q in %q", want, got)
 		}
+	}
+}
+
+func TestCompactNewsAnd10KResponses(t *testing.T) {
+	longDesc := strings.Repeat("A", 500)
+	newsRaw := `{"results":[{"published_utc":"2026-11-20T10:00:00Z","title":"Earnings Beat","description":"` + longDesc + `","image_url":"https://img.example/1.png","publisher":{"name":"Reuters","logo_url":"https://logo"}}],"next_url":"https://next"}`
+	compactedNews := string(compactNewsResponse([]byte(newsRaw)))
+	if strings.Contains(compactedNews, "image_url") || strings.Contains(compactedNews, "next_url") {
+		t.Fatalf("expected compactNewsResponse to strip image_url and next_url, got %s", compactedNews)
+	}
+	if len(compactedNews) >= len(newsRaw) {
+		t.Fatalf("expected compactNewsResponse to shrink payload (%d >= %d)", len(compactedNews), len(newsRaw))
+	}
+
+	long10K := strings.Repeat("B", 20000)
+	tenKRaw := `{"results":[{"ticker":"AAPL","section":"business","text":"` + long10K + `"}]}`
+	compacted10K := string(compact10KResponse([]byte(tenKRaw)))
+	if !strings.Contains(compacted10K, "[truncated]") || len(compacted10K) >= len(tenKRaw) {
+		t.Fatalf("expected compact10KResponse to cap section text at 15KB, len=%d", len(compacted10K))
 	}
 }

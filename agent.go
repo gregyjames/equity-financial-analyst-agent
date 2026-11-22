@@ -24,7 +24,7 @@ Your job is to conduct an end-to-end, evidence-backed analysis of any requested 
 1. Always call get_current_time first before resolving relative dates (YTD, LTM, recent quarters, recent news).
 2. Batch independent tool calls together in parallel to gather complete evidence efficiently:
    - Market profile, technicals & quantitative volatility: get_ticker_overview, get_stock_snapshot, analyze_price_volatility (provides TA-Lib SMA 50/200, RSI-14, MACD, ADX-14, ATR-14, BBANDS, GARCH, HMM, and Volume Profile)
-   - Fundamentals & capital return: get_financials (income_statement, balance_sheet, cash_flow), get_financial_ratios, get_corporate_actions, get_related_tickers
+   - Fundamentals & capital return: get_financials (use statement="all" for a compact 3-statement snapshot in 1 call), get_financial_ratios, get_corporate_actions, get_related_tickers
    - Qualitative filings, news & insider signals: get_10k_sections (business and risk_factors), get_8k_filings, get_stock_news, get_insider_activity
    - Positioning & macro: get_short_interest, get_macro_context (treasury_yields)
    - Memory & self-calibration (when enabled):
@@ -66,7 +66,7 @@ Your job is to collect complete, verified evidence for the requested stock using
 1. Always call get_current_time first before resolving relative dates.
 2. Batch independent tool calls together in parallel:
    - Market profile, technicals & quantitative volatility: get_ticker_overview, get_stock_snapshot, analyze_price_volatility (provides TA-Lib SMA 50/200, RSI-14, MACD, ADX-14, ATR-14, BBANDS, GARCH, HMM, and Volume Profile)
-   - Fundamentals & capital return: get_financials (income_statement, balance_sheet, cash_flow), get_financial_ratios, get_corporate_actions, get_related_tickers
+   - Fundamentals & capital return: get_financials (use statement="all" for a compact 3-statement snapshot in 1 call), get_financial_ratios, get_corporate_actions, get_related_tickers
    - Qualitative filings, news & insider signals: get_10k_sections (business and risk_factors), get_8k_filings, get_stock_news, get_insider_activity
    - Positioning & macro: get_short_interest, get_macro_context (treasury_yields)
    - Memory & self-calibration (when enabled): call recall_memory with related_tickers and industry/sector query & tags right after get_ticker_overview and get_related_tickers, call get_calibration_stats, and call save_memory_fact with industry/sector tags for durable new findings.
@@ -193,29 +193,32 @@ func (a *Agent) Run(ctx context.Context, ticker, prompt string) (string, error) 
 		// Phase 1: Fast tool-calling research dossier
 		fastModel := a.router.For(TierFast)
 		p1Start := time.Now()
-		dossier, _, p1Steps, p1In, p1Out, err := a.runToolLoop(ctx, fastModel, researchDossierInstruction, effectivePrompt, nil, evidence)
-		tracker.Record("research", TierFast, fastModel, p1Steps, time.Since(p1Start), p1In, p1Out)
+		dossier, _, p1Stats, err := a.runToolLoop(ctx, fastModel, researchDossierInstruction, effectivePrompt, nil, evidence, true)
+		tracker.RecordWithUsage("research", TierFast, fastModel, p1Stats.steps, time.Since(p1Start),
+			p1Stats.inChars, p1Stats.outChars, p1Stats.inTok, p1Stats.cachedTok, p1Stats.outTok, p1Stats.thoughtTok)
 		if err != nil {
 			return "", err
 		}
 
-		// Phase 2: Strong reasoning synthesis on a fresh interaction
+		// Phase 2: Strong reasoning synthesis on a fresh interaction (tool-free to save schema tokens)
 		reasoningModel := a.router.For(TierReasoning)
 		synthesisPrompt := buildSynthesisPrompt(prompt, memCtx, evidence.snapshot(), dossier)
 		p2Start := time.Now()
-		var p2Steps, p2In, p2Out int
-		draft, prevID, p2Steps, p2In, p2Out, err = a.runToolLoop(ctx, reasoningModel, analystSystemInstruction, synthesisPrompt, nil, evidence)
-		tracker.Record("synthesis", TierReasoning, reasoningModel, p2Steps, time.Since(p2Start), p2In, p2Out)
+		var p2Stats loopStats
+		draft, prevID, p2Stats, err = a.runToolLoop(ctx, reasoningModel, analystSystemInstruction, synthesisPrompt, nil, evidence, false)
+		tracker.RecordWithUsage("synthesis", TierReasoning, reasoningModel, p2Stats.steps, time.Since(p2Start),
+			p2Stats.inChars, p2Stats.outChars, p2Stats.inTok, p2Stats.cachedTok, p2Stats.outTok, p2Stats.thoughtTok)
 		if err != nil {
 			return "", err
 		}
 	} else {
 		fastModel := a.router.For(TierFast)
 		p1Start := time.Now()
-		var p1Steps, p1In, p1Out int
+		var p1Stats loopStats
 		var err error
-		draft, prevID, p1Steps, p1In, p1Out, err = a.runToolLoop(ctx, fastModel, analystSystemInstruction, effectivePrompt, nil, evidence)
-		tracker.Record("analysis", TierFast, fastModel, p1Steps, time.Since(p1Start), p1In, p1Out)
+		draft, prevID, p1Stats, err = a.runToolLoop(ctx, fastModel, analystSystemInstruction, effectivePrompt, nil, evidence, true)
+		tracker.RecordWithUsage("analysis", TierFast, fastModel, p1Stats.steps, time.Since(p1Start),
+			p1Stats.inChars, p1Stats.outChars, p1Stats.inTok, p1Stats.cachedTok, p1Stats.outTok, p1Stats.thoughtTok)
 		if err != nil {
 			return "", err
 		}
@@ -269,8 +272,9 @@ func (a *Agent) Run(ctx context.Context, ticker, prompt string) (string, error) 
 				revInstructions,
 			)
 			rStart := time.Now()
-			revised, nextID, rSteps, rIn, rOut, revErr := a.runToolLoop(ctx, reasoningModel, analystSystemInstruction, revisionPrompt, prevID, evidence)
-			tracker.Record("revision", TierReasoning, reasoningModel, rSteps, time.Since(rStart), rIn, rOut)
+			revised, nextID, rStats, revErr := a.runToolLoop(ctx, reasoningModel, analystSystemInstruction, revisionPrompt, prevID, evidence, true)
+			tracker.RecordWithUsage("revision", TierReasoning, reasoningModel, rStats.steps, time.Since(rStart),
+				rStats.inChars, rStats.outChars, rStats.inTok, rStats.cachedTok, rStats.outTok, rStats.thoughtTok)
 			if revErr != nil {
 				if a.cfg.Verbose {
 					fmt.Fprintf(os.Stderr, "[reflect] revision failed, keeping previous draft: %v\n", revErr)
@@ -361,13 +365,28 @@ func buildSynthesisPrompt(originalPrompt, memCtx string, ledger EvidenceLedger, 
 	return b.String()
 }
 
-func (a *Agent) runToolLoop(ctx context.Context, model, systemInstruction, initialPrompt string, prevID *string, evidence *evidenceCollector) (string, *string, int, int, int, error) {
-	tools := toolDeclarations()
+type loopStats struct {
+	steps      int
+	inChars    int
+	outChars   int
+	inTok      int
+	cachedTok  int
+	outTok     int
+	thoughtTok int
+}
+
+func (a *Agent) runToolLoop(ctx context.Context, model, systemInstruction, initialPrompt string, prevID *string, evidence *evidenceCollector, allowTools bool) (string, *string, loopStats, error) {
+	var tools []ix.Tool
+	if allowTools {
+		tools = toolDeclarations()
+	}
 	input := ix.NewInteractionsInput(initialPrompt)
-	inChars := len(initialPrompt) + len(systemInstruction)
-	outChars := 0
+	stats := loopStats{
+		inChars: len(initialPrompt) + len(systemInstruction),
+	}
 
 	for step := 0; step < a.cfg.MaxSteps; step++ {
+		stats.steps = step + 1
 		resp, err := a.createInter(ctx, operations.CreateInteractionRequest{
 			Body: operations.NewCreateInteractionRequestBody(ix.CreateModelInteraction{
 				Model:                 ix.Model(model),
@@ -378,36 +397,52 @@ func (a *Agent) runToolLoop(ctx context.Context, model, systemInstruction, initi
 			}),
 		})
 		if err != nil {
-			return "", prevID, step + 1, inChars, outChars, err
+			return "", prevID, stats, err
 		}
 
 		inter := resp.GetInteraction()
 		if inter == nil {
-			return "", prevID, step + 1, inChars, outChars, fmt.Errorf("empty interaction response")
+			return "", prevID, stats, fmt.Errorf("empty interaction response")
 		}
 		prevID = inter.ID
+		if inter.Usage != nil {
+			if inter.Usage.TotalInputTokens != nil {
+				stats.inTok += *inter.Usage.TotalInputTokens
+			}
+			if inter.Usage.TotalCachedTokens != nil {
+				stats.cachedTok += *inter.Usage.TotalCachedTokens
+			}
+			if inter.Usage.TotalOutputTokens != nil {
+				stats.outTok += *inter.Usage.TotalOutputTokens
+			}
+			if inter.Usage.TotalThoughtTokens != nil {
+				stats.thoughtTok += *inter.Usage.TotalThoughtTokens
+			}
+		}
 
 		var calls []*ix.FunctionCallStep
-		for _, s := range inter.Steps {
-			if call := s.FunctionCallStep; call != nil {
-				calls = append(calls, call)
+		if allowTools {
+			for _, s := range inter.Steps {
+				if call := s.FunctionCallStep; call != nil {
+					calls = append(calls, call)
+				}
 			}
 		}
 
 		if len(calls) == 0 {
 			if text := inter.GetOutputText(); text != nil {
-				outChars += len(*text)
-				return *text, prevID, step + 1, inChars, outChars, nil
+				stats.outChars += len(*text)
+				return *text, prevID, stats, nil
 			}
-			return "", prevID, step + 1, inChars, outChars, nil
+			return "", prevID, stats, nil
 		}
 
 		results, toolOutChars := a.executeToolCalls(ctx, calls, evidence)
-		inChars += toolOutChars
+		stats.inChars += toolOutChars
 		input = ix.NewInteractionsInput(results)
 	}
 
-	return "", prevID, a.cfg.MaxSteps, inChars, outChars, fmt.Errorf("exceeded max steps (%d)", a.cfg.MaxSteps)
+	return "", prevID, stats, fmt.Errorf("exceeded max steps (%d)", a.cfg.MaxSteps)
 }
 
 func (a *Agent) executeToolCalls(ctx context.Context, calls []*ix.FunctionCallStep, evidence *evidenceCollector) ([]ix.Step, int) {

@@ -89,20 +89,24 @@ func (r *ModelRouter) Describe() string {
 	)
 }
 
-// PhaseMetric records latency, step count, and estimated token volume for one execution phase.
+// PhaseMetric records latency, step count, and token telemetry for one execution phase.
 type PhaseMetric struct {
-	Phase           string
-	Tier            ModelTier
-	Model           string
-	Steps           int
-	Duration        time.Duration
-	InputChars      int
-	OutputChars     int
-	EstInputTokens  int
-	EstOutputTokens int
+	Phase               string
+	Tier                ModelTier
+	Model               string
+	Steps               int
+	Duration            time.Duration
+	InputChars          int
+	OutputChars         int
+	EstInputTokens      int
+	EstOutputTokens     int
+	ActualInputTokens   int
+	ActualCachedTokens  int
+	ActualOutputTokens  int
+	ActualThoughtTokens int
 }
 
-// PhaseTracker is a thread-safe recorder of per-phase latency and estimated token telemetry.
+// PhaseTracker is a thread-safe recorder of per-phase latency and token telemetry.
 type PhaseTracker struct {
 	mu      sync.Mutex
 	metrics []PhaseMetric
@@ -115,32 +119,45 @@ func NewPhaseTracker() *PhaseTracker {
 
 // Record appends a phase telemetry entry, estimating tokens as chars / 4.
 func (t *PhaseTracker) Record(phase string, tier ModelTier, model string, steps int, d time.Duration, inChars, outChars int) {
+	t.RecordWithUsage(phase, tier, model, steps, d, inChars, outChars, 0, 0, 0, 0)
+}
+
+// RecordWithUsage appends a phase telemetry entry with actual API token usage alongside char estimates.
+func (t *PhaseTracker) RecordWithUsage(
+	phase string,
+	tier ModelTier,
+	model string,
+	steps int,
+	d time.Duration,
+	inChars, outChars int,
+	inTok, cachedTok, outTok, thoughtTok int,
+) {
 	if t == nil {
 		return
 	}
-	if steps < 0 {
-		steps = 0
-	}
-	if d < 0 {
-		d = 0
-	}
-	if inChars < 0 {
-		inChars = 0
-	}
-	if outChars < 0 {
-		outChars = 0
-	}
+	steps = max(0, steps)
+	d = max(0, d)
+	inChars = max(0, inChars)
+	outChars = max(0, outChars)
+	inTok = max(0, inTok)
+	cachedTok = max(0, cachedTok)
+	outTok = max(0, outTok)
+	thoughtTok = max(0, thoughtTok)
 
 	m := PhaseMetric{
-		Phase:           strings.TrimSpace(phase),
-		Tier:            tier,
-		Model:           strings.TrimSpace(model),
-		Steps:           steps,
-		Duration:        d,
-		InputChars:      inChars,
-		OutputChars:     outChars,
-		EstInputTokens:  inChars / 4,
-		EstOutputTokens: outChars / 4,
+		Phase:               strings.TrimSpace(phase),
+		Tier:                tier,
+		Model:               strings.TrimSpace(model),
+		Steps:               steps,
+		Duration:            d,
+		InputChars:          inChars,
+		OutputChars:         outChars,
+		EstInputTokens:      inChars / 4,
+		EstOutputTokens:     outChars / 4,
+		ActualInputTokens:   inTok,
+		ActualCachedTokens:  cachedTok,
+		ActualOutputTokens:  outTok,
+		ActualThoughtTokens: thoughtTok,
 	}
 
 	t.mu.Lock()
@@ -172,6 +189,7 @@ func (t *PhaseTracker) Summary() string {
 	var totalSteps int
 	var totalDur time.Duration
 	var totalInTok, totalOutTok int
+	var totalActIn, totalActCached, totalActOut, totalActThought int
 
 	b.WriteString("[telemetry] Phase summary:\n")
 	for _, m := range metrics {
@@ -179,12 +197,28 @@ func (t *PhaseTracker) Summary() string {
 		totalDur += m.Duration
 		totalInTok += m.EstInputTokens
 		totalOutTok += m.EstOutputTokens
+		totalActIn += m.ActualInputTokens
+		totalActCached += m.ActualCachedTokens
+		totalActOut += m.ActualOutputTokens
+		totalActThought += m.ActualThoughtTokens
 
-		fmt.Fprintf(&b, "  - %-12s tier=%-9s model=%-20s steps=%d dur=%s est_tokens=%d in / %d out\n",
-			m.Phase, m.Tier, m.Model, m.Steps, m.Duration.Round(time.Millisecond), m.EstInputTokens, m.EstOutputTokens)
+		if m.ActualInputTokens > 0 || m.ActualOutputTokens > 0 || m.ActualThoughtTokens > 0 {
+			fmt.Fprintf(&b, "  - %-12s tier=%-9s model=%-20s steps=%d dur=%s tokens: in=%d cached=%d out=%d thought=%d\n",
+				m.Phase, m.Tier, m.Model, m.Steps, m.Duration.Round(time.Millisecond),
+				m.ActualInputTokens, m.ActualCachedTokens, m.ActualOutputTokens, m.ActualThoughtTokens)
+		} else {
+			fmt.Fprintf(&b, "  - %-12s tier=%-9s model=%-20s steps=%d dur=%s est_tokens=~%d in / ~%d out\n",
+				m.Phase, m.Tier, m.Model, m.Steps, m.Duration.Round(time.Millisecond), m.EstInputTokens, m.EstOutputTokens)
+		}
 	}
-	fmt.Fprintf(&b, "  - %-12s steps=%d dur=%s est_tokens=%d in / %d out",
-		"TOTAL", totalSteps, totalDur.Round(time.Millisecond), totalInTok, totalOutTok)
+	if totalActIn > 0 || totalActOut > 0 || totalActThought > 0 {
+		fmt.Fprintf(&b, "  - %-12s steps=%d dur=%s tokens: in=%d cached=%d out=%d thought=%d",
+			"TOTAL", totalSteps, totalDur.Round(time.Millisecond),
+			totalActIn, totalActCached, totalActOut, totalActThought)
+	} else {
+		fmt.Fprintf(&b, "  - %-12s steps=%d dur=%s est_tokens=~%d in / ~%d out",
+			"TOTAL", totalSteps, totalDur.Round(time.Millisecond), totalInTok, totalOutTok)
+	}
 
 	return b.String()
 }
