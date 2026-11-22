@@ -104,6 +104,14 @@ type Agent struct {
 	prefetchFn    prefetchToolFn
 }
 
+func newGenAIClient(ctx context.Context) (*genai.Client, error) {
+	return genai.NewClient(ctx, &genai.ClientConfig{
+		HTTPOptions: genai.HTTPOptions{
+			APIVersion: "v1beta",
+		},
+	})
+}
+
 // NewAgent constructs an Agent with sensible defaults for unset config fields.
 func NewAgent(cfg AgentConfig) *Agent {
 	router := NewModelRouter(ModelConfig{
@@ -142,7 +150,7 @@ func NewAgent(cfg AgentConfig) *Agent {
 // and persisting the resulting thesis episode and distilled lessons.
 func (a *Agent) Run(ctx context.Context, ticker, prompt string) (string, error) {
 	if a.createInter == nil {
-		client, err := genai.NewClient(ctx, nil)
+		client, err := newGenAIClient(ctx)
 		if err != nil {
 			return "", fmt.Errorf("create genai client: %w", err)
 		}

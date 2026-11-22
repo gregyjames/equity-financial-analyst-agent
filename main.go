@@ -73,7 +73,7 @@ func main() {
 			log.Fatal("-review-outcomes requires memory to be enabled (remove -no-memory)")
 		}
 		var genaiClient *genai.Client
-		if c, err := genai.NewClient(ctx, nil); err == nil {
+		if c, err := newGenAIClient(ctx); err == nil {
 			genaiClient = c
 		} else if *verboseFlag {
 			fmt.Fprintf(os.Stderr, "[review] gemini client unavailable (%v); using deterministic outcome lessons\n", err)
@@ -93,7 +93,7 @@ func main() {
 		prompt = strings.Join(flag.Args(), " ")
 	}
 
-	client, err := genai.NewClient(ctx, nil)
+	client, err := newGenAIClient(ctx)
 	if err != nil {
 		log.Fatal(err)
 	}
