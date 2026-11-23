@@ -1165,6 +1165,12 @@ func TestEvidenceCollector_GOOGLDistortionsCapexWideCollarAndBetaLabels(t *testi
 		"ttm_stock_issuance": 62000000000.0,
 		"ttm_common_issuance": 42900000000.0,
 		"ttm_preferred_issuance": 19100000000.0,
+		"preferred_stock_bs": 18020000000.0,
+		"preferred_stock_bs_4q_delta": 18020000000.0,
+		"common_apic_4q_delta": 42900000000.0,
+		"preferred_issuance_source": "balance_sheet_4q_delta",
+		"equity_issuance_audit_warning": true,
+		"zero_buyback_quarters": ["2026-09-30", "2026-06-30", "2026-03-31"],
 		"ttm_stock_repurchase": 12000000000.0,
 		"net_equity_issuance": 50000000000.0,
 		"ttm_debt_issuance": 15000000000.0,
@@ -1211,6 +1217,8 @@ func TestEvidenceCollector_GOOGLDistortionsCapexWideCollarAndBetaLabels(t *testi
 		"non_op_swings: Q3:-$8.70B, Q2:+$98.00B",
 		"liquidity_split: cash_equiv=$24.00B vs st_inv=$76.00B (76.00% of cash); pure_cash_net_debt=$5.00B",
 		"equity_issuance: issued=$62.00B (common=$42.90B, pref=$19.10B), repurchased=$12.00B, net_dilution=$50.00B, debt_issued=$15.00B [ACTIVE_DILUTION]",
+		"bs_pref=$18.02B (+$18.02B 4Q) [src=balance_sheet_4q_delta], apic_4q_delta=$42.90B [VERIFY_FULL_YTD_EQUITY_ISSUANCE_IN_10Q_8K]",
+		"zero_buyback_qs=[2026-09-30, 2026-06-30, 2026-03-31]",
 		"peer_rows: META(ev_ebitda=16.40x, fwd_pe=22.10, pe=25.30, gm=81.2%, om=41.5%); MSFT(ev_ebitda=20.00x, fwd_pe=26.90, pe=31.00, gm=69.5%, om=44.6%)",
 	} {
 		if !strings.Contains(snap.Entries[1], want) {

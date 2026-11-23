@@ -1576,6 +1576,72 @@ def test_googl_r4_common_plus_preferred_issuance_capex_floor_two_sided_non_op_an
     assert swc["natural_net_cost"] == round(6.11 - 1.10, 2)
 
 
+def test_googl_r5_bs_preferred_apic_audit_and_zero_buyback_quarters(monkeypatch):
+    import pandas as pd
+    import valuation
+
+    # Cashflow has 0 preferred issuance and only 1 quarter of common stock issuance (12.37B),
+    # but balance sheet carries Preferred Stock delta of 18.02B and Common+APIC delta of 45.0B.
+    # Repurchase Of Capital Stock is 0 in Q1, Q2, Q3, and only positive in Q4 (2025-12-31).
+    class _FakeGOOGLR5:
+        quarterly_income_stmt = pd.DataFrame(
+            {"2026-09-30": [100e9, 30e9, 30e9, 25e9]},
+            index=["Total Revenue", "Gross Profit", "Operating Income", "Net Income"],
+        )
+        quarterly_cashflow = pd.DataFrame(
+            {
+                "2026-09-30": [40e9, -35e9, 12.37e9, 0.0, 0.0],
+                "2026-06-30": [40e9, -35e9, float("nan"), 0.0, 0.0],
+                "2026-03-31": [40e9, -35e9, float("nan"), 0.0, 0.0],
+                "2025-12-31": [40e9, -35e9, float("nan"), 0.0, -10e9],
+            },
+            index=[
+                "Operating Cash Flow",
+                "Capital Expenditure",
+                "Common Stock Issuance",
+                "Preferred Stock Issuance",
+                "Repurchase Of Capital Stock",
+            ],
+        )
+        quarterly_balance_sheet = pd.DataFrame(
+            {
+                "2026-09-30": [40e9, 100e9, 18.02e9, 120e9],
+                "2026-06-30": [40e9, 100e9, 10.00e9, 100e9],
+                "2026-03-31": [40e9, 100e9, 0.0, 85e9],
+                "2025-12-31": [40e9, 100e9, 0.0, 75e9],
+            },
+            index=["Total Debt", "Cash And Cash Equivalents", "Preferred Stock", "Additional Paid In Capital"],
+        )
+        info = {
+            "shortName": "Alphabet Inc.",
+            "sector": "Communication Services",
+            "currentPrice": 200.0,
+            "marketCap": 2400e9,
+            "totalDebt": 40e9,
+            "totalCash": 100e9,
+            "sharesOutstanding": 12e9,
+            "beta": 1.05,
+        }
+
+    monkeypatch.setattr(valuation, "get_yf_ticker", lambda _s: _FakeGOOGLR5())
+    res = valuation.compute_valuation("GOOGL_R5", peers=[], risk_free_rate_pct=4.5)
+
+    # 1. Preferred issuance populated from balance sheet delta (18.02B - 0.0 = 18.02B)
+    assert res["preferred_issuance_source"] == "balance_sheet_4q_delta"
+    assert res["preferred_stock_bs"] == 18.02e9
+    assert res["preferred_stock_bs_4q_delta"] == 18.02e9
+    assert res["ttm_preferred_issuance"] == 18.02e9
+    # ttm_stock_issuance = common (12.37B) + preferred (18.02B) = 30.39B
+    assert res["ttm_stock_issuance"] == round(12.37e9 + 18.02e9, 2)
+    assert res["equity_issuance_audit_warning"] is True
+
+    # APIC 4Q delta = 120B - 75B = 45B
+    assert res["common_apic_4q_delta"] == 45.0e9
+
+    # 2. Multi-quarter buyback streak verification: Q1, Q2, Q3 had zero buybacks
+    assert res["zero_buyback_quarters"] == ["2026-09-30", "2026-06-30", "2026-03-31"]
+
+
 def test_serve_ndjson_persistent_worker_and_error_recovery():
     bars, _ = _make_synthetic_bars(60)
     proc = subprocess.Popen(

@@ -465,6 +465,15 @@ def compute_ttm_fcf_from_cashflow(cf_df: pd.DataFrame | None) -> dict[str, float
     stock_repurchase = abs(raw_repurch) if raw_repurch is not None else None
     debt_issuance = _sum_q_cols(cf_df, ["Issuance Of Debt", "Long Term Debt Issuance"], q_cols)
 
+    zero_buyback_quarters: list[str] = []
+    for col in q_cols:
+        if "Repurchase Of Capital Stock" in cf_df.index:
+            v = pd.to_numeric(cf_df.loc["Repurchase Of Capital Stock", col], errors="coerce")
+            if pd.isna(v) or abs(float(v)) < 1e-9:
+                zero_buyback_quarters.append(str(col)[:10])
+        else:
+            zero_buyback_quarters.append(str(col)[:10])
+
     return {
         "gaap_ttm_fcf": gaap_fcf,
         "sbc_adjusted_fcf": sbc_adj,
@@ -475,10 +484,54 @@ def compute_ttm_fcf_from_cashflow(cf_df: pd.DataFrame | None) -> dict[str, float
         "qoq_capex_growth_pct": qoq_capex_growth_pct,
         "ttm_common_issuance": ttm_common_issuance,
         "ttm_preferred_issuance": ttm_preferred_issuance,
+        "ttm_capital_stock_issuance": ttm_capital_stock_issuance,
         "ttm_stock_issuance": stock_issuance,
         "ttm_stock_repurchase": stock_repurchase,
         "ttm_debt_issuance": debt_issuance,
+        "zero_buyback_quarters": zero_buyback_quarters,
     }
+
+
+def extract_bs_equity_issuance_signals(bs_df: pd.DataFrame | None) -> dict[str, float | None]:
+    """Extract balance-sheet Preferred Stock level / 4Q delta and Common Stock + APIC 4Q delta (unscaled, >= 0)."""
+    out: dict[str, float | None] = {
+        "preferred_stock_bs": None,
+        "preferred_stock_bs_4q_delta": None,
+        "common_apic_4q_delta_gross": None,
+    }
+    if bs_df is None or bs_df.empty:
+        return out
+    cols = sorted(list(bs_df.columns), key=lambda c: str(c), reverse=True)[:4]
+
+    def _col_val(names: list[str], col: Any) -> float | None:
+        for n in names:
+            if n in bs_df.index:
+                v = pd.to_numeric(bs_df.loc[n, col], errors="coerce")
+                if pd.notna(v) and math.isfinite(float(v)):
+                    return float(v)
+        return None
+
+    pref_names = ["Preferred Stock", "Preferred Stock Equity"]
+    latest_pref = _col_val(pref_names, cols[0])
+    oldest_pref = _col_val(pref_names, cols[-1])
+    out["preferred_stock_bs"] = latest_pref if latest_pref is not None else 0.0
+    if len(cols) >= 2:
+        out["preferred_stock_bs_4q_delta"] = max(0.0, (latest_pref or 0.0) - (oldest_pref or 0.0))
+    else:
+        out["preferred_stock_bs_4q_delta"] = 0.0
+
+    def _common_apic(col: Any) -> float | None:
+        cs = _col_val(["Common Stock"], col)
+        apic = _col_val(["Additional Paid In Capital"], col)
+        if cs is None and apic is None:
+            return None
+        return (cs or 0.0) + (apic or 0.0)
+
+    latest_ca = _common_apic(cols[0])
+    oldest_ca = _common_apic(cols[-1])
+    if len(cols) >= 2 and latest_ca is not None and oldest_ca is not None:
+        out["common_apic_4q_delta_gross"] = max(0.0, latest_ca - oldest_ca)
+    return out
 
 
 def extract_quarterly_non_op_gaps(inc_df: pd.DataFrame | None, fx_rate: float = 1.0) -> list[dict[str, Any]]:
@@ -971,6 +1024,43 @@ def compute_valuation(
     last_q_capex = cf_ttm.get("last_q_capex")
     qoq_capex_growth_pct = cf_ttm.get("qoq_capex_growth_pct")
     net_equity_issuance: float | None = None
+    ttm_capital_stock_issuance = cf_ttm.get("ttm_capital_stock_issuance")
+    zero_buyback_quarters = cf_ttm.get("zero_buyback_quarters") or []
+
+    bs_sig = extract_bs_equity_issuance_signals(bs_df)
+    preferred_stock_bs = _scale(bs_sig["preferred_stock_bs"])
+    preferred_stock_bs_4q_delta = _scale(bs_sig["preferred_stock_bs_4q_delta"])
+    apic_gross = _scale(bs_sig["common_apic_4q_delta_gross"])
+    common_apic_4q_delta: float | None = None
+    if apic_gross is not None:
+        common_apic_4q_delta = max(0.0, apic_gross - float(cf_ttm["ttm_sbc"] or 0.0))
+
+    preferred_issuance_source: str | None = None
+    if (
+        (ttm_preferred_issuance or 0.0) == 0.0
+        and preferred_stock_bs_4q_delta is not None
+        and preferred_stock_bs_4q_delta > 0.0
+    ):
+        ttm_preferred_issuance = round(float(preferred_stock_bs_4q_delta), 2)
+        preferred_issuance_source = "balance_sheet_4q_delta"
+        if ttm_common_issuance is not None or ttm_capital_stock_issuance is not None or ttm_stock_issuance is not None:
+            ttm_stock_issuance = max(
+                float(ttm_capital_stock_issuance or 0.0),
+                float(ttm_common_issuance or 0.0) + float(ttm_preferred_issuance),
+                float(ttm_stock_issuance or 0.0),
+            )
+        else:
+            ttm_stock_issuance = float(ttm_preferred_issuance)
+
+    equity_issuance_audit_warning = bool(
+        (common_apic_4q_delta is not None and common_apic_4q_delta > 1.5 * max(float(ttm_common_issuance or 0.0), 1.0))
+        or (
+            preferred_stock_bs is not None
+            and preferred_stock_bs > 0.0
+            and preferred_issuance_source == "balance_sheet_4q_delta"
+        )
+    )
+
     if ttm_stock_issuance is not None or ttm_stock_repurchase is not None:
         net_equity_issuance = round((ttm_stock_issuance or 0.0) - (ttm_stock_repurchase or 0.0), 2)
     active_equity_dilution_flag = bool(
@@ -1254,6 +1344,12 @@ def compute_valuation(
         "net_equity_issuance": round_opt(net_equity_issuance, 0),
         "ttm_debt_issuance": round_opt(ttm_debt_issuance, 0),
         "active_equity_dilution_flag": active_equity_dilution_flag,
+        "preferred_issuance_source": preferred_issuance_source,
+        "preferred_stock_bs": round_opt(preferred_stock_bs, 0) if (preferred_stock_bs or 0.0) > 0.0 else None,
+        "preferred_stock_bs_4q_delta": round_opt(preferred_stock_bs_4q_delta, 0) if (preferred_stock_bs_4q_delta or 0.0) > 0.0 else None,
+        "common_apic_4q_delta": round_opt(common_apic_4q_delta, 0) if (common_apic_4q_delta or 0.0) > 0.0 else None,
+        "equity_issuance_audit_warning": True if equity_issuance_audit_warning else None,
+        "zero_buyback_quarters": zero_buyback_quarters if zero_buyback_quarters else None,
         "last_q_capex": round_opt(last_q_capex, 0),
         "qoq_capex_growth_pct": qoq_capex_growth_pct,
         "quarterly_non_op_gaps": quarterly_non_op_gaps if quarterly_non_op_gaps else None,
