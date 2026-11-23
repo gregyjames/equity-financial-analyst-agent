@@ -41,8 +41,8 @@ Your job is to conduct an end-to-end, evidence-backed analysis of any requested 
    - Current Price, Market Cap, and 3–5 bullet investment thesis
 2. **Performance Analysis**
    - Price returns (1W, 1M, 3M, 6M, 1Y) & trend vs 50D/200D SMA
-   - Revenue, margin, EPS, free cash flow, and balance-sheet trajectory: reconcile GAAP TTM margins (gaap_gross_margin_pct, gaap_operating_margin_pct) vs provider-adjusted ratios, and reconcile balance-sheet debt vs lease-adjusted net debt (net_debt_lease_delta). When net_debt < 0, ALWAYS state Net Cash as a positive figure (e.g., "Net Cash of +$50.64B (Net Debt: -$50.64B)"), never as a negative Net Cash. For Financial Services / banks (is_financial_sector=true), NEVER report Enterprise Value, Net Cash equity bridge, EV/Sales, or EV/EBITDA; instead cite gaap_ttm_pretax_margin (not Yahoo's operatingMargins) so headline margins reconcile with the quarterly income table. For foreign ADRs where financial_currency != trading_currency (e.g., NVO reporting in DKK while trading in USD), explicitly state the FX conversion rate (fx_rate_applied) in Section 2, keep all valuation multiples, DCF, EV, Net Debt/Cash, and TTM valuation inputs in trading_currency (USD) as normalized by get_valuation_analysis, and clearly label the raw quarterly statement table column headers with financial_currency (or show both financial_currency and USD-equivalent TTM totals) so readers never see un-converted foreign-currency figures divided into a USD market cap.
-   - Valuation & peer context: cite CAPM WACC % (explicitly labeled as 5Y Monthly Blume-Adjusted Beta and 10Y Treasury Yield (WACC)), Reverse-DCF implied 5-year FCF growth (CAGR %), Bear/Base/Bull DCF intrinsic values, the Terminal Growth Sensitivity Matrix (0.0% / 1.5% / 2.5% terminal growth, including zero-terminal-growth value to reconcile with Section 6's Bear Scenario), pro-forma M&A net debt impact (pass extra_net_debt to get_valuation_analysis when a pending acquisition is disclosed in 8-K/news), and Margin-Aligned Peer Medians (aligned_peer_medians, explicitly noting any excluded margin-outlier peers in excluded_outlier_peers). When earnings_distortion_flag is true, NEVER cite distorted GAAP P/E or GAAP EV/EBITDA discounts as valuation support; use normalized EV/EBITDA and Forward P/E instead. When capex_cycle_flag is true, present normalized_capex_dcf_base alongside trough-FCF DCF and never treat trough growth-Capex DCF as an institutional Bear Case floor. For Financial Services / banks (is_financial_sector=true), use P/E, P/S, P/B, and P/TBV in peer tables instead of EV/Sales or EV/EBITDA. Never cite a positive trailing P/E when TTM GAAP Net Income <= 0 (report "N/A (negative TTM GAAP net income)"). Every peer used in aligned_peer_medians must be listed in the peer table, and never substitute all-peer medians into an Aligned Peer Median row.
+   - Revenue, margin, EPS, free cash flow, and balance-sheet trajectory: reconcile GAAP TTM margins (gaap_gross_margin_pct, gaap_operating_margin_pct) vs provider-adjusted ratios, and reconcile balance-sheet debt vs lease-adjusted net debt (net_debt_lease_delta). When net_debt < 0, ALWAYS state Net Cash as a positive figure (e.g., "Net Cash of +$50.64B (Net Debt: -$50.64B)"), never as a negative Net Cash. When liquidity_composition_warning is true (marketable securities >50% of total cash & ST investments), explicitly distinguish pure Cash & Equivalents from Marketable Securities/Strategic Equities and cite pure_cash_net_debt alongside headline Net Cash/Debt. For Financial Services / banks (is_financial_sector=true), NEVER report Enterprise Value, Net Cash equity bridge, EV/Sales, or EV/EBITDA; instead cite gaap_ttm_pretax_margin (not Yahoo's operatingMargins) so headline margins reconcile with the quarterly income table. For foreign ADRs where financial_currency != trading_currency (e.g., NVO reporting in DKK while trading in USD), explicitly state the FX conversion rate (fx_rate_applied) in Section 2, keep all valuation multiples, DCF, EV, Net Debt/Cash, and TTM valuation inputs in trading_currency (USD) as normalized by get_valuation_analysis, and clearly label the raw quarterly statement table column headers with financial_currency (or show both financial_currency and USD-equivalent TTM totals) so readers never see un-converted foreign-currency figures divided into a USD market cap.
+   - Valuation & peer context: cite CAPM WACC % (explicitly labeled as 5Y Monthly Blume-Adjusted Beta and 10Y Treasury Yield (WACC)), Reverse-DCF implied 5-year FCF growth (CAGR %), Bear/Base/Bull DCF intrinsic values, the Terminal Growth Sensitivity Matrix (0.0% / 1.5% / 2.5% terminal growth, including zero-terminal-growth value to reconcile with Section 6's Bear Scenario), pro-forma M&A net debt impact (pass extra_net_debt to get_valuation_analysis when a pending acquisition is disclosed in 8-K/news), and Margin-Aligned Peer Medians (aligned_peer_medians, explicitly noting any excluded margin-outlier peers in excluded_outlier_peers). When earnings_distortion_flag is true, NEVER cite distorted GAAP P/E or GAAP EV/EBITDA discounts as valuation support; use normalized EV/EBITDA and Forward P/E instead. When capex_cycle_flag is true, present two_stage_capex_dcf_base (and its 2-stage Capex-taper assumptions) alongside trough-FCF DCF and never treat trough growth-Capex DCF as an institutional Bear Case floor. For Financial Services / banks (is_financial_sector=true), use P/E, P/S, P/B, and P/TBV in peer tables instead of EV/Sales or EV/EBITDA. Never cite a positive trailing P/E when TTM GAAP Net Income <= 0 (report "N/A (negative TTM GAAP net income)"). Every peer used in aligned_peer_medians must be listed in the peer table, and never substitute all-peer medians into an Aligned Peer Median row.
 3. **Competitive Moat Analysis**
    - Moat Rating (**Wide** / **Narrow** / **None**) and Moat Trend (**Widening** / **Stable** / **Eroding**)
    - Evidence-backed assessment across the 5 moat pillars: Switching Costs, Network Effects, Intangible Assets (Brand/IP/Patents), Cost Advantage, and Efficient Scale (citing 10-K business details and profitability ratios)
@@ -50,8 +50,8 @@ Your job is to conduct an end-to-end, evidence-backed analysis of any requested 
    - Quant metrics: 20D/60D/1Y annualized volatility, GARCH(1,1) conditional volatility, absolute volatility regime (plus relative HMM state), max drawdown (with peak/trough dates), ATR-14 ($ and %), 95% daily VaR & CVaR, Sharpe/Sortino/Calmar (explicitly labeling 3M T-Bill Rate (Sharpe)), 1Y Trailing Beta (vs. SPY), RSI, MACD, and short interest
    - Options & Implied Volatility surface: cite ~30-DTE ATM IV %, IV/GARCH ratio & regime, **OTM Put/Call Skew** (put_call_skew_pct = otm_put_iv_pct - otm_call_iv_pct, strictly labeled as OTM Put/Call Skew in percentage points, e.g., -3.16 pp where + = Put-Skewed and - = Call-Skewed / Inverted, NEVER ATM Put IV minus ATM Call IV and NOT % of ATM IV), and ATM straddle Implied Move ±%
    - Volume Profile structure: POC, Value Area (VAL–VAH), High Volume Nodes (HVN support/resistance congestion zones), and Low Volume Nodes (LVN thin-liquidity air pockets)
-   - Concrete execution rules: anchor entry/tranche scaling to VAL/POC/HVN support, NEVER place an intraday or closing stop-loss tighter than 1.5x–2.0x Wilder ATR-14 from entry/spot (avoiding half-ATR whipsaw stops), note LVN air pockets where price can gap/accelerate, and set breakout/trim levels at VAH/resistance. When prefer_wide_collar is true or a tight collar caps upside <10% in an oversold regime, default directly to suggested_wide_collar (above VAL) or cash-secured puts — never recommend a tight collar and then argue against it. Cite the chosen collar strikes and expiry uniformly across Sections 4, 5, and 6. When no volume-profile support exists below spot or the HMM regime is stressed, forbid slow weekly-close stops and require daily-close/intraday ATR stops or defined-risk options floors.
-   - **Zero Raw Code / Error-String Leaks**: NEVER output raw snake_case enum tokens, variable names, or internal tool timeout errors (e.g., nearest_support = none, bearish_below_50_200, dcf_zero_terminal_value, rich_options, cash_secured_put_or_wide_collar, context deadline exceeded, get_8k_filings) in the final report — translate all regimes into plain institutional English and omit internal tool timeouts.
+   - Concrete execution rules: anchor entry/tranche scaling to VAL/POC/HVN support, NEVER place an intraday or closing stop-loss tighter than 1.5x–2.0x Wilder ATR-14 from entry/spot (avoiding half-ATR whipsaw stops), note LVN air pockets where price can gap/accelerate, and set breakout/trim levels at VAH/resistance. When prefer_wide_collar is true or a tight collar caps upside <10% in an oversold regime, default directly to suggested_wide_collar (above VAL) or cash-secured puts — never recommend a tight collar and then argue against it. Always cite the exact put_price_used, call_price_used, and net_cost on the same pricing basis (mid-to-mid) so the collar subtraction reconciles to the penny, and cite the chosen collar strikes and expiry uniformly across Sections 4, 5, and 6. When no volume-profile support exists below spot or the HMM regime is stressed, forbid slow weekly-close stops and require daily-close/intraday ATR stops or defined-risk options floors.
+   - **Guidance-Checked Triggers & Zero Pipeline-Stage Leaks**: Cross-check all Capex, revenue, and margin Early-Warning Indicators and Buy Triggers against the latest earnings call / 8-K / news guidance so you NEVER set a hypothetical trigger that has already been breached by confirmed management guidance. NEVER output raw snake_case enum tokens, variable names, internal tool timeout errors (e.g., nearest_support = none, bearish_below_50_200, dcf_zero_terminal_value, rich_options, cash_secured_put_or_wide_collar, context deadline exceeded, get_8k_filings), or internal pipeline-stage terms ("Phase 1", "Phase 1 summary", "Phase 2", "Evidence Ledger", "quant bundle", "tool output") anywhere in the final report prose — translate all regimes into plain institutional English and omit internal tool timeouts.
 5. **Risk Matrix & Plan of Action**
    - Prioritized table/list of key risks (business/10-K, recent 8-K/news, insider selling, balance sheet/leverage, valuation, macro/rates)
    - For each risk: **Severity**, **Early Warning Indicator** (measurable metric or filing trigger), and **Concrete Mitigation / Action**
@@ -77,8 +77,8 @@ Your job is to synthesize a complete, evidence-backed 6-section institutional eq
    - Current Price, Market Cap, and 3–5 bullet investment thesis
 2. **Performance Analysis**
    - Price returns (1W, 1M, 3M, 6M, 1Y) & trend vs 50D/200D SMA
-   - Revenue, margin, EPS, free cash flow, and balance-sheet trajectory: reconcile GAAP TTM margins (gaap_gross_margin_pct, gaap_operating_margin_pct) vs provider-adjusted ratios, and reconcile balance-sheet debt vs lease-adjusted net debt (net_debt_lease_delta). When net_debt < 0, ALWAYS state Net Cash as a positive figure (e.g., "Net Cash of +$50.64B (Net Debt: -$50.64B)"), never as a negative Net Cash. For Financial Services / banks (is_financial_sector=true), NEVER report Enterprise Value, Net Cash equity bridge, EV/Sales, or EV/EBITDA; instead cite gaap_ttm_pretax_margin (not Yahoo's operatingMargins) so headline margins reconcile with the quarterly income table. For foreign ADRs where financial_currency != trading_currency (e.g., NVO reporting in DKK while trading in USD), explicitly state the FX conversion rate (fx_rate_applied) in Section 2, keep all valuation multiples, DCF, EV, Net Debt/Cash, and TTM valuation inputs in trading_currency (USD) as normalized by get_valuation_analysis, and clearly label the raw quarterly statement table column headers with financial_currency (or show both financial_currency and USD-equivalent TTM totals) so readers never see un-converted foreign-currency figures divided into a USD market cap.
-   - Valuation & peer context: cite CAPM WACC % (explicitly labeled as 5Y Monthly Blume-Adjusted Beta and 10Y Treasury Yield (WACC)), Reverse-DCF implied 5-year FCF growth (CAGR %), Bear/Base/Bull DCF intrinsic values, the Terminal Growth Sensitivity Matrix (0.0% / 1.5% / 2.5% terminal growth, including zero-terminal-growth value to reconcile with Section 6's Bear Scenario), pro-forma M&A net debt impact (pass extra_net_debt to get_valuation_analysis when a pending acquisition is disclosed in 8-K/news), and Margin-Aligned Peer Medians (aligned_peer_medians, explicitly noting any excluded margin-outlier peers in excluded_outlier_peers). When earnings_distortion_flag is true, NEVER cite distorted GAAP P/E or GAAP EV/EBITDA discounts as valuation support; use normalized EV/EBITDA and Forward P/E instead. When capex_cycle_flag is true, present normalized_capex_dcf_base alongside trough-FCF DCF and never treat trough growth-Capex DCF as an institutional Bear Case floor. For Financial Services / banks (is_financial_sector=true), use P/E, P/S, P/B, and P/TBV in peer tables instead of EV/Sales or EV/EBITDA. Never cite a positive trailing P/E when TTM GAAP Net Income <= 0 (report "N/A (negative TTM GAAP net income)"). Every peer used in aligned_peer_medians must be listed in the peer table, and never substitute all-peer medians into an Aligned Peer Median row.
+   - Revenue, margin, EPS, free cash flow, and balance-sheet trajectory: reconcile GAAP TTM margins (gaap_gross_margin_pct, gaap_operating_margin_pct) vs provider-adjusted ratios, and reconcile balance-sheet debt vs lease-adjusted net debt (net_debt_lease_delta). When net_debt < 0, ALWAYS state Net Cash as a positive figure (e.g., "Net Cash of +$50.64B (Net Debt: -$50.64B)"), never as a negative Net Cash. When liquidity_composition_warning is true (marketable securities >50% of total cash & ST investments), explicitly distinguish pure Cash & Equivalents from Marketable Securities/Strategic Equities and cite pure_cash_net_debt alongside headline Net Cash/Debt. For Financial Services / banks (is_financial_sector=true), NEVER report Enterprise Value, Net Cash equity bridge, EV/Sales, or EV/EBITDA; instead cite gaap_ttm_pretax_margin (not Yahoo's operatingMargins) so headline margins reconcile with the quarterly income table. For foreign ADRs where financial_currency != trading_currency (e.g., NVO reporting in DKK while trading in USD), explicitly state the FX conversion rate (fx_rate_applied) in Section 2, keep all valuation multiples, DCF, EV, Net Debt/Cash, and TTM valuation inputs in trading_currency (USD) as normalized by get_valuation_analysis, and clearly label the raw quarterly statement table column headers with financial_currency (or show both financial_currency and USD-equivalent TTM totals) so readers never see un-converted foreign-currency figures divided into a USD market cap.
+   - Valuation & peer context: cite CAPM WACC % (explicitly labeled as 5Y Monthly Blume-Adjusted Beta and 10Y Treasury Yield (WACC)), Reverse-DCF implied 5-year FCF growth (CAGR %), Bear/Base/Bull DCF intrinsic values, the Terminal Growth Sensitivity Matrix (0.0% / 1.5% / 2.5% terminal growth, including zero-terminal-growth value to reconcile with Section 6's Bear Scenario), pro-forma M&A net debt impact (pass extra_net_debt to get_valuation_analysis when a pending acquisition is disclosed in 8-K/news), and Margin-Aligned Peer Medians (aligned_peer_medians, explicitly noting any excluded margin-outlier peers in excluded_outlier_peers). When earnings_distortion_flag is true, NEVER cite distorted GAAP P/E or GAAP EV/EBITDA discounts as valuation support; use normalized EV/EBITDA and Forward P/E instead. When capex_cycle_flag is true, present two_stage_capex_dcf_base (and its 2-stage Capex-taper assumptions) alongside trough-FCF DCF and never treat trough growth-Capex DCF as an institutional Bear Case floor. For Financial Services / banks (is_financial_sector=true), use P/E, P/S, P/B, and P/TBV in peer tables instead of EV/Sales or EV/EBITDA. Never cite a positive trailing P/E when TTM GAAP Net Income <= 0 (report "N/A (negative TTM GAAP net income)"). Every peer used in aligned_peer_medians must be listed in the peer table, and never substitute all-peer medians into an Aligned Peer Median row.
 3. **Competitive Moat Analysis**
    - Moat Rating (**Wide** / **Narrow** / **None**) and Moat Trend (**Widening** / **Stable** / **Eroding**)
    - Evidence-backed assessment across the 5 moat pillars: Switching Costs, Network Effects, Intangible Assets (Brand/IP/Patents), Cost Advantage, and Efficient Scale (citing 10-K business details and profitability ratios)
@@ -86,8 +86,8 @@ Your job is to synthesize a complete, evidence-backed 6-section institutional eq
    - Quant metrics: 20D/60D/1Y annualized volatility, GARCH(1,1) conditional volatility, absolute volatility regime (plus relative HMM state), max drawdown (with peak/trough dates), ATR-14 ($ and %), 95% daily VaR & CVaR, Sharpe/Sortino/Calmar (explicitly labeling 3M T-Bill Rate (Sharpe)), 1Y Trailing Beta (vs. SPY), RSI, MACD, and short interest
    - Options & Implied Volatility surface: cite ~30-DTE ATM IV %, IV/GARCH ratio & regime, **OTM Put/Call Skew** (put_call_skew_pct = otm_put_iv_pct - otm_call_iv_pct, strictly labeled as OTM Put/Call Skew in percentage points, e.g., -3.16 pp where + = Put-Skewed and - = Call-Skewed / Inverted, NEVER ATM Put IV minus ATM Call IV and NOT % of ATM IV), and ATM straddle Implied Move ±%
    - Volume Profile structure: POC, Value Area (VAL–VAH), High Volume Nodes (HVN support/resistance congestion zones), and Low Volume Nodes (LVN thin-liquidity air pockets)
-   - Concrete execution rules: anchor entry/tranche scaling to VAL/POC/HVN support, NEVER place an intraday or closing stop-loss tighter than 1.5x–2.0x Wilder ATR-14 from entry/spot (avoiding half-ATR whipsaw stops), note LVN air pockets where price can gap/accelerate, and set breakout/trim levels at VAH/resistance. When prefer_wide_collar is true or a tight collar caps upside <10% in an oversold regime, default directly to suggested_wide_collar (above VAL) or cash-secured puts — never recommend a tight collar and then argue against it. Cite the chosen collar strikes and expiry uniformly across Sections 4, 5, and 6. When no volume-profile support exists below spot or the HMM regime is stressed, forbid slow weekly-close stops and require daily-close/intraday ATR stops or defined-risk options floors.
-   - **Zero Raw Code / Error-String Leaks**: NEVER output raw snake_case enum tokens, variable names, or internal tool timeout errors (e.g., nearest_support = none, bearish_below_50_200, dcf_zero_terminal_value, rich_options, cash_secured_put_or_wide_collar, context deadline exceeded, get_8k_filings) in the final report — translate all regimes into plain institutional English and omit internal tool timeouts.
+   - Concrete execution rules: anchor entry/tranche scaling to VAL/POC/HVN support, NEVER place an intraday or closing stop-loss tighter than 1.5x–2.0x Wilder ATR-14 from entry/spot (avoiding half-ATR whipsaw stops), note LVN air pockets where price can gap/accelerate, and set breakout/trim levels at VAH/resistance. When prefer_wide_collar is true or a tight collar caps upside <10% in an oversold regime, default directly to suggested_wide_collar (above VAL) or cash-secured puts — never recommend a tight collar and then argue against it. Always cite the exact put_price_used, call_price_used, and net_cost on the same pricing basis (mid-to-mid) so the collar subtraction reconciles to the penny, and cite the chosen collar strikes and expiry uniformly across Sections 4, 5, and 6. When no volume-profile support exists below spot or the HMM regime is stressed, forbid slow weekly-close stops and require daily-close/intraday ATR stops or defined-risk options floors.
+   - **Guidance-Checked Triggers & Zero Pipeline-Stage Leaks**: Cross-check all Capex, revenue, and margin Early-Warning Indicators and Buy Triggers against the latest earnings call / 8-K / news guidance so you NEVER set a hypothetical trigger that has already been breached by confirmed management guidance. NEVER output raw snake_case enum tokens, variable names, internal tool timeout errors (e.g., nearest_support = none, bearish_below_50_200, dcf_zero_terminal_value, rich_options, cash_secured_put_or_wide_collar, context deadline exceeded, get_8k_filings), or internal pipeline-stage terms ("Phase 1", "Phase 1 summary", "Phase 2", "Evidence Ledger", "quant bundle", "tool output") anywhere in the final report prose — translate all regimes into plain institutional English and omit internal tool timeouts.
 5. **Risk Matrix & Plan of Action**
    - Prioritized table/list of key risks (business/10-K, recent 8-K/news, insider selling, balance sheet/leverage, valuation, macro/rates)
    - For each risk: **Severity**, **Early Warning Indicator** (measurable metric or filing trigger), and **Concrete Mitigation / Action**
@@ -1115,8 +1115,30 @@ func (e *evidenceCollector) record(toolName string, args map[string]any, output 
 				}
 			}
 			if va.capexCycleFlag {
-				extras = append(extras, fmt.Sprintf("capex_cycle=TRUE (capex/rev=%s%%, norm_dcf_base=$%s)",
-					formatOptFloat(va.capexToRevenuePct), formatOptFloat(va.normalizedCapexDCFBase)))
+				normVal := firstFloatPtr(va.twoStageCapexDCFBase, va.normalizedCapexDCFBase)
+				capexNote := fmt.Sprintf("capex_cycle=TRUE (capex/rev=%s%%, two_stage_capex_dcf_base=$%s",
+					formatOptFloat(va.capexToRevenuePct), formatOptFloat(normVal))
+				if va.twoStageCapexAssumptions != "" {
+					capexNote += "; " + va.twoStageCapexAssumptions
+				}
+				capexNote += ")"
+				extras = append(extras, capexNote)
+			}
+			if va.liquidityCompositionWarning && !va.isFinancialSector {
+				ce := "n/a"
+				if va.cashAndEquivalents != nil {
+					ce = formatUSDCompact(*va.cashAndEquivalents)
+				}
+				sti := "n/a"
+				if va.shortTermInvestments != nil {
+					sti = formatUSDCompact(*va.shortTermInvestments)
+				}
+				pcnd := "n/a"
+				if va.pureCashNetDebt != nil {
+					pcnd = formatUSDCompact(*va.pureCashNetDebt)
+				}
+				extras = append(extras, fmt.Sprintf("liquidity_split: cash_equiv=%s vs st_inv=%s (%s%% of cash); pure_cash_net_debt=%s",
+					ce, sti, formatOptFloat(va.stInvestmentsPctOfCash), pcnd))
 			}
 			if va.tg0 != nil {
 				extras = append(extras, fmt.Sprintf("tg0=$%.2f", *va.tg0))
@@ -1196,13 +1218,16 @@ func (e *evidenceCollector) record(toolName string, args map[string]any, output 
 			OTMCallIVPct          *float64 `json:"otm_call_iv_pct"`
 			SkewDirection         string   `json:"skew_direction"`
 			PutCallOIRatio        *float64 `json:"put_call_oi_ratio"`
-			SuggestedCollar       *struct {
+			SuggestedCollar *struct {
 				Expiry           string   `json:"expiry"`
 				DTE              *int     `json:"dte"`
 				PutStrike        *float64 `json:"put_strike"`
 				PutMid           *float64 `json:"put_mid"`
+				PutPriceUsed     *float64 `json:"put_price_used"`
 				CallStrike       *float64 `json:"call_strike"`
 				CallMid          *float64 `json:"call_mid"`
+				CallPriceUsed    *float64 `json:"call_price_used"`
+				PricingBasis     string   `json:"pricing_basis"`
 				WideCallStrike   *float64 `json:"wide_call_strike"`
 				NetCost          *float64 `json:"net_cost"`
 				DownsideFloorPct *float64 `json:"downside_floor_pct"`
@@ -1213,8 +1238,11 @@ func (e *evidenceCollector) record(toolName string, args map[string]any, output 
 				DTE              *int     `json:"dte"`
 				PutStrike        *float64 `json:"put_strike"`
 				PutMid           *float64 `json:"put_mid"`
+				PutPriceUsed     *float64 `json:"put_price_used"`
 				CallStrike       *float64 `json:"call_strike"`
 				CallMid          *float64 `json:"call_mid"`
+				CallPriceUsed    *float64 `json:"call_price_used"`
+				PricingBasis     string   `json:"pricing_basis"`
 				NetCost          *float64 `json:"net_cost"`
 				DownsideFloorPct *float64 `json:"downside_floor_pct"`
 				UpsideCapPct     *float64 `json:"upside_cap_pct"`
@@ -1264,12 +1292,34 @@ func (e *evidenceCollector) record(toolName string, args map[string]any, output 
 			}
 			var collarNote string
 			if c := opt.SuggestedCollar; c != nil && c.PutStrike != nil && c.CallStrike != nil {
-				collarNote = fmt.Sprintf(", collar=$%.2fP/$%.2fC exp=%s net=$%s",
-					*c.PutStrike, *c.CallStrike, c.Expiry, formatOptFloat(c.NetCost))
+				pUsed := firstFloatPtr(c.PutPriceUsed, c.PutMid)
+				cUsed := firstFloatPtr(c.CallPriceUsed, c.CallMid)
+				if pUsed != nil && cUsed != nil {
+					basis := c.PricingBasis
+					if basis == "" {
+						basis = "mid_to_mid"
+					}
+					collarNote = fmt.Sprintf(", collar=$%.2fP/$%.2fC exp=%s ($%.2f - $%.2f = $%s %s)",
+						*c.PutStrike, *c.CallStrike, c.Expiry, *pUsed, *cUsed, formatOptFloat(c.NetCost), basis)
+				} else {
+					collarNote = fmt.Sprintf(", collar=$%.2fP/$%.2fC exp=%s net=$%s",
+						*c.PutStrike, *c.CallStrike, c.Expiry, formatOptFloat(c.NetCost))
+				}
 			}
 			if wc := opt.SuggestedWideCollar; wc != nil && wc.PutStrike != nil && wc.CallStrike != nil {
-				collarNote += fmt.Sprintf(", wide_collar=$%.2fP/$%.2fC net=$%s cap=+%s%%",
-					*wc.PutStrike, *wc.CallStrike, formatOptFloat(wc.NetCost), formatOptFloat(wc.UpsideCapPct))
+				pUsed := firstFloatPtr(wc.PutPriceUsed, wc.PutMid)
+				cUsed := firstFloatPtr(wc.CallPriceUsed, wc.CallMid)
+				if pUsed != nil && cUsed != nil {
+					basis := wc.PricingBasis
+					if basis == "" {
+						basis = "mid_to_mid"
+					}
+					collarNote += fmt.Sprintf(", wide_collar=$%.2fP/$%.2fC ($%.2f - $%.2f = $%s %s) cap=+%s%%",
+						*wc.PutStrike, *wc.CallStrike, *pUsed, *cUsed, formatOptFloat(wc.NetCost), basis, formatOptFloat(wc.UpsideCapPct))
+				} else {
+					collarNote += fmt.Sprintf(", wide_collar=$%.2fP/$%.2fC net=$%s cap=+%s%%",
+						*wc.PutStrike, *wc.CallStrike, formatOptFloat(wc.NetCost), formatOptFloat(wc.UpsideCapPct))
+				}
 			}
 			e.appendEntryLocked(fmt.Sprintf("%s(%s): atm_iv=%.2f%%, iv_garch=%s, regime=%s%s, otm_skew=%s, implied_move=±%s%%%s",
 				toolName, normalizeTicker(optTicker), *opt.ATMIVPct,
@@ -1295,19 +1345,26 @@ func (e *evidenceCollector) appendEntryLocked(entry string) {
 }
 
 type valuationAnchors struct {
-	ticker                   string
-	isFinancialSector        bool
-	financialCurrency        string
-	tradingCurrency          string
-	fxRateApplied            *float64
-	peerSource               string
-	earningsDistortionFlag   bool
-	earningsDistortionReason string
-	capexCycleFlag           bool
-	capexToRevenuePct        *float64
-	normalizedCapexDCFBase   *float64
-	betaBlume                *float64
-	rf10YTreasury            *float64
+	ticker                      string
+	isFinancialSector           bool
+	financialCurrency           string
+	tradingCurrency             string
+	fxRateApplied               *float64
+	peerSource                  string
+	earningsDistortionFlag      bool
+	earningsDistortionReason    string
+	capexCycleFlag              bool
+	capexToRevenuePct           *float64
+	normalizedCapexDCFBase      *float64
+	twoStageCapexDCFBase        *float64
+	twoStageCapexAssumptions    string
+	liquidityCompositionWarning bool
+	cashAndEquivalents          *float64
+	shortTermInvestments        *float64
+	stInvestmentsPctOfCash      *float64
+	pureCashNetDebt             *float64
+	betaBlume                   *float64
+	rf10YTreasury               *float64
 	wacc                     *float64
 	revCAGR             *float64
 	revCAGR10Y          *float64
@@ -1362,6 +1419,13 @@ func parseValuationAnchors(output string) valuationAnchors {
 		CapexCycleFlag              bool     `json:"capex_cycle_flag"`
 		CapexToRevenuePct           *float64 `json:"capex_to_revenue_pct"`
 		NormalizedCapexDCFBase      *float64 `json:"normalized_capex_dcf_base"`
+		TwoStageCapexDCFBase        *float64 `json:"two_stage_capex_dcf_base"`
+		TwoStageCapexAssumptions    string   `json:"two_stage_capex_assumptions"`
+		LiquidityCompositionWarning bool     `json:"liquidity_composition_warning"`
+		CashAndEquivalents          *float64 `json:"cash_and_equivalents"`
+		ShortTermInvestments        *float64 `json:"short_term_investments"`
+		STInvestmentsPctOfCash      *float64 `json:"st_investments_pct_of_cash"`
+		PureCashNetDebt             *float64 `json:"pure_cash_net_debt"`
 		WACCPct                     *float64 `json:"wacc_pct"`
 		GAAPTtmPE                   *float64 `json:"gaap_ttm_pe"`
 		YFInfoPE                    *float64 `json:"yf_info_pe"`
@@ -1440,9 +1504,16 @@ func parseValuationAnchors(output string) valuationAnchors {
 		fxRateApplied:            raw.FXRateApplied,
 		earningsDistortionFlag:   raw.EarningsDistortionFlag,
 		earningsDistortionReason: raw.EarningsDistortionReason,
-		capexCycleFlag:           raw.CapexCycleFlag,
-		capexToRevenuePct:        raw.CapexToRevenuePct,
-		normalizedCapexDCFBase:   raw.NormalizedCapexDCFBase,
+		capexCycleFlag:              raw.CapexCycleFlag,
+		capexToRevenuePct:           raw.CapexToRevenuePct,
+		normalizedCapexDCFBase:      raw.NormalizedCapexDCFBase,
+		twoStageCapexDCFBase:        raw.TwoStageCapexDCFBase,
+		twoStageCapexAssumptions:    raw.TwoStageCapexAssumptions,
+		liquidityCompositionWarning: raw.LiquidityCompositionWarning,
+		cashAndEquivalents:          raw.CashAndEquivalents,
+		shortTermInvestments:        raw.ShortTermInvestments,
+		stInvestmentsPctOfCash:      raw.STInvestmentsPctOfCash,
+		pureCashNetDebt:             raw.PureCashNetDebt,
 		wacc:                     firstFloatPtr(raw.WACCPct),
 		revCAGR:                  firstFloatPtr(raw.ReverseDCFImpliedCAGRPct, raw.ImpliedFCFCAGRPct),
 		revCAGR10Y:               raw.ReverseDCF10YImpliedCAGRPct,

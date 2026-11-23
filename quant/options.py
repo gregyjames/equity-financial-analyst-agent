@@ -135,15 +135,30 @@ def analyze_option_chain_df(
             )
         call_strike = float(best_call_row["strike"])
 
-        net_cost = (best_put_mid - best_call_mid) if (best_put_mid is not None and best_call_mid is not None) else None
+        put_price_used = round_opt(best_put_mid, 2)
+        call_price_used = round_opt(best_call_mid, 2)
+        net_cost = round(float(put_price_used) - float(call_price_used), 2) if (put_price_used is not None and call_price_used is not None) else None
+
+        raw_put_ask = best_put_row.get("ask")
+        put_ask = round_opt(float(raw_put_ask), 2) if (raw_put_ask is not None and math.isfinite(float(raw_put_ask)) and float(raw_put_ask) > 0.0) else None
+        raw_call_bid = best_call_row.get("bid")
+        call_bid = round_opt(float(raw_call_bid), 2) if (raw_call_bid is not None and math.isfinite(float(raw_call_bid)) and float(raw_call_bid) > 0.0) else None
+        natural_net_cost = round(float(put_ask) - float(call_bid), 2) if (put_ask is not None and call_bid is not None) else None
+
         collar_raw: dict[str, Any] = {
             "expiry": expiry,
             "dte": int(dte),
             "put_strike": round_opt(put_strike, 2),
-            "put_mid": round_opt(best_put_mid, 2),
+            "put_mid": put_price_used,
+            "put_price_used": put_price_used,
             "call_strike": round_opt(call_strike, 2),
-            "call_mid": round_opt(best_call_mid, 2),
-            "net_cost": round_opt(net_cost, 2),
+            "call_mid": call_price_used,
+            "call_price_used": call_price_used,
+            "pricing_basis": "mid_to_mid" if net_cost is not None else None,
+            "net_cost": net_cost,
+            "put_ask": put_ask,
+            "call_bid": call_bid,
+            "natural_net_cost": natural_net_cost,
             "downside_floor_pct": round_opt((put_strike - spot) / spot * 100.0, 2),
             "upside_cap_pct": round_opt((call_strike - spot) / spot * 100.0, 2),
         }
@@ -176,17 +191,26 @@ def analyze_option_chain_df(
                 raw_bid = wide_row.get("bid")
                 w_bid = float(raw_bid) if (raw_bid is not None and math.isfinite(float(raw_bid)) and float(raw_bid) > 0.0) else None
                 w_mid = _mid_price(wide_row)
-                w_credit = w_mid if w_mid is not None else w_bid
-                p_mid = suggested_collar.get("put_mid")
-                w_net_cost = (float(p_mid) - float(w_credit)) if (p_mid is not None and w_credit is not None) else None
+                w_call_used = round_opt(w_mid if w_mid is not None else w_bid, 2)
+                p_used = suggested_collar.get("put_price_used") or suggested_collar.get("put_mid")
+                w_net_cost = round(float(p_used) - float(w_call_used), 2) if (p_used is not None and w_call_used is not None) else None
+                w_put_ask = suggested_collar.get("put_ask")
+                w_call_bid_r = round_opt(w_bid, 2)
+                w_nat_net = round(float(w_put_ask) - float(w_call_bid_r), 2) if (w_put_ask is not None and w_call_bid_r is not None) else None
                 wide_raw: dict[str, Any] = {
                     "expiry": expiry,
                     "dte": int(dte),
                     "put_strike": suggested_collar.get("put_strike"),
-                    "put_mid": p_mid,
+                    "put_mid": p_used,
+                    "put_price_used": p_used,
                     "wide_call_strike": round_opt(w_strike, 2),
                     "wide_call_bid": round_opt(w_bid if w_bid is not None else w_mid, 2),
-                    "net_cost": round_opt(w_net_cost, 2),
+                    "call_price_used": w_call_used,
+                    "pricing_basis": "mid_to_mid" if w_net_cost is not None else None,
+                    "net_cost": w_net_cost,
+                    "put_ask": w_put_ask,
+                    "call_bid": w_call_bid_r,
+                    "natural_net_cost": w_nat_net,
                     "downside_floor_pct": suggested_collar.get("downside_floor_pct"),
                     "upside_cap_pct": round_opt((w_strike - spot) / spot * 100.0, 2),
                 }

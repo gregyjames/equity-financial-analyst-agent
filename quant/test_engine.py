@@ -1270,6 +1270,126 @@ def test_googl_dedup_distortion_capex_pfcf_cap_and_wide_collar(monkeypatch):
     assert opt["suggested_wide_collar"]["wide_call_strike"] == 114.0
     assert opt["suggested_wide_collar"]["upside_cap_pct"] == 14.0
     assert opt["suggested_wide_collar"]["wide_call_bid"] == 0.5
+    # Exact penny-accurate collar math
+    sc = opt["suggested_collar"]
+    swc = opt["suggested_wide_collar"]
+    assert sc["pricing_basis"] == "mid_to_mid"
+    assert round(sc["put_price_used"] - sc["call_price_used"], 2) == sc["net_cost"]
+    assert swc["pricing_basis"] == "mid_to_mid"
+    assert round(swc["put_price_used"] - swc["call_price_used"], 2) == swc["net_cost"]
+
+
+def test_googl_r2_website_preferred_filter_two_stage_capex_liquidity_split_and_collar_math(monkeypatch):
+    import pandas as pd
+    import valuation
+    from options import analyze_option_chain_df
+
+    class _FakeGOOGL2:
+        quarterly_income_stmt = pd.DataFrame(
+            {
+                "2026-09-30": [100_000.0, 60_000.0, 30_000.0, 40_000.0, 45_000.0, 100.0],
+                "2026-06-30": [100_000.0, 60_000.0, 30_000.0, 40_000.0, 45_000.0, 100.0],
+                "2026-03-31": [100_000.0, 60_000.0, 30_000.0, 40_000.0, 45_000.0, 100.0],
+                "2025-12-31": [100_000.0, 60_000.0, 30_000.0, 40_000.0, 45_000.0, 100.0],
+            },
+            index=["Total Revenue", "Gross Profit", "Operating Income", "Net Income", "EBITDA", "Interest Expense"],
+        )
+        # Rev=400k, OCF=140k (35% margin), CapEx=100k (25% rev), FCF=40k (< 0.50 * 120k)
+        quarterly_cashflow = pd.DataFrame(
+            {
+                "2026-09-30": [35_000.0, -25_000.0],
+                "2026-06-30": [35_000.0, -25_000.0],
+                "2026-03-31": [35_000.0, -25_000.0],
+                "2025-12-31": [35_000.0, -25_000.0],
+            },
+            index=["Operating Cash Flow", "Capital Expenditure"],
+        )
+        # Pure Cash = 30k vs Total Cash & ST Inv = 100k (70% ST investments > 50% -> warning!)
+        quarterly_balance_sheet = pd.DataFrame(
+            {"2026-09-30": [40_000.0, 30_000.0]},
+            index=["Total Debt", "Cash And Cash Equivalents"],
+        )
+        info = {
+            "shortName": "Alphabet Inc.",
+            "website": "https://abc.xyz",
+            "sector": "Communication Services",
+            "industry": "Internet Content & Information",
+            "currentPrice": 200.0,
+            "marketCap": 2_400_000.0,
+            "enterpriseValue": 2_340_000.0,
+            "enterpriseToEbitda": 18.0,
+            "totalDebt": 40_000.0,
+            "totalCash": 100_000.0,
+            "sharesOutstanding": 12_000.0,
+            "beta": 1.05,
+            "revenueGrowth": 0.12,
+            "grossMargins": 0.60,
+        }
+
+    class _FakePeer:
+        def __init__(self, info: dict):
+            self.info = info
+
+    # GOOGM has no cik and a distinct shortName, but shares website https://abc.xyz AND has "Mandatory Convertible Preferred"
+    peers_map = {
+        "GOOGM": _FakePeer({"shortName": "GOOGM Series A Mandatory Convertible", "website": "https://www.abc.xyz/ir", "quoteType": "EQUITY", "trailingPE": 25.0, "grossMargins": 0.60}),
+        "GOOGP": _FakePeer({"shortName": "Some Preferred", "quoteType": "PREFERRED", "trailingPE": 10.0, "grossMargins": 0.60}),
+        "META": _FakePeer({"shortName": "Meta Platforms, Inc.", "website": "https://meta.com", "quoteType": "EQUITY", "trailingPE": 24.0, "grossMargins": 0.82}),  # +22pp -> aligned under +-25pp!
+        "MSFT": _FakePeer({"shortName": "Microsoft Corp", "website": "https://microsoft.com", "quoteType": "EQUITY", "trailingPE": 30.0, "grossMargins": 0.69}),
+        "AMZN": _FakePeer({"shortName": "Amazon.com, Inc.", "website": "https://amazon.com", "quoteType": "EQUITY", "trailingPE": 32.0, "grossMargins": 0.49}),
+        "NFLX": _FakePeer({"shortName": "Netflix, Inc.", "website": "https://netflix.com", "quoteType": "EQUITY", "trailingPE": 35.0, "grossMargins": 0.45}),
+        "DIS": _FakePeer({"shortName": "Walt Disney", "website": "https://thewaltdisneycompany.com", "quoteType": "EQUITY", "trailingPE": 20.0, "grossMargins": 0.36}),
+    }
+
+    monkeypatch.setattr(valuation.yf, "Industry", lambda _k: (_ for _ in ()).throw(RuntimeError("offline")))
+    monkeypatch.setattr(
+        valuation,
+        "get_yf_ticker",
+        lambda sym: _FakeGOOGL2() if sym == "GOOGL_R2" else peers_map[sym],
+    )
+
+    res = valuation.compute_valuation("GOOGL_R2", peers=["GOOGM", "GOOGP", "META"], risk_free_rate_pct=4.5)
+
+    # 1. Website + preferred filter dropped GOOGM & GOOGP; META stayed in aligned_peers!
+    pm = res["peer_multiples"]
+    peer_syms = [p["ticker"] for p in pm["peers"]]
+    assert "GOOGM" not in peer_syms
+    assert "GOOGP" not in peer_syms
+    assert "META" in pm["aligned_peers"]
+
+    # 2. 2-Stage Capex-taper DCF realistic & much lower than instant Year-1 12%-Capex jump
+    assert res["capex_cycle_flag"] is True
+    assert res["two_stage_capex_dcf_base"] == res["normalized_capex_dcf_base"]
+    assert "Y1-2 elevated Capex" in res["two_stage_capex_assumptions"]
+    # Old Year-1 12% jump would give ~92k FCFF -> much higher than 2-stage taper; verify realistic range
+    old_instant_jump_fcff = 140_000.0 - 0.12 * 400_000.0 + 400.0 * 0.79
+    old_instant_ps = valuation._dcf_per_share(old_instant_jump_fcff, 12_000.0, -60_000.0, res["wacc"]["wacc_pct"], 12.0)
+    assert res["dcf"]["dcf_base_value"] < res["two_stage_capex_dcf_base"] < old_instant_ps
+
+    # 3. Cash vs. Marketable Securities split
+    assert res["liquidity_composition_warning"] is True
+    assert res["cash_and_equivalents"] == 30_000.0
+    assert res["short_term_investments"] == 70_000.0
+    assert res["st_investments_pct_of_cash"] == 70.0
+    assert res["pure_cash_net_debt"] == 10_000.0
+
+    # 4. Exact penny-accurate collar math with odd-cent mids
+    calls = pd.DataFrame([
+        {"strike": 100.0, "impliedVolatility": 0.30, "bid": 3.80, "ask": 4.20, "openInterest": 500},
+        {"strike": 106.0, "impliedVolatility": 0.31, "bid": 2.35, "ask": 2.45, "openInterest": 400},
+        {"strike": 115.0, "impliedVolatility": 0.32, "bid": 1.15, "ask": 1.25, "openInterest": 300},
+    ])
+    puts = pd.DataFrame([
+        {"strike": 90.0, "impliedVolatility": 0.33, "bid": 5.95, "ask": 6.11, "openInterest": 400},  # mid = 6.03
+        {"strike": 100.0, "impliedVolatility": 0.30, "bid": 3.50, "ask": 3.90, "openInterest": 500},
+    ])
+    opt = analyze_option_chain_df(calls, puts, spot=100.0, expiry="2026-12-18", dte=28, garch_vol_pct=30.0)
+    sc = opt["suggested_collar"]
+    swc = opt["suggested_wide_collar"]
+    assert sc["put_price_used"] == 6.03 and sc["call_price_used"] == 2.40 and sc["net_cost"] == 3.63
+    assert sc["natural_net_cost"] == round(6.11 - 2.35, 2)
+    assert swc["put_price_used"] == 6.03 and swc["call_price_used"] == 1.20 and swc["net_cost"] == 4.83
+    assert swc["natural_net_cost"] == round(6.11 - 1.15, 2)
 
 
 def test_serve_ndjson_persistent_worker_and_error_recovery():

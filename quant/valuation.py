@@ -41,7 +41,7 @@ _STATIC_USD_PER_UNIT: dict[str, float] = {
 _INDUSTRY_PEER_RULES: list[tuple[tuple[str, ...], list[str]]] = [
     (("drug-manufacturers", "pharma", "biotech", "biotechnology", "healthcare"), ["LLY", "MRK", "ABBV", "PFE", "JNJ", "AMGN", "GILD"]),
     (("semiconductor", "chip"), ["NVDA", "AVGO", "AMD", "AMAT", "LRCX", "KLAC", "TSM"]),
-    (("communication services", "internet content", "telecom", "media"), ["GOOGL", "META", "NFLX", "DIS", "TMUS"]),
+    (("communication services", "internet content", "internet-content-information", "telecom", "media"), ["META", "MSFT", "AMZN", "NFLX", "DIS"]),
     (("software", "internet", "cloud", "information technology", "technology"), ["MSFT", "ORCL", "CRM", "GOOGL", "META", "ADBE"]),
     (("auto", "vehicle", "automotive"), ["TSLA", "GM", "F", "TM", "RIVN"]),
     (("bank", "financial", "insurance", "capital markets", "credit"), ["JPM", "BAC", "WFC", "C", "GS", "MS"]),
@@ -564,8 +564,41 @@ _ISSUER_SUFFIXES = {
     "inc", "incorporated", "corp", "corporation", "holdings", "holding", "group",
     "co", "company", "ltd", "limited", "plc", "nv", "sa", "se", "ag", "ab", "asa",
     "kk", "spa", "oyj", "class", "cl", "series", "ser", "common", "stock",
-    "ordinary", "shares", "adr", "ads", "a", "b", "c",
+    "ordinary", "shares", "adr", "ads", "a", "b", "c", "mandatory", "convertible", "preferred",
 }
+
+_NON_EQUITY_KEYWORDS = (
+    "preferred", "convertible", "depositary", "mandatory", "series ", "notes", "debenture", "warrant",
+)
+
+
+def _is_non_equity_or_preferred(info: dict[str, Any]) -> bool:
+    qt = str(info.get("quoteType") or "").strip().upper()
+    if qt and qt != "EQUITY":
+        return True
+    name = " ".join([str(info.get("shortName") or ""), str(info.get("longName") or "")]).lower()
+    return any(kw in name for kw in _NON_EQUITY_KEYWORDS)
+
+
+def _normalize_domain(url: Any) -> str:
+    raw = str(url or "").strip().lower()
+    if not raw:
+        return ""
+    for prefix in ("https://", "http://"):
+        if raw.startswith(prefix):
+            raw = raw[len(prefix):]
+    raw = raw.split("/", 1)[0].split(":", 1)[0].strip()
+    if raw.startswith("www."):
+        raw = raw[4:]
+    return raw
+
+
+def _normalize_phone_zip(info: dict[str, Any]) -> str:
+    phone_digits = "".join(ch for ch in str(info.get("phone") or "") if ch.isdigit())
+    zip_clean = str(info.get("zip") or "").strip().lower().replace(" ", "")
+    if phone_digits and zip_clean:
+        return f"{phone_digits}|{zip_clean}"
+    return ""
 
 
 def _normalize_issuer_name(info: dict[str, Any]) -> str:
@@ -579,9 +612,10 @@ def _normalize_issuer_name(info: dict[str, Any]) -> str:
     return " ".join(tokens)
 
 
-def _issuer_identity(info: dict[str, Any]) -> tuple[str | None, str]:
+def _issuer_identity(info: dict[str, Any]) -> tuple[str | None, str, set[str], str]:
     cik = str(info.get("cik") or "").strip()
-    return (cik or None, _normalize_issuer_name(info))
+    domains = {d for d in (_normalize_domain(info.get("website")), _normalize_domain(info.get("irWebsite"))) if d}
+    return (cik or None, _normalize_issuer_name(info), domains, _normalize_phone_zip(info))
 
 
 def fetch_peer_multiples(
@@ -633,11 +667,16 @@ def fetch_peer_multiples(
 
     seen_ciks: set[str] = set()
     seen_names: set[str] = set()
-    t_cik, t_name = _issuer_identity(target_info)
+    seen_domains: set[str] = set()
+    seen_phone_zips: set[str] = set()
+    t_cik, t_name, t_domains, t_pz = _issuer_identity(target_info)
     if t_cik:
         seen_ciks.add(t_cik)
     if t_name:
         seen_names.add(t_name)
+    seen_domains.update(t_domains)
+    if t_pz:
+        seen_phone_zips.add(t_pz)
 
     peer_rows: list[dict[str, Any]] = []
     excluded_outlier_peers: list[str] = []
@@ -645,16 +684,26 @@ def fetch_peer_multiples(
     def _try_add_peer(sym: str) -> None:
         try:
             p_info = get_yf_ticker(sym).info or {}
-            p_cik, p_name = _issuer_identity(p_info)
-            if (p_cik and p_cik in seen_ciks) or (p_name and p_name in seen_names):
+            if _is_non_equity_or_preferred(p_info):
+                return
+            p_cik, p_name, p_domains, p_pz = _issuer_identity(p_info)
+            if (
+                (p_cik and p_cik in seen_ciks)
+                or (p_name and p_name in seen_names)
+                or bool(p_domains & seen_domains)
+                or (p_pz and p_pz in seen_phone_zips)
+            ):
                 return
             if p_cik:
                 seen_ciks.add(p_cik)
             if p_name:
                 seen_names.add(p_name)
+            seen_domains.update(p_domains)
+            if p_pz:
+                seen_phone_zips.add(p_pz)
             row = _extract_peer_row(sym, p_info)
             p_gm = row.get("gross_margin_pct")
-            aligned = True if (t_gm is None or p_gm is None or abs(float(p_gm) - float(t_gm)) <= 20.0) else False
+            aligned = True if (t_gm is None or p_gm is None or abs(float(p_gm) - float(t_gm)) <= 25.0) else False
             row["margin_aligned"] = aligned
             if not aligned:
                 excluded_outlier_peers.append(sym)
@@ -674,6 +723,16 @@ def fetch_peer_multiples(
                 continue
             seen.add(fb_sym)
             _try_add_peer(fb_sym)
+
+    # Fallback to +-30pp gross-margin band if < 3 peers align at +-25pp
+    if t_gm is not None and len([r for r in peer_rows if r.get("margin_aligned", True)]) < 3:
+        excluded_outlier_peers = []
+        for row in peer_rows:
+            p_gm = row.get("gross_margin_pct")
+            aligned = True if (p_gm is None or abs(float(p_gm) - float(t_gm)) <= 30.0) else False
+            row["margin_aligned"] = aligned
+            if not aligned:
+                excluded_outlier_peers.append(row["ticker"])
 
     metric_keys = [
         "pe", "forward_pe", "ev_to_ebitda", "ev_to_sales",
@@ -923,6 +982,18 @@ def compute_valuation(
 
     tbv = _scale(_sum_ttm_row(bs_df, ["Tangible Book Value"], max_quarters=1))
     st_eq = _scale(_sum_ttm_row(bs_df, ["Stockholders Equity", "Common Stock Equity"], max_quarters=1))
+    cash_and_equivalents = _scale(_sum_ttm_row(bs_df, ["Cash And Cash Equivalents"], max_quarters=1))
+
+    liquidity_composition_warning = False
+    short_term_investments: float | None = None
+    st_investments_pct_of_cash: float | None = None
+    pure_cash_net_debt: float | None = None
+    if not is_financial_sector and cash_and_equivalents is not None and total_cash > 0.0:
+        short_term_investments = max(0.0, total_cash - cash_and_equivalents)
+        st_investments_pct_of_cash = round(short_term_investments / total_cash * 100.0, 1)
+        pure_cash_net_debt = round(total_debt - cash_and_equivalents, 2)
+        if short_term_investments / total_cash > 0.50:
+            liquidity_composition_warning = True
 
     gaap_ttm_op_inc = inc_margins["gaap_ttm_operating_income"]
     gaap_ttm_rev = inc_margins["gaap_ttm_revenue"]
@@ -967,7 +1038,9 @@ def compute_valuation(
     ttm_ocf = cf_ttm["ttm_operating_cashflow"]
     capex_to_revenue_pct: float | None = None
     normalized_mid_cycle_fcff: float | None = None
+    two_stage_capex_dcf_base: float | None = None
     normalized_capex_dcf_base: float | None = None
+    two_stage_capex_assumptions: str | None = None
     if (
         gaap_ttm_rev is not None
         and float(gaap_ttm_rev) > 0.0
@@ -980,20 +1053,42 @@ def compute_valuation(
     ):
         capex_cycle_flag = True
         capex_to_revenue_pct = round_opt(float(ttm_capex) / float(gaap_ttm_rev) * 100.0, 2)
-        if ttm_ocf is not None and fcff_ttm is not None:
-            cand_fcff = float(ttm_ocf) - (0.12 * float(gaap_ttm_rev)) + abs(ttm_interest) * (1.0 - tax_rate)
-            if cand_fcff > float(fcff_ttm):
-                normalized_mid_cycle_fcff = cand_fcff
-                if shares and float(shares) > 0.0:
-                    normalized_capex_dcf_base = _dcf_per_share(
-                        cand_fcff,
-                        float(shares),
-                        net_debt_used,
-                        wacc_pct,
-                        fcf_growth_pct,
-                        terminal_growth_pct=2.5,
-                        years=5,
-                    )
+        if ttm_ocf is not None and fcff_ttm is not None and shares and float(shares) > 0.0:
+            ocf_margin = float(ttm_ocf) / float(gaap_ttm_rev)
+            curr_capex_pct = float(ttm_capex) / float(gaap_ttm_rev)
+            steady_capex_pct = min(curr_capex_pct, 0.18)
+            y2_capex_pct = (curr_capex_pct + steady_capex_pct) / 2.0
+            g1 = fcf_growth_pct / 100.0
+            g2 = g1 * 0.80
+            tg = 0.025
+            w = max(tg + 0.0025, wacc_pct / 100.0)
+            interest_at = abs(ttm_interest) * (1.0 - tax_rate)
+
+            rev_t = float(gaap_ttm_rev)
+            pv_fcff = 0.0
+            fcff_y5 = float(fcff_ttm)
+            for yr in range(1, 6):
+                if yr <= 2:
+                    rev_t *= 1.0 + g1
+                    c_pct = curr_capex_pct if yr == 1 else y2_capex_pct
+                else:
+                    rev_t *= 1.0 + g2
+                    c_pct = min(curr_capex_pct, y2_capex_pct - (y2_capex_pct - steady_capex_pct) * ((yr - 2) / 3.0))
+                fcff_y = rev_t * (ocf_margin - c_pct) + interest_at
+                pv_fcff += fcff_y / ((1.0 + w) ** yr)
+                if yr == 5:
+                    fcff_y5 = fcff_y
+
+            if fcff_y5 > 0.0:
+                pv_tv = (fcff_y5 * (1.0 + tg) / (w - tg)) / ((1.0 + w) ** 5)
+                two_stage_ps = ((pv_fcff + pv_tv) - net_debt_used) / float(shares)
+                two_stage_capex_dcf_base = round_opt(two_stage_ps, 2)
+                normalized_capex_dcf_base = two_stage_capex_dcf_base
+                normalized_mid_cycle_fcff = fcff_y5
+                two_stage_capex_assumptions = (
+                    f"Y1-2 elevated Capex ({curr_capex_pct*100:.1f}%->{y2_capex_pct*100:.1f}% rev, {g1*100:.1f}% rev growth); "
+                    f"Y3-5 taper to {steady_capex_pct*100:.1f}% rev ({g2*100:.1f}% growth); 2.5% terminal growth"
+                )
 
     peer_info = fetch_peer_multiples(
         norm,
@@ -1050,7 +1145,14 @@ def compute_valuation(
         "ttm_capex": round_opt(ttm_capex, 2) if capex_cycle_flag else None,
         "capex_to_revenue_pct": capex_to_revenue_pct,
         "normalized_mid_cycle_fcff": round_opt(normalized_mid_cycle_fcff, 0),
+        "two_stage_capex_dcf_base": two_stage_capex_dcf_base,
         "normalized_capex_dcf_base": round_opt(normalized_capex_dcf_base, 2),
+        "two_stage_capex_assumptions": two_stage_capex_assumptions,
+        "liquidity_composition_warning": True if liquidity_composition_warning else None,
+        "cash_and_equivalents": round_opt(cash_and_equivalents, 0) if liquidity_composition_warning else None,
+        "short_term_investments": round_opt(short_term_investments, 0) if liquidity_composition_warning else None,
+        "st_investments_pct_of_cash": st_investments_pct_of_cash if liquidity_composition_warning else None,
+        "pure_cash_net_debt": round_opt(pure_cash_net_debt, 0) if liquidity_composition_warning else None,
         "enterprise_value": round_opt(ev_val, 0),
         "gaap_gross_margin_pct": round_opt(inc_margins["gaap_gross_margin_pct"], 2),
         "gaap_operating_margin_pct": round_opt(inc_margins["gaap_operating_margin_pct"], 2),
