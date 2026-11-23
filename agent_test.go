@@ -1129,3 +1129,67 @@ func TestEvidenceCollector_ADRCurrencyNormalizationAndFallbackPeers(t *testing.T
 		}
 	}
 }
+
+func TestEvidenceCollector_GOOGLDistortionsCapexWideCollarAndBetaLabels(t *testing.T) {
+	ec := &evidenceCollector{targetTicker: "GOOGL"}
+	ec.record("analyze_price_volatility", map[string]any{"ticker": "GOOGL"}, `{
+		"ticker": "GOOGL",
+		"latest_close": 175.50,
+		"annualized_vol_20d_pct": 28.4,
+		"max_drawdown_pct": -19.2,
+		"volatility_regime": "moderate",
+		"trend_signal": "bearish_below_50_200",
+		"beta_spy": 1.18,
+		"risk_free_rate_pct": 4.21
+	}`)
+	ec.record("get_valuation_analysis", map[string]any{"ticker": "GOOGL"}, `{
+		"ticker": "GOOGL",
+		"earnings_distortion_flag": true,
+		"earnings_distortion_reason": "GAAP TTM net income exceeds 125% of operating income due to non-operating gains",
+		"capex_cycle_flag": true,
+		"capex_to_revenue_pct": 18.75,
+		"normalized_capex_dcf_base": 212.40,
+		"wacc": {"wacc_pct": 9.10, "beta_blume": 1.07, "risk_free_pct": 4.45},
+		"dcf": {"dcf_applicable": true, "dcf_base_value": 158.00}
+	}`)
+	ec.record("get_options_iv", map[string]any{"ticker": "GOOGL"}, `{
+		"ticker": "GOOGL",
+		"available": true,
+		"atm_iv_pct": 33.20,
+		"iv_to_garch_ratio": 1.21,
+		"iv_regime": "rich_options",
+		"suggested_strategy": "cash_secured_put_or_wide_collar",
+		"prefer_wide_collar": true,
+		"put_call_skew_pct": 2.40,
+		"skew_direction": "put_skewed",
+		"implied_move_pct": 4.80,
+		"suggested_collar": {"expiry": "2026-12-18", "put_strike": 160.00, "call_strike": 190.00, "net_cost": 0.40},
+		"suggested_wide_collar": {"expiry": "2026-12-18", "put_strike": 160.00, "call_strike": 205.00, "net_cost": 1.25, "upside_cap_pct": 16.81}
+	}`)
+
+	snap := ec.snapshot()
+	if len(snap.Entries) != 3 {
+		t.Fatalf("expected 3 evidence entries, got %d", len(snap.Entries))
+	}
+	if !strings.Contains(snap.Entries[0], "1y_beta=1.18 (vs SPY)") || !strings.Contains(snap.Entries[0], "rf_3m_tbill=4.21%") {
+		t.Errorf("expected explicit 1y_beta and rf_3m_tbill labels in volatility entry, got: %s", snap.Entries[0])
+	}
+	for _, want := range []string{
+		"5y_blume_beta=1.07",
+		"rf_10y_treasury=4.45%",
+		"earnings_distortion=TRUE (GAAP TTM net income exceeds 125% of operating income due to non-operating gains)",
+		"capex_cycle=TRUE (capex/rev=18.75%, norm_dcf_base=$212.40)",
+	} {
+		if !strings.Contains(snap.Entries[1], want) {
+			t.Errorf("expected %q in valuation entry, got: %s", want, snap.Entries[1])
+		}
+	}
+	for _, want := range []string{
+		"prefer_wide_collar=true",
+		"wide_collar=$160.00P/$205.00C net=$1.25 cap=+16.81%",
+	} {
+		if !strings.Contains(snap.Entries[2], want) {
+			t.Errorf("expected %q in options entry, got: %s", want, snap.Entries[2])
+		}
+	}
+}

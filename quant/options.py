@@ -160,6 +160,38 @@ def analyze_option_chain_df(
     else:
         suggested_strategy = "zero_cost_collar"
 
+    prefer_wide_collar = False
+    suggested_wide_collar: dict[str, Any] | None = None
+    if suggested_collar is not None and not otm_calls_all.empty:
+        tight_cap = ((float(suggested_collar["call_strike"]) / spot) - 1.0) < 0.10
+        if tight_cap or suggested_strategy == "cash_secured_put_or_wide_collar":
+            prefer_wide_collar = True
+            wide_pool = otm_calls_all[otm_calls_all["strike"] >= 1.12 * spot]
+            if wide_pool.empty:
+                wide_pool = otm_calls_all[otm_calls_all["strike"] > float(suggested_collar["call_strike"])]
+            if not wide_pool.empty:
+                wide_idx = int(wide_pool["strike"].idxmin())
+                wide_row = wide_pool.loc[wide_idx]
+                w_strike = float(wide_row["strike"])
+                raw_bid = wide_row.get("bid")
+                w_bid = float(raw_bid) if (raw_bid is not None and math.isfinite(float(raw_bid)) and float(raw_bid) > 0.0) else None
+                w_mid = _mid_price(wide_row)
+                w_credit = w_mid if w_mid is not None else w_bid
+                p_mid = suggested_collar.get("put_mid")
+                w_net_cost = (float(p_mid) - float(w_credit)) if (p_mid is not None and w_credit is not None) else None
+                wide_raw: dict[str, Any] = {
+                    "expiry": expiry,
+                    "dte": int(dte),
+                    "put_strike": suggested_collar.get("put_strike"),
+                    "put_mid": p_mid,
+                    "wide_call_strike": round_opt(w_strike, 2),
+                    "wide_call_bid": round_opt(w_bid if w_bid is not None else w_mid, 2),
+                    "net_cost": round_opt(w_net_cost, 2),
+                    "downside_floor_pct": suggested_collar.get("downside_floor_pct"),
+                    "upside_cap_pct": round_opt((w_strike - spot) / spot * 100.0, 2),
+                }
+                suggested_wide_collar = {k: v for k, v in wide_raw.items() if v is not None}
+
     skew_direction: str | None = None
     if skew_pct is not None:
         if skew_pct > 0.5:
@@ -193,6 +225,8 @@ def analyze_option_chain_df(
         "implied_move_pct": round_opt(implied_move_pct, 2),
         "put_call_oi_ratio": round_opt(put_call_oi_ratio, 2),
         "suggested_collar": suggested_collar,
+        "prefer_wide_collar": True if prefer_wide_collar else None,
+        "suggested_wide_collar": suggested_wide_collar,
     }
     return {k: v for k, v in out.items() if v is not None}
 

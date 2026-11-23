@@ -1155,6 +1155,123 @@ def test_nvo_adr_currency_normalization_and_empty_peer_fallback(monkeypatch):
     assert pm["aligned_peer_medians"]["ev_to_ebitda"] == 12.0
 
 
+def test_googl_dedup_distortion_capex_pfcf_cap_and_wide_collar(monkeypatch):
+    import pandas as pd
+    import valuation
+    from options import analyze_option_chain_df
+
+    # 1. GOOGL-style:
+    #    - Same-issuer peers (GOOG, GOOGM) excluded by CIK / normalized name and backfilled
+    #    - Non-operating earnings distortion (GAAP NI > 1.25x OpInc) -> earnings_distortion_flag=True & uses yf_info_ev_ebitda in peer_multiples["target"]
+    #    - Hyper-Capex cycle (Capex > 15% rev & FCF < 50% OpInc) -> capex_cycle_flag=True & normalized_capex_dcf_base > dcf_base_value
+    #    - P/FCF > 200x capped to None before peer medians
+    class _FakeGOOGL:
+        quarterly_income_stmt = pd.DataFrame(
+            {
+                "2026-09-30": [100_000.0, 60_000.0, 30_000.0, 50_000.0, 55_000.0, 100.0],
+                "2026-06-30": [100_000.0, 60_000.0, 30_000.0, 45_000.0, 50_000.0, 100.0],
+                "2026-03-31": [100_000.0, 60_000.0, 30_000.0, 40_000.0, 45_000.0, 100.0],
+                "2025-12-31": [100_000.0, 60_000.0, 30_000.0, 45_000.0, 50_000.0, 100.0],
+            },
+            index=["Total Revenue", "Gross Profit", "Operating Income", "Net Income", "EBITDA", "Interest Expense"],
+        )
+        # TTM Rev = 400k, OpInc = 120k, NI = 180k (> 1.25 * 120k), EBITDA = 200k
+        # TTM OCF = 140k, CapEx = 100k (25% of rev > 15%), FCF = 40k (< 0.50 * 120k)
+        quarterly_cashflow = pd.DataFrame(
+            {
+                "2026-09-30": [35_000.0, -25_000.0],
+                "2026-06-30": [35_000.0, -25_000.0],
+                "2026-03-31": [35_000.0, -25_000.0],
+                "2025-12-31": [35_000.0, -25_000.0],
+            },
+            index=["Operating Cash Flow", "Capital Expenditure"],
+        )
+        quarterly_balance_sheet = pd.DataFrame(
+            {"2026-09-30": [20_000.0, 100_000.0]},
+            index=["Total Debt", "Cash And Cash Equivalents"],
+        )
+        info = {
+            "shortName": "Alphabet Inc.",
+            "cik": "0001652044",
+            "sector": "Communication Services",
+            "industry": "Internet Content & Information",
+            "currentPrice": 200.0,
+            "marketCap": 2_400_000.0,
+            "enterpriseValue": 2_320_000.0,
+            "enterpriseToEbitda": 18.5,  # Normalized vs distorted GAAP EV/EBITDA = 2320/200 = 11.6
+            "totalDebt": 20_000.0,
+            "totalCash": 100_000.0,
+            "sharesOutstanding": 12_000.0,
+            "beta": 1.05,
+            "revenueGrowth": 0.12,
+            "grossMargins": 0.60,
+        }
+
+    class _FakePeerObj:
+        def __init__(self, info: dict):
+            self.info = info
+
+    peers_map = {
+        "GOOG": _FakePeerObj({"shortName": "Alphabet Inc. Class C", "cik": "0001652044", "trailingPE": 25.0, "grossMargins": 0.60}),
+        "GOOGM": _FakePeerObj({"shortName": "Alphabet Inc.", "trailingPE": 25.0, "grossMargins": 0.60}),
+        "META": _FakePeerObj({"shortName": "Meta Platforms, Inc.", "trailingPE": 24.0, "marketCap": 1_500_000.0, "freeCashflow": 50_000.0, "grossMargins": 0.80}),  # P/FCF = 30.0
+        "NFLX": _FakePeerObj({"shortName": "Netflix, Inc.", "trailingPE": 40.0, "marketCap": 400_000.0, "freeCashflow": 1_000.0, "grossMargins": 0.45}),  # P/FCF = 400 > 200 -> None!
+        "DIS": _FakePeerObj({"shortName": "The Walt Disney Company", "trailingPE": 20.0, "marketCap": 200_000.0, "freeCashflow": 10_000.0, "grossMargins": 0.35}),  # P/FCF = 20.0
+        "TMUS": _FakePeerObj({"shortName": "T-Mobile US, Inc.", "trailingPE": 22.0, "marketCap": 250_000.0, "freeCashflow": 10_000.0, "grossMargins": 0.62}),  # P/FCF = 25.0
+    }
+
+    monkeypatch.setattr(valuation.yf, "Industry", lambda _k: (_ for _ in ()).throw(RuntimeError("offline")))
+    monkeypatch.setattr(
+        valuation,
+        "get_yf_ticker",
+        lambda sym: _FakeGOOGL() if sym == "GOOGL_TEST" else peers_map[sym],
+    )
+
+    res = valuation.compute_valuation("GOOGL_TEST", peers=["GOOG", "GOOGM", "META"], risk_free_rate_pct=4.5)
+
+    # Same-issuer deduplication + backfill
+    pm = res["peer_multiples"]
+    peer_tickers = [p["ticker"] for p in pm["peers"]]
+    assert "GOOG" not in peer_tickers
+    assert "GOOGM" not in peer_tickers
+    assert "META" in peer_tickers
+    assert len(peer_tickers) >= 3
+
+    # P/FCF > 200 (NFLX 400x) capped to None before medians (META 30x, DIS 20x, TMUS 25x -> median 25.0, not 150+)
+    nflx_row = next((p for p in pm["peers"] if p["ticker"] == "NFLX"), None)
+    if nflx_row is not None:
+        assert "price_to_fcf" not in nflx_row
+    assert pm["peer_medians"]["price_to_fcf"] <= 30.0
+
+    # Earnings distortion guard
+    assert res["earnings_distortion_flag"] is True
+    assert "earnings_distortion_reason" in res
+    assert res["gaap_ttm_ev_ebitda"] == 11.6
+    assert pm["target"]["ev_to_ebitda"] == 18.5
+
+    # Capex-cycle normalization DCF
+    assert res["capex_cycle_flag"] is True
+    assert res["capex_to_revenue_pct"] == 25.0
+    assert res["normalized_capex_dcf_base"] > res["dcf"]["dcf_base_value"]
+
+    # 2. Wide collar & prefer_wide_collar when tight collar caps upside < 10%
+    calls = pd.DataFrame([
+        {"strike": 100.0, "impliedVolatility": 0.30, "bid": 3.8, "ask": 4.2, "openInterest": 500},
+        {"strike": 106.0, "impliedVolatility": 0.31, "bid": 1.4, "ask": 1.6, "openInterest": 400},
+        {"strike": 114.0, "impliedVolatility": 0.32, "bid": 0.5, "ask": 0.7, "openInterest": 300},
+    ])
+    puts = pd.DataFrame([
+        {"strike": 90.0, "impliedVolatility": 0.33, "bid": 1.4, "ask": 1.6, "openInterest": 400},
+        {"strike": 100.0, "impliedVolatility": 0.30, "bid": 3.5, "ask": 3.9, "openInterest": 500},
+    ])
+    opt = analyze_option_chain_df(calls, puts, spot=100.0, expiry="2026-12-18", dte=28, garch_vol_pct=30.0)
+    assert opt["suggested_collar"]["upside_cap_pct"] == 6.0  # < 10%
+    assert opt["prefer_wide_collar"] is True
+    assert opt["suggested_wide_collar"]["wide_call_strike"] == 114.0
+    assert opt["suggested_wide_collar"]["upside_cap_pct"] == 14.0
+    assert opt["suggested_wide_collar"]["wide_call_bid"] == 0.5
+
+
 def test_serve_ndjson_persistent_worker_and_error_recovery():
     bars, _ = _make_synthetic_bars(60)
     proc = subprocess.Popen(

@@ -42,15 +42,16 @@ Your job is to conduct an end-to-end, evidence-backed analysis of any requested 
 2. **Performance Analysis**
    - Price returns (1W, 1M, 3M, 6M, 1Y) & trend vs 50D/200D SMA
    - Revenue, margin, EPS, free cash flow, and balance-sheet trajectory: reconcile GAAP TTM margins (gaap_gross_margin_pct, gaap_operating_margin_pct) vs provider-adjusted ratios, and reconcile balance-sheet debt vs lease-adjusted net debt (net_debt_lease_delta). When net_debt < 0, ALWAYS state Net Cash as a positive figure (e.g., "Net Cash of +$50.64B (Net Debt: -$50.64B)"), never as a negative Net Cash. For Financial Services / banks (is_financial_sector=true), NEVER report Enterprise Value, Net Cash equity bridge, EV/Sales, or EV/EBITDA; instead cite gaap_ttm_pretax_margin (not Yahoo's operatingMargins) so headline margins reconcile with the quarterly income table. For foreign ADRs where financial_currency != trading_currency (e.g., NVO reporting in DKK while trading in USD), explicitly state the FX conversion rate (fx_rate_applied) in Section 2, keep all valuation multiples, DCF, EV, Net Debt/Cash, and TTM valuation inputs in trading_currency (USD) as normalized by get_valuation_analysis, and clearly label the raw quarterly statement table column headers with financial_currency (or show both financial_currency and USD-equivalent TTM totals) so readers never see un-converted foreign-currency figures divided into a USD market cap.
-   - Valuation & peer context: cite CAPM WACC %, Reverse-DCF implied 5-year FCF growth (CAGR %), Bear/Base/Bull DCF intrinsic values, the Terminal Growth Sensitivity Matrix (0.0% / 1.5% / 2.5% terminal growth, including dcf_zero_terminal_value to reconcile with Section 6's Bear Scenario), pro-forma M&A net debt impact (pass extra_net_debt to get_valuation_analysis when a pending acquisition is disclosed in 8-K/news), and Margin-Aligned Peer Medians (aligned_peer_medians, explicitly noting any excluded margin-outlier peers in excluded_outlier_peers). For Financial Services / banks, use P/E, P/S (price_to_sales), P/B (price_to_book), and P/TBV (price_to_tangible_book) in peer tables instead of EV/Sales or EV/EBITDA. Never cite a positive trailing P/E when TTM GAAP Net Income <= 0 (report "N/A (negative TTM GAAP net income)"). Every peer used in aligned_peer_medians must be listed in the peer table, and never substitute all-peer medians into an Aligned Peer Median row.
+   - Valuation & peer context: cite CAPM WACC % (explicitly labeled as 5Y Monthly Blume-Adjusted Beta and 10Y Treasury Yield (WACC)), Reverse-DCF implied 5-year FCF growth (CAGR %), Bear/Base/Bull DCF intrinsic values, the Terminal Growth Sensitivity Matrix (0.0% / 1.5% / 2.5% terminal growth, including zero-terminal-growth value to reconcile with Section 6's Bear Scenario), pro-forma M&A net debt impact (pass extra_net_debt to get_valuation_analysis when a pending acquisition is disclosed in 8-K/news), and Margin-Aligned Peer Medians (aligned_peer_medians, explicitly noting any excluded margin-outlier peers in excluded_outlier_peers). When earnings_distortion_flag is true, NEVER cite distorted GAAP P/E or GAAP EV/EBITDA discounts as valuation support; use normalized EV/EBITDA and Forward P/E instead. When capex_cycle_flag is true, present normalized_capex_dcf_base alongside trough-FCF DCF and never treat trough growth-Capex DCF as an institutional Bear Case floor. For Financial Services / banks (is_financial_sector=true), use P/E, P/S, P/B, and P/TBV in peer tables instead of EV/Sales or EV/EBITDA. Never cite a positive trailing P/E when TTM GAAP Net Income <= 0 (report "N/A (negative TTM GAAP net income)"). Every peer used in aligned_peer_medians must be listed in the peer table, and never substitute all-peer medians into an Aligned Peer Median row.
 3. **Competitive Moat Analysis**
    - Moat Rating (**Wide** / **Narrow** / **None**) and Moat Trend (**Widening** / **Stable** / **Eroding**)
    - Evidence-backed assessment across the 5 moat pillars: Switching Costs, Network Effects, Intangible Assets (Brand/IP/Patents), Cost Advantage, and Efficient Scale (citing 10-K business details and profitability ratios)
 4. **Volatility Profile & Navigation Playbook**
-   - Quant metrics: 20D/60D/1Y annualized volatility, GARCH(1,1) conditional volatility, absolute volatility regime (plus relative HMM state), max drawdown (with peak/trough dates), ATR-14 ($ and %), 95% daily VaR & CVaR, Sharpe/Sortino/Calmar, CAPM Beta, RSI, MACD, and short interest
-   - Options & Implied Volatility surface: cite ~30-DTE ATM IV %, IV/GARCH ratio & regime (cheap_options / fair / rich_options), **OTM Put/Call Skew** (put_call_skew_pct = otm_put_iv_pct - otm_call_iv_pct, strictly labeled as OTM Put/Call Skew in percentage points, e.g., -3.16 pp where + = Put-Skewed and - = Call-Skewed / Inverted, NEVER ATM Put IV minus ATM Call IV and NOT % of ATM IV), and ATM straddle Implied Move ±%
+   - Quant metrics: 20D/60D/1Y annualized volatility, GARCH(1,1) conditional volatility, absolute volatility regime (plus relative HMM state), max drawdown (with peak/trough dates), ATR-14 ($ and %), 95% daily VaR & CVaR, Sharpe/Sortino/Calmar (explicitly labeling 3M T-Bill Rate (Sharpe)), 1Y Trailing Beta (vs. SPY), RSI, MACD, and short interest
+   - Options & Implied Volatility surface: cite ~30-DTE ATM IV %, IV/GARCH ratio & regime, **OTM Put/Call Skew** (put_call_skew_pct = otm_put_iv_pct - otm_call_iv_pct, strictly labeled as OTM Put/Call Skew in percentage points, e.g., -3.16 pp where + = Put-Skewed and - = Call-Skewed / Inverted, NEVER ATM Put IV minus ATM Call IV and NOT % of ATM IV), and ATM straddle Implied Move ±%
    - Volume Profile structure: POC, Value Area (VAL–VAH), High Volume Nodes (HVN support/resistance congestion zones), and Low Volume Nodes (LVN thin-liquidity air pockets)
-   - Concrete execution rules: anchor entry/tranche scaling to VAL/POC/HVN support, place ATR-based stops below HVN/VAL (noting LVN air pockets where price can gap/accelerate), set breakout/trim levels at VAH/resistance, and cite ATM IV, IV/GARCH ratio, Put/Call skew, and Implied Move ±% when recommending protective puts, collars, or tranche sizing. Align options structure with suggested_strategy and iv_regime (do NOT cap deep-value upside with a tight +10% call in rich_options regimes—prefer cash-secured puts or wide collars using wide_call_strike). When get_options_iv provides a deterministic suggested_collar (put_strike, call_strike, expiry, net_cost), cite those exact collar strikes and expiry uniformly across Sections 4, 5, and 6. When nearest_support is none or hmm_regime is stressed, forbid slow weekly-close stops and require daily-close/intraday ATR stops or defined-risk options floors.
+   - Concrete execution rules: anchor entry/tranche scaling to VAL/POC/HVN support, NEVER place an intraday or closing stop-loss tighter than 1.5x–2.0x Wilder ATR-14 from entry/spot (avoiding half-ATR whipsaw stops), note LVN air pockets where price can gap/accelerate, and set breakout/trim levels at VAH/resistance. When prefer_wide_collar is true or a tight collar caps upside <10% in an oversold regime, default directly to suggested_wide_collar (above VAL) or cash-secured puts — never recommend a tight collar and then argue against it. Cite the chosen collar strikes and expiry uniformly across Sections 4, 5, and 6. When no volume-profile support exists below spot or the HMM regime is stressed, forbid slow weekly-close stops and require daily-close/intraday ATR stops or defined-risk options floors.
+   - **Zero Raw Code / Error-String Leaks**: NEVER output raw snake_case enum tokens, variable names, or internal tool timeout errors (e.g., nearest_support = none, bearish_below_50_200, dcf_zero_terminal_value, rich_options, cash_secured_put_or_wide_collar, context deadline exceeded, get_8k_filings) in the final report — translate all regimes into plain institutional English and omit internal tool timeouts.
 5. **Risk Matrix & Plan of Action**
    - Prioritized table/list of key risks (business/10-K, recent 8-K/news, insider selling, balance sheet/leverage, valuation, macro/rates)
    - For each risk: **Severity**, **Early Warning Indicator** (measurable metric or filing trigger), and **Concrete Mitigation / Action**
@@ -77,15 +78,16 @@ Your job is to synthesize a complete, evidence-backed 6-section institutional eq
 2. **Performance Analysis**
    - Price returns (1W, 1M, 3M, 6M, 1Y) & trend vs 50D/200D SMA
    - Revenue, margin, EPS, free cash flow, and balance-sheet trajectory: reconcile GAAP TTM margins (gaap_gross_margin_pct, gaap_operating_margin_pct) vs provider-adjusted ratios, and reconcile balance-sheet debt vs lease-adjusted net debt (net_debt_lease_delta). When net_debt < 0, ALWAYS state Net Cash as a positive figure (e.g., "Net Cash of +$50.64B (Net Debt: -$50.64B)"), never as a negative Net Cash. For Financial Services / banks (is_financial_sector=true), NEVER report Enterprise Value, Net Cash equity bridge, EV/Sales, or EV/EBITDA; instead cite gaap_ttm_pretax_margin (not Yahoo's operatingMargins) so headline margins reconcile with the quarterly income table. For foreign ADRs where financial_currency != trading_currency (e.g., NVO reporting in DKK while trading in USD), explicitly state the FX conversion rate (fx_rate_applied) in Section 2, keep all valuation multiples, DCF, EV, Net Debt/Cash, and TTM valuation inputs in trading_currency (USD) as normalized by get_valuation_analysis, and clearly label the raw quarterly statement table column headers with financial_currency (or show both financial_currency and USD-equivalent TTM totals) so readers never see un-converted foreign-currency figures divided into a USD market cap.
-   - Valuation & peer context: cite CAPM WACC %, Reverse-DCF implied 5-year FCF growth (CAGR %), Bear/Base/Bull DCF intrinsic values, the Terminal Growth Sensitivity Matrix (0.0% / 1.5% / 2.5% terminal growth, including dcf_zero_terminal_value to reconcile with Section 6's Bear Scenario), pro-forma M&A net debt impact (pass extra_net_debt to get_valuation_analysis when a pending acquisition is disclosed in 8-K/news), and Margin-Aligned Peer Medians (aligned_peer_medians, explicitly noting any excluded margin-outlier peers in excluded_outlier_peers). For Financial Services / banks, use P/E, P/S (price_to_sales), P/B (price_to_book), and P/TBV (price_to_tangible_book) in peer tables instead of EV/Sales or EV/EBITDA. Never cite a positive trailing P/E when TTM GAAP Net Income <= 0 (report "N/A (negative TTM GAAP net income)"). Every peer used in aligned_peer_medians must be listed in the peer table, and never substitute all-peer medians into an Aligned Peer Median row.
+   - Valuation & peer context: cite CAPM WACC % (explicitly labeled as 5Y Monthly Blume-Adjusted Beta and 10Y Treasury Yield (WACC)), Reverse-DCF implied 5-year FCF growth (CAGR %), Bear/Base/Bull DCF intrinsic values, the Terminal Growth Sensitivity Matrix (0.0% / 1.5% / 2.5% terminal growth, including zero-terminal-growth value to reconcile with Section 6's Bear Scenario), pro-forma M&A net debt impact (pass extra_net_debt to get_valuation_analysis when a pending acquisition is disclosed in 8-K/news), and Margin-Aligned Peer Medians (aligned_peer_medians, explicitly noting any excluded margin-outlier peers in excluded_outlier_peers). When earnings_distortion_flag is true, NEVER cite distorted GAAP P/E or GAAP EV/EBITDA discounts as valuation support; use normalized EV/EBITDA and Forward P/E instead. When capex_cycle_flag is true, present normalized_capex_dcf_base alongside trough-FCF DCF and never treat trough growth-Capex DCF as an institutional Bear Case floor. For Financial Services / banks (is_financial_sector=true), use P/E, P/S, P/B, and P/TBV in peer tables instead of EV/Sales or EV/EBITDA. Never cite a positive trailing P/E when TTM GAAP Net Income <= 0 (report "N/A (negative TTM GAAP net income)"). Every peer used in aligned_peer_medians must be listed in the peer table, and never substitute all-peer medians into an Aligned Peer Median row.
 3. **Competitive Moat Analysis**
    - Moat Rating (**Wide** / **Narrow** / **None**) and Moat Trend (**Widening** / **Stable** / **Eroding**)
    - Evidence-backed assessment across the 5 moat pillars: Switching Costs, Network Effects, Intangible Assets (Brand/IP/Patents), Cost Advantage, and Efficient Scale (citing 10-K business details and profitability ratios)
 4. **Volatility Profile & Navigation Playbook**
-   - Quant metrics: 20D/60D/1Y annualized volatility, GARCH(1,1) conditional volatility, absolute volatility regime (plus relative HMM state), max drawdown (with peak/trough dates), ATR-14 ($ and %), 95% daily VaR & CVaR, Sharpe/Sortino/Calmar, CAPM Beta, RSI, MACD, and short interest
-   - Options & Implied Volatility surface: cite ~30-DTE ATM IV %, IV/GARCH ratio & regime (cheap_options / fair / rich_options), **OTM Put/Call Skew** (put_call_skew_pct = otm_put_iv_pct - otm_call_iv_pct, strictly labeled as OTM Put/Call Skew in percentage points, e.g., -3.16 pp where + = Put-Skewed and - = Call-Skewed / Inverted, NEVER ATM Put IV minus ATM Call IV and NOT % of ATM IV), and ATM straddle Implied Move ±%
+   - Quant metrics: 20D/60D/1Y annualized volatility, GARCH(1,1) conditional volatility, absolute volatility regime (plus relative HMM state), max drawdown (with peak/trough dates), ATR-14 ($ and %), 95% daily VaR & CVaR, Sharpe/Sortino/Calmar (explicitly labeling 3M T-Bill Rate (Sharpe)), 1Y Trailing Beta (vs. SPY), RSI, MACD, and short interest
+   - Options & Implied Volatility surface: cite ~30-DTE ATM IV %, IV/GARCH ratio & regime, **OTM Put/Call Skew** (put_call_skew_pct = otm_put_iv_pct - otm_call_iv_pct, strictly labeled as OTM Put/Call Skew in percentage points, e.g., -3.16 pp where + = Put-Skewed and - = Call-Skewed / Inverted, NEVER ATM Put IV minus ATM Call IV and NOT % of ATM IV), and ATM straddle Implied Move ±%
    - Volume Profile structure: POC, Value Area (VAL–VAH), High Volume Nodes (HVN support/resistance congestion zones), and Low Volume Nodes (LVN thin-liquidity air pockets)
-   - Concrete execution rules: anchor entry/tranche scaling to VAL/POC/HVN support, place ATR-based stops below HVN/VAL (noting LVN air pockets where price can gap/accelerate), set breakout/trim levels at VAH/resistance, and cite ATM IV, IV/GARCH ratio, Put/Call skew, and Implied Move ±% when recommending protective puts, collars, or tranche sizing. Align options structure with suggested_strategy and iv_regime (do NOT cap deep-value upside with a tight +10% call in rich_options regimes—prefer cash-secured puts or wide collars using wide_call_strike). When get_options_iv provides a deterministic suggested_collar (put_strike, call_strike, expiry, net_cost), cite those exact collar strikes and expiry uniformly across Sections 4, 5, and 6. When nearest_support is none or hmm_regime is stressed, forbid slow weekly-close stops and require daily-close/intraday ATR stops or defined-risk options floors.
+   - Concrete execution rules: anchor entry/tranche scaling to VAL/POC/HVN support, NEVER place an intraday or closing stop-loss tighter than 1.5x–2.0x Wilder ATR-14 from entry/spot (avoiding half-ATR whipsaw stops), note LVN air pockets where price can gap/accelerate, and set breakout/trim levels at VAH/resistance. When prefer_wide_collar is true or a tight collar caps upside <10% in an oversold regime, default directly to suggested_wide_collar (above VAL) or cash-secured puts — never recommend a tight collar and then argue against it. Cite the chosen collar strikes and expiry uniformly across Sections 4, 5, and 6. When no volume-profile support exists below spot or the HMM regime is stressed, forbid slow weekly-close stops and require daily-close/intraday ATR stops or defined-risk options floors.
+   - **Zero Raw Code / Error-String Leaks**: NEVER output raw snake_case enum tokens, variable names, or internal tool timeout errors (e.g., nearest_support = none, bearish_below_50_200, dcf_zero_terminal_value, rich_options, cash_secured_put_or_wide_collar, context deadline exceeded, get_8k_filings) in the final report — translate all regimes into plain institutional English and omit internal tool timeouts.
 5. **Risk Matrix & Plan of Action**
    - Prioritized table/list of key risks (business/10-K, recent 8-K/news, insider selling, balance sheet/leverage, valuation, macro/rates)
    - For each risk: **Severity**, **Early Warning Indicator** (measurable metric or filing trigger), and **Concrete Mitigation / Action**
@@ -938,7 +940,12 @@ func (e *evidenceCollector) record(toolName string, args map[string]any, output 
 	switch toolName {
 	case "analyze_price_volatility":
 		var vol volatilityReport
+		var volExtra struct {
+			BetaSPY         *float64 `json:"beta_spy"`
+			RiskFreeRatePct *float64 `json:"risk_free_rate_pct"`
+		}
 		if err := json.Unmarshal([]byte(output), &vol); err == nil && vol.LatestClose > 0 {
+			_ = json.Unmarshal([]byte(output), &volExtra)
 			var annVol float64
 			switch {
 			case vol.AnnualizedVol20DPct != nil && *vol.AnnualizedVol20DPct > 0:
@@ -971,6 +978,13 @@ func (e *evidenceCollector) record(toolName string, args map[string]any, output 
 			if vol.GarchVolAnnualizedPct != nil && *vol.GarchVolAnnualizedPct > 0 {
 				garchNote = fmt.Sprintf(", garch_vol=%.2f%%", *vol.GarchVolAnnualizedPct)
 			}
+			var betaNote string
+			if volExtra.BetaSPY != nil {
+				betaNote = fmt.Sprintf(", 1y_beta=%.2f (vs SPY)", *volExtra.BetaSPY)
+			}
+			if volExtra.RiskFreeRatePct != nil {
+				betaNote += fmt.Sprintf(", rf_3m_tbill=%.2f%%", *volExtra.RiskFreeRatePct)
+			}
 			var vpNote string
 			if vol.VolumeProfile != nil && vol.VolumeProfile.POC > 0 {
 				vp := vol.VolumeProfile
@@ -985,8 +999,8 @@ func (e *evidenceCollector) record(toolName string, args map[string]any, output 
 				vpNote = fmt.Sprintf(", vp_poc=%.2f, vp_va=%.2f-%.2f, sup=%s, res=%s",
 					vp.POC, vp.VAL, vp.VAH, sup, res)
 			}
-			e.appendEntryLocked(fmt.Sprintf("%s(%s): close=%.2f, vol_pct=%.2f%%%s, max_dd=%.2f%%, regime=%s%s%s, trend=%s",
-				toolName, vol.Ticker, vol.LatestClose, annVol, garchNote, vol.MaxDrawdownPct, regime, hmmNote, vpNote, vol.TrendSignal))
+			e.appendEntryLocked(fmt.Sprintf("%s(%s): close=%.2f, vol_pct=%.2f%%%s%s, max_dd=%.2f%%, regime=%s%s%s, trend=%s",
+				toolName, vol.Ticker, vol.LatestClose, annVol, garchNote, betaNote, vol.MaxDrawdownPct, regime, hmmNote, vpNote, vol.TrendSignal))
 			return
 		}
 	case "get_stock_snapshot":
@@ -1074,8 +1088,14 @@ func (e *evidenceCollector) record(toolName string, args map[string]any, output 
 				e.ledger.DCFBaseValue = va.dcfBase
 			}
 		}
-		if va.wacc != nil || va.revCAGR != nil || va.revCAGR10Y != nil || va.dcfBase != nil || va.tg0 != nil || va.tg15 != nil || va.tg25 != nil || va.gaapPE != nil || va.peStatus != "" || va.gaapEVEBITDA != nil || va.proFormaEVEBITDA != nil || va.isFinancialSector || va.gaapTTMPretaxMargin != nil || va.priceToSales != nil || va.priceToBook != nil || va.priceToTangibleBook != nil || (va.netCash != nil && *va.netCash > 0) || va.alignedPeersSummary != "" || (va.gaapTTMNetIncome != nil && *va.gaapTTMNetIncome <= 1e-6) || (va.financialCurrency != "" && va.tradingCurrency != "" && va.financialCurrency != va.tradingCurrency) {
+		if va.wacc != nil || va.revCAGR != nil || va.revCAGR10Y != nil || va.dcfBase != nil || va.tg0 != nil || va.tg15 != nil || va.tg25 != nil || va.gaapPE != nil || va.peStatus != "" || va.gaapEVEBITDA != nil || va.proFormaEVEBITDA != nil || va.isFinancialSector || va.gaapTTMPretaxMargin != nil || va.priceToSales != nil || va.priceToBook != nil || va.priceToTangibleBook != nil || (va.netCash != nil && *va.netCash > 0) || va.alignedPeersSummary != "" || (va.gaapTTMNetIncome != nil && *va.gaapTTMNetIncome <= 1e-6) || (va.financialCurrency != "" && va.tradingCurrency != "" && va.financialCurrency != va.tradingCurrency) || va.earningsDistortionFlag || va.capexCycleFlag {
 			var extras []string
+			if va.betaBlume != nil {
+				extras = append(extras, fmt.Sprintf("5y_blume_beta=%.2f", *va.betaBlume))
+			}
+			if va.rf10YTreasury != nil {
+				extras = append(extras, fmt.Sprintf("rf_10y_treasury=%.2f%%", *va.rf10YTreasury))
+			}
 			if va.financialCurrency != "" && va.tradingCurrency != "" && va.financialCurrency != va.tradingCurrency {
 				rate := 1.0
 				if va.fxRateApplied != nil {
@@ -1086,6 +1106,17 @@ func (e *evidenceCollector) record(toolName string, args map[string]any, output 
 			}
 			if va.isFinancialSector {
 				extras = append(extras, "sector=FinancialServices (EV/NetCash suppressed)")
+			}
+			if va.earningsDistortionFlag {
+				if va.earningsDistortionReason != "" {
+					extras = append(extras, fmt.Sprintf("earnings_distortion=TRUE (%s)", va.earningsDistortionReason))
+				} else {
+					extras = append(extras, "earnings_distortion=TRUE")
+				}
+			}
+			if va.capexCycleFlag {
+				extras = append(extras, fmt.Sprintf("capex_cycle=TRUE (capex/rev=%s%%, norm_dcf_base=$%s)",
+					formatOptFloat(va.capexToRevenuePct), formatOptFloat(va.normalizedCapexDCFBase)))
 			}
 			if va.tg0 != nil {
 				extras = append(extras, fmt.Sprintf("tg0=$%.2f", *va.tg0))
@@ -1156,6 +1187,7 @@ func (e *evidenceCollector) record(toolName string, args map[string]any, output 
 			IVToGarchRatio        *float64 `json:"iv_to_garch_ratio"`
 			IVRegime              string   `json:"iv_regime"`
 			SuggestedStrategy     string   `json:"suggested_strategy"`
+			PreferWideCollar      bool     `json:"prefer_wide_collar"`
 			ImpliedMovePct        *float64 `json:"implied_move_pct"`
 			PutCallSkewPct        *float64 `json:"put_call_skew_pct"`
 			PutCallSkewUnit       string   `json:"put_call_skew_unit"`
@@ -1176,6 +1208,17 @@ func (e *evidenceCollector) record(toolName string, args map[string]any, output 
 				DownsideFloorPct *float64 `json:"downside_floor_pct"`
 				UpsideCapPct     *float64 `json:"upside_cap_pct"`
 			} `json:"suggested_collar"`
+			SuggestedWideCollar *struct {
+				Expiry           string   `json:"expiry"`
+				DTE              *int     `json:"dte"`
+				PutStrike        *float64 `json:"put_strike"`
+				PutMid           *float64 `json:"put_mid"`
+				CallStrike       *float64 `json:"call_strike"`
+				CallMid          *float64 `json:"call_mid"`
+				NetCost          *float64 `json:"net_cost"`
+				DownsideFloorPct *float64 `json:"downside_floor_pct"`
+				UpsideCapPct     *float64 `json:"upside_cap_pct"`
+			} `json:"suggested_wide_collar"`
 		}
 		if err := json.Unmarshal([]byte(output), &opt); err == nil && opt.ATMIVPct != nil {
 			optTicker := opt.Ticker
@@ -1201,6 +1244,9 @@ func (e *evidenceCollector) record(toolName string, args map[string]any, output 
 			if opt.SuggestedStrategy != "" {
 				stratNote = fmt.Sprintf(", strat=%s", opt.SuggestedStrategy)
 			}
+			if opt.PreferWideCollar {
+				stratNote += ", prefer_wide_collar=true"
+			}
 			skewVal := formatOptFloat(opt.PutCallSkewPct)
 			if opt.PutCallSkewPct != nil && *opt.PutCallSkewPct > 0 {
 				skewVal = "+" + skewVal
@@ -1220,6 +1266,10 @@ func (e *evidenceCollector) record(toolName string, args map[string]any, output 
 			if c := opt.SuggestedCollar; c != nil && c.PutStrike != nil && c.CallStrike != nil {
 				collarNote = fmt.Sprintf(", collar=$%.2fP/$%.2fC exp=%s net=$%s",
 					*c.PutStrike, *c.CallStrike, c.Expiry, formatOptFloat(c.NetCost))
+			}
+			if wc := opt.SuggestedWideCollar; wc != nil && wc.PutStrike != nil && wc.CallStrike != nil {
+				collarNote += fmt.Sprintf(", wide_collar=$%.2fP/$%.2fC net=$%s cap=+%s%%",
+					*wc.PutStrike, *wc.CallStrike, formatOptFloat(wc.NetCost), formatOptFloat(wc.UpsideCapPct))
 			}
 			e.appendEntryLocked(fmt.Sprintf("%s(%s): atm_iv=%.2f%%, iv_garch=%s, regime=%s%s, otm_skew=%s, implied_move=±%s%%%s",
 				toolName, normalizeTicker(optTicker), *opt.ATMIVPct,
@@ -1245,13 +1295,20 @@ func (e *evidenceCollector) appendEntryLocked(entry string) {
 }
 
 type valuationAnchors struct {
-	ticker              string
-	isFinancialSector   bool
-	financialCurrency   string
-	tradingCurrency     string
-	fxRateApplied       *float64
-	peerSource          string
-	wacc                *float64
+	ticker                   string
+	isFinancialSector        bool
+	financialCurrency        string
+	tradingCurrency          string
+	fxRateApplied            *float64
+	peerSource               string
+	earningsDistortionFlag   bool
+	earningsDistortionReason string
+	capexCycleFlag           bool
+	capexToRevenuePct        *float64
+	normalizedCapexDCFBase   *float64
+	betaBlume                *float64
+	rf10YTreasury            *float64
+	wacc                     *float64
 	revCAGR             *float64
 	revCAGR10Y          *float64
 	dcfBase             *float64
@@ -1300,6 +1357,11 @@ func parseValuationAnchors(output string) valuationAnchors {
 		FinancialCurrency           string   `json:"financial_currency"`
 		TradingCurrency             string   `json:"trading_currency"`
 		FXRateApplied               *float64 `json:"fx_rate_applied"`
+		EarningsDistortionFlag      bool     `json:"earnings_distortion_flag"`
+		EarningsDistortionReason    string   `json:"earnings_distortion_reason"`
+		CapexCycleFlag              bool     `json:"capex_cycle_flag"`
+		CapexToRevenuePct           *float64 `json:"capex_to_revenue_pct"`
+		NormalizedCapexDCFBase      *float64 `json:"normalized_capex_dcf_base"`
 		WACCPct                     *float64 `json:"wacc_pct"`
 		GAAPTtmPE                   *float64 `json:"gaap_ttm_pe"`
 		YFInfoPE                    *float64 `json:"yf_info_pe"`
@@ -1323,7 +1385,10 @@ func parseValuationAnchors(output string) valuationAnchors {
 		DCFZeroTerminalValue        *float64 `json:"dcf_zero_terminal_value"`
 		BaseIntrinsicValue          *float64 `json:"base_intrinsic_value"`
 		WACC                        *struct {
-			WACCPct *float64 `json:"wacc_pct"`
+			WACCPct     *float64 `json:"wacc_pct"`
+			BetaBlume   *float64 `json:"beta_blume"`
+			BetaUsed    *float64 `json:"beta_used"`
+			RiskFreePct *float64 `json:"risk_free_pct"`
 		} `json:"wacc"`
 		ReverseDCF *struct {
 			ImpliedFCFCAGRPct        *float64 `json:"implied_fcf_cagr_pct"`
@@ -1368,33 +1433,42 @@ func parseValuationAnchors(output string) valuationAnchors {
 		return valuationAnchors{}
 	}
 	va := valuationAnchors{
-		ticker:              raw.Ticker,
-		isFinancialSector:   raw.IsFinancialSector,
-		financialCurrency:   raw.FinancialCurrency,
-		tradingCurrency:     raw.TradingCurrency,
-		fxRateApplied:       raw.FXRateApplied,
-		wacc:                firstFloatPtr(raw.WACCPct),
-		revCAGR:             firstFloatPtr(raw.ReverseDCFImpliedCAGRPct, raw.ImpliedFCFCAGRPct),
-		revCAGR10Y:          raw.ReverseDCF10YImpliedCAGRPct,
-		dcfBase:             firstFloatPtr(raw.DCFBaseValue, raw.BaseIntrinsicValue),
-		tg0:                 firstFloatPtr(raw.DCFZeroTerminalValue),
-		gaapPE:              raw.GAAPTtmPE,
-		yfInfoPE:            raw.YFInfoPE,
-		peStatus:            raw.PEStatus,
-		gaapTTMNetIncome:    raw.GAAPTtmNetIncome,
-		gaapTTMPretaxIncome: raw.GAAPTtmPretaxIncome,
-		gaapTTMPretaxMargin: raw.GAAPTtmPretaxMargin,
-		gaapTTMEBITDA:       raw.GAAPTtmEBITDA,
-		gaapEVEBITDA:        raw.GAAPTtmEVEBITDA,
-		proFormaEVEBITDA:    raw.ProFormaEVEBITDA,
-		priceToSales:        raw.PriceToSales,
-		priceToBook:         raw.PriceToBook,
-		priceToTangibleBook: raw.PriceToTangibleBook,
-		netDebt:             firstFloatPtr(raw.NetDebtUsed, raw.InfoNetDebt),
-		netCash:             raw.NetCash,
+		ticker:                   raw.Ticker,
+		isFinancialSector:        raw.IsFinancialSector,
+		financialCurrency:        raw.FinancialCurrency,
+		tradingCurrency:          raw.TradingCurrency,
+		fxRateApplied:            raw.FXRateApplied,
+		earningsDistortionFlag:   raw.EarningsDistortionFlag,
+		earningsDistortionReason: raw.EarningsDistortionReason,
+		capexCycleFlag:           raw.CapexCycleFlag,
+		capexToRevenuePct:        raw.CapexToRevenuePct,
+		normalizedCapexDCFBase:   raw.NormalizedCapexDCFBase,
+		wacc:                     firstFloatPtr(raw.WACCPct),
+		revCAGR:                  firstFloatPtr(raw.ReverseDCFImpliedCAGRPct, raw.ImpliedFCFCAGRPct),
+		revCAGR10Y:               raw.ReverseDCF10YImpliedCAGRPct,
+		dcfBase:                  firstFloatPtr(raw.DCFBaseValue, raw.BaseIntrinsicValue),
+		tg0:                      firstFloatPtr(raw.DCFZeroTerminalValue),
+		gaapPE:                   raw.GAAPTtmPE,
+		yfInfoPE:                 raw.YFInfoPE,
+		peStatus:                 raw.PEStatus,
+		gaapTTMNetIncome:         raw.GAAPTtmNetIncome,
+		gaapTTMPretaxIncome:      raw.GAAPTtmPretaxIncome,
+		gaapTTMPretaxMargin:      raw.GAAPTtmPretaxMargin,
+		gaapTTMEBITDA:            raw.GAAPTtmEBITDA,
+		gaapEVEBITDA:             raw.GAAPTtmEVEBITDA,
+		proFormaEVEBITDA:         raw.ProFormaEVEBITDA,
+		priceToSales:             raw.PriceToSales,
+		priceToBook:              raw.PriceToBook,
+		priceToTangibleBook:      raw.PriceToTangibleBook,
+		netDebt:                  firstFloatPtr(raw.NetDebtUsed, raw.InfoNetDebt),
+		netCash:                  raw.NetCash,
 	}
-	if va.wacc == nil && raw.WACC != nil {
-		va.wacc = raw.WACC.WACCPct
+	if raw.WACC != nil {
+		if va.wacc == nil {
+			va.wacc = raw.WACC.WACCPct
+		}
+		va.betaBlume = firstFloatPtr(raw.WACC.BetaBlume, raw.WACC.BetaUsed)
+		va.rf10YTreasury = raw.WACC.RiskFreePct
 	}
 	if va.revCAGR == nil && raw.ReverseDCF != nil {
 		va.revCAGR = firstFloatPtr(raw.ReverseDCF.ReverseDCFImpliedCAGRPct, raw.ReverseDCF.ImpliedFCFCAGRPct, raw.ReverseDCF.ImpliedCAGRPct)

@@ -41,6 +41,7 @@ _STATIC_USD_PER_UNIT: dict[str, float] = {
 _INDUSTRY_PEER_RULES: list[tuple[tuple[str, ...], list[str]]] = [
     (("drug-manufacturers", "pharma", "biotech", "biotechnology", "healthcare"), ["LLY", "MRK", "ABBV", "PFE", "JNJ", "AMGN", "GILD"]),
     (("semiconductor", "chip"), ["NVDA", "AVGO", "AMD", "AMAT", "LRCX", "KLAC", "TSM"]),
+    (("communication services", "internet content", "telecom", "media"), ["GOOGL", "META", "NFLX", "DIS", "TMUS"]),
     (("software", "internet", "cloud", "information technology", "technology"), ["MSFT", "ORCL", "CRM", "GOOGL", "META", "ADBE"]),
     (("auto", "vehicle", "automotive"), ["TSLA", "GM", "F", "TM", "RIVN"]),
     (("bank", "financial", "insurance", "capital markets", "credit"), ["JPM", "BAC", "WFC", "C", "GS", "MS"]),
@@ -51,7 +52,6 @@ _INDUSTRY_PEER_RULES: list[tuple[tuple[str, ...], list[str]]] = [
     (("basic materials", "mining", "metals", "chemical"), ["LIN", "BHP", "RIO", "FCX", "NEM"]),
     (("utilities",), ["NEE", "DUK", "SO", "D", "AEP"]),
     (("real estate", "reit"), ["PLD", "AMT", "EQIX", "SPG", "O"]),
-    (("communication services", "telecom", "media"), ["GOOGL", "META", "NFLX", "DIS", "TMUS"]),
 ]
 
 
@@ -395,7 +395,13 @@ def _sum_ttm_row(df: pd.DataFrame | None, row_names: list[str], max_quarters: in
 def compute_ttm_fcf_from_cashflow(cf_df: pd.DataFrame | None) -> dict[str, float | None]:
     """Compute GAAP TTM FCF (OCF - |CapEx|) and SBC-adjusted FCF using per-row 4Q non-NaN slicing."""
     if cf_df is None or cf_df.empty:
-        return {"gaap_ttm_fcf": None, "sbc_adjusted_fcf": None, "ttm_sbc": None}
+        return {
+            "gaap_ttm_fcf": None,
+            "sbc_adjusted_fcf": None,
+            "ttm_sbc": None,
+            "ttm_operating_cashflow": None,
+            "ttm_capex": None,
+        }
 
     ocf = _sum_ttm_row(cf_df, ["Operating Cash Flow", "Cash Flow From Continuing Operating Activities"])
     capex = _sum_ttm_row(cf_df, ["Capital Expenditure", "Purchase Of PPE"])
@@ -412,11 +418,13 @@ def compute_ttm_fcf_from_cashflow(cf_df: pd.DataFrame | None) -> dict[str, float
         "gaap_ttm_fcf": gaap_fcf,
         "sbc_adjusted_fcf": sbc_adj,
         "ttm_sbc": ttm_sbc,
+        "ttm_operating_cashflow": ocf,
+        "ttm_capex": abs(capex) if capex is not None else None,
     }
 
 
 def compute_ttm_margins_from_income(inc_df: pd.DataFrame | None) -> dict[str, float | None]:
-    """Compute GAAP TTM revenue, gross profit, net income, pretax income, EBITDA, and margin %."""
+    """Compute GAAP TTM revenue, gross profit, operating income, net income, pretax income, EBITDA, and margin %."""
     rev = _sum_ttm_row(inc_df, ["Total Revenue", "Operating Revenue"], max_quarters=4)
     gp = _sum_ttm_row(inc_df, ["Gross Profit"], max_quarters=4)
     op_inc = _sum_ttm_row(inc_df, ["Operating Income", "EBIT"], max_quarters=4)
@@ -433,6 +441,7 @@ def compute_ttm_margins_from_income(inc_df: pd.DataFrame | None) -> dict[str, fl
     return {
         "gaap_ttm_revenue": rev,
         "gaap_ttm_gross_profit": gp,
+        "gaap_ttm_operating_income": op_inc,
         "gaap_ttm_net_income": ni,
         "gaap_ttm_pretax_income": pretax,
         "gaap_ttm_pretax_margin": pm_pct,
@@ -487,7 +496,8 @@ def _extract_peer_row(
     else:
         raw_fcf = info.get("freeCashflow")
         fcf = (float(raw_fcf) * fx_rate) if (raw_fcf is not None and fin_ccy != trade_ccy) else raw_fcf
-    p_fcf = (float(mcap) / float(fcf)) if (mcap and fcf and float(fcf) > 0) else None
+    raw_p_fcf = (float(mcap) / float(fcf)) if (mcap and fcf and float(fcf) > 0) else None
+    p_fcf = raw_p_fcf if (raw_p_fcf is not None and 0.0 < raw_p_fcf <= 200.0) else None
     if force_none_pe:
         pe_val = None
     elif pe_override is not None:
@@ -550,6 +560,30 @@ def _extract_peer_row(
     }
 
 
+_ISSUER_SUFFIXES = {
+    "inc", "incorporated", "corp", "corporation", "holdings", "holding", "group",
+    "co", "company", "ltd", "limited", "plc", "nv", "sa", "se", "ag", "ab", "asa",
+    "kk", "spa", "oyj", "class", "cl", "series", "ser", "common", "stock",
+    "ordinary", "shares", "adr", "ads", "a", "b", "c",
+}
+
+
+def _normalize_issuer_name(info: dict[str, Any]) -> str:
+    """Normalize shortName/longName by stripping punctuation, share-class, and corporate suffixes."""
+    raw = str(info.get("shortName") or info.get("longName") or "").lower().strip()
+    if not raw:
+        return ""
+    for ch in (",", ".", "&", "(", ")", "-", "/"):
+        raw = raw.replace(ch, " ")
+    tokens = [t for t in raw.split() if t and t not in _ISSUER_SUFFIXES]
+    return " ".join(tokens)
+
+
+def _issuer_identity(info: dict[str, Any]) -> tuple[str | None, str]:
+    cik = str(info.get("cik") or "").strip()
+    return (cik or None, _normalize_issuer_name(info))
+
+
 def fetch_peer_multiples(
     ticker: str,
     peers: list[str] | None,
@@ -597,11 +631,27 @@ def fetch_peer_multiples(
     )
     t_gm = target_gross_margin_pct if target_gross_margin_pct is not None else target_row.get("gross_margin_pct")
 
+    seen_ciks: set[str] = set()
+    seen_names: set[str] = set()
+    t_cik, t_name = _issuer_identity(target_info)
+    if t_cik:
+        seen_ciks.add(t_cik)
+    if t_name:
+        seen_names.add(t_name)
+
     peer_rows: list[dict[str, Any]] = []
     excluded_outlier_peers: list[str] = []
-    for sym in clean_peers:
+
+    def _try_add_peer(sym: str) -> None:
         try:
             p_info = get_yf_ticker(sym).info or {}
+            p_cik, p_name = _issuer_identity(p_info)
+            if (p_cik and p_cik in seen_ciks) or (p_name and p_name in seen_names):
+                return
+            if p_cik:
+                seen_ciks.add(p_cik)
+            if p_name:
+                seen_names.add(p_name)
             row = _extract_peer_row(sym, p_info)
             p_gm = row.get("gross_margin_pct")
             aligned = True if (t_gm is None or p_gm is None or abs(float(p_gm) - float(t_gm)) <= 20.0) else False
@@ -610,7 +660,20 @@ def fetch_peer_multiples(
                 excluded_outlier_peers.append(sym)
             peer_rows.append(row)
         except Exception:
-            continue
+            return
+
+    for sym in clean_peers:
+        _try_add_peer(sym)
+
+    if len(peer_rows) < 3:
+        fb_peers = resolve_fallback_peers(norm_target, target_info, max_peers=8)
+        for fb_sym in fb_peers:
+            if len(peer_rows) >= 5:
+                break
+            if fb_sym in seen:
+                continue
+            seen.add(fb_sym)
+            _try_add_peer(fb_sym)
 
     metric_keys = [
         "pe", "forward_pe", "ev_to_ebitda", "ev_to_sales",
@@ -722,6 +785,7 @@ def compute_valuation(
     for k in (
         "gaap_ttm_revenue",
         "gaap_ttm_gross_profit",
+        "gaap_ttm_operating_income",
         "gaap_ttm_net_income",
         "gaap_ttm_pretax_income",
         "gaap_ttm_ebitda",
@@ -730,7 +794,7 @@ def compute_valuation(
 
     tax_rate = 0.21
     cf_ttm = compute_ttm_fcf_from_cashflow(getattr(t_obj, "quarterly_cashflow", None))
-    for k in ("gaap_ttm_fcf", "sbc_adjusted_fcf", "ttm_sbc"):
+    for k in ("gaap_ttm_fcf", "sbc_adjusted_fcf", "ttm_sbc", "ttm_operating_cashflow", "ttm_capex"):
         cf_ttm[k] = _scale(cf_ttm[k])
     ttm_interest = extract_ttm_interest_expense(t_obj) * fx_rate
     yf_info_fcf = _scale(info.get("freeCashflow"))
@@ -745,9 +809,11 @@ def compute_valuation(
     if levered_fcf is not None and math.isfinite(float(levered_fcf)):
         fcff_ttm = float(levered_fcf) + abs(ttm_interest) * (1.0 - tax_rate)
 
-    p_fcf_gaap = (float(mcap) / float(levered_fcf)) if (mcap and levered_fcf and float(levered_fcf) > 0) else None
+    raw_p_fcf_gaap = (float(mcap) / float(levered_fcf)) if (mcap and levered_fcf and float(levered_fcf) > 0) else None
+    p_fcf_gaap = raw_p_fcf_gaap if (raw_p_fcf_gaap is not None and 0.0 < raw_p_fcf_gaap <= 200.0) else None
     sbc_adj = cf_ttm["sbc_adjusted_fcf"]
-    p_fcf_sbc_adj = (float(mcap) / float(sbc_adj)) if (mcap and sbc_adj and float(sbc_adj) > 0) else None
+    raw_p_fcf_sbc = (float(mcap) / float(sbc_adj)) if (mcap and sbc_adj and float(sbc_adj) > 0) else None
+    p_fcf_sbc_adj = raw_p_fcf_sbc if (raw_p_fcf_sbc is not None and 0.0 < raw_p_fcf_sbc <= 200.0) else None
 
     rev_growth = info.get("revenueGrowth")
     if rev_growth is not None and math.isfinite(float(rev_growth)):
@@ -858,6 +924,77 @@ def compute_valuation(
     tbv = _scale(_sum_ttm_row(bs_df, ["Tangible Book Value"], max_quarters=1))
     st_eq = _scale(_sum_ttm_row(bs_df, ["Stockholders Equity", "Common Stock Equity"], max_quarters=1))
 
+    gaap_ttm_op_inc = inc_margins["gaap_ttm_operating_income"]
+    gaap_ttm_rev = inc_margins["gaap_ttm_revenue"]
+
+    distortion_reasons: list[str] = []
+    if (
+        gaap_ttm_ni is not None
+        and gaap_ttm_op_inc is not None
+        and float(gaap_ttm_ni) > 0.0
+        and float(gaap_ttm_op_inc) > 0.0
+        and float(gaap_ttm_ni) > 1.25 * float(gaap_ttm_op_inc)
+    ):
+        distortion_reasons.append(
+            f"GAAP TTM net income ({gaap_ttm_ni:,.0f}) > 1.25x operating income ({gaap_ttm_op_inc:,.0f})"
+        )
+    if (
+        gaap_ttm_ev_ebitda is not None
+        and yf_info_ev_ebitda is not None
+        and float(gaap_ttm_ev_ebitda) > 0.0
+        and 0.0 < float(yf_info_ev_ebitda) < 200.0
+        and gaap_ttm_ni is not None
+        and float(gaap_ttm_ni) > 0.0
+        and abs(float(gaap_ttm_ev_ebitda) - float(yf_info_ev_ebitda)) / float(yf_info_ev_ebitda) > 0.25
+    ):
+        distortion_reasons.append(
+            f"GAAP TTM EV/EBITDA ({gaap_ttm_ev_ebitda:.2f}x) diverges >25% from normalized Yahoo EV/EBITDA ({float(yf_info_ev_ebitda):.2f}x)"
+        )
+    earnings_distortion_flag = len(distortion_reasons) > 0
+    earnings_distortion_reason = "; ".join(distortion_reasons) if earnings_distortion_flag else None
+
+    peer_ev_ebitda_override = gaap_ttm_ev_ebitda
+    if (
+        not is_financial_sector
+        and earnings_distortion_flag
+        and yf_info_ev_ebitda is not None
+        and 0.0 < float(yf_info_ev_ebitda) < 200.0
+    ):
+        peer_ev_ebitda_override = float(yf_info_ev_ebitda)
+
+    capex_cycle_flag = False
+    ttm_capex = cf_ttm["ttm_capex"]
+    ttm_ocf = cf_ttm["ttm_operating_cashflow"]
+    capex_to_revenue_pct: float | None = None
+    normalized_mid_cycle_fcff: float | None = None
+    normalized_capex_dcf_base: float | None = None
+    if (
+        gaap_ttm_rev is not None
+        and float(gaap_ttm_rev) > 0.0
+        and ttm_capex is not None
+        and (float(ttm_capex) / float(gaap_ttm_rev)) > 0.15
+        and cf_ttm["gaap_ttm_fcf"] is not None
+        and gaap_ttm_op_inc is not None
+        and float(gaap_ttm_op_inc) > 0.0
+        and float(cf_ttm["gaap_ttm_fcf"]) < 0.50 * float(gaap_ttm_op_inc)
+    ):
+        capex_cycle_flag = True
+        capex_to_revenue_pct = round_opt(float(ttm_capex) / float(gaap_ttm_rev) * 100.0, 2)
+        if ttm_ocf is not None and fcff_ttm is not None:
+            cand_fcff = float(ttm_ocf) - (0.12 * float(gaap_ttm_rev)) + abs(ttm_interest) * (1.0 - tax_rate)
+            if cand_fcff > float(fcff_ttm):
+                normalized_mid_cycle_fcff = cand_fcff
+                if shares and float(shares) > 0.0:
+                    normalized_capex_dcf_base = _dcf_per_share(
+                        cand_fcff,
+                        float(shares),
+                        net_debt_used,
+                        wacc_pct,
+                        fcf_growth_pct,
+                        terminal_growth_pct=2.5,
+                        years=5,
+                    )
+
     peer_info = fetch_peer_multiples(
         norm,
         peers,
@@ -865,7 +1002,7 @@ def compute_valuation(
         target_gross_margin_pct=inc_margins["gaap_gross_margin_pct"],
         target_pe_override=gaap_ttm_pe,
         force_none_target_pe=force_none_pe,
-        target_ev_ebitda_override=gaap_ttm_ev_ebitda,
+        target_ev_ebitda_override=peer_ev_ebitda_override,
         force_none_target_ev_ebitda=force_none_ev_ebitda,
         force_none_target_ev_sales=force_none_ev_sales,
         target_rev_override=inc_margins["gaap_ttm_revenue"],
@@ -896,6 +1033,7 @@ def compute_valuation(
         "price_to_tangible_book": target_row.get("price_to_tangible_book"),
         "gaap_ttm_revenue": round_opt(inc_margins["gaap_ttm_revenue"], 0),
         "gaap_ttm_gross_profit": round_opt(inc_margins["gaap_ttm_gross_profit"], 0),
+        "gaap_ttm_operating_income": round_opt(gaap_ttm_op_inc, 0),
         "gaap_ttm_net_income": round_opt(gaap_ttm_ni, 0),
         "gaap_ttm_pretax_income": round_opt(inc_margins["gaap_ttm_pretax_income"], 0),
         "gaap_ttm_pretax_margin": round_opt(inc_margins["gaap_ttm_pretax_margin"], 2),
@@ -906,6 +1044,13 @@ def compute_valuation(
         "gaap_ttm_ev_ebitda": round_opt(gaap_ttm_ev_ebitda, 2),
         "pro_forma_ev_ebitda": round_opt(pro_forma_ev_ebitda, 2),
         "yf_info_ev_ebitda": round_opt(yf_info_ev_ebitda, 2),
+        "earnings_distortion_flag": earnings_distortion_flag,
+        "earnings_distortion_reason": earnings_distortion_reason,
+        "capex_cycle_flag": capex_cycle_flag,
+        "ttm_capex": round_opt(ttm_capex, 2) if capex_cycle_flag else None,
+        "capex_to_revenue_pct": capex_to_revenue_pct,
+        "normalized_mid_cycle_fcff": round_opt(normalized_mid_cycle_fcff, 0),
+        "normalized_capex_dcf_base": round_opt(normalized_capex_dcf_base, 2),
         "enterprise_value": round_opt(ev_val, 0),
         "gaap_gross_margin_pct": round_opt(inc_margins["gaap_gross_margin_pct"], 2),
         "gaap_operating_margin_pct": round_opt(inc_margins["gaap_operating_margin_pct"], 2),
