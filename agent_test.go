@@ -1095,3 +1095,37 @@ func TestEvidenceCollector_BankModeAndOTMSkew(t *testing.T) {
 		t.Errorf("expected OTM skew label with component IVs, got: %s", optEntry)
 	}
 }
+
+func TestEvidenceCollector_ADRCurrencyNormalizationAndFallbackPeers(t *testing.T) {
+	ec := &evidenceCollector{targetTicker: "NVO"}
+	ec.record("get_valuation_analysis", map[string]any{"ticker": "NVO"}, `{
+		"ticker": "NVO",
+		"financial_currency": "DKK",
+		"trading_currency": "USD",
+		"fx_rate_applied": 0.145,
+		"gaap_ttm_pe": 24.10,
+		"gaap_ttm_ev_ebitda": 18.20,
+		"wacc": {"wacc_pct": 8.40},
+		"dcf": {"dcf_applicable": true, "dcf_base_value": 115.00},
+		"reverse_dcf_implied_cagr_pct": 11.20,
+		"peer_multiples": {
+			"peer_source": "industry_fallback",
+			"aligned_peers": ["LLY", "MRK", "ABBV", "PFE"],
+			"aligned_peer_medians": {"pe": 22.50, "ev_to_ebitda": 16.40}
+		}
+	}`)
+
+	snap := ec.snapshot()
+	if len(snap.Entries) != 1 {
+		t.Fatalf("expected 1 evidence entry, got %d", len(snap.Entries))
+	}
+	entry := snap.Entries[0]
+	for _, want := range []string{
+		"fx=DKK->USD (rate=0.1450; valuation normalized to USD, raw quarterly statements in DKK)",
+		"aligned_peers(LLY,MRK,ABBV,PFE)=[ev_to_ebitda=16.40 pe=22.50]",
+	} {
+		if !strings.Contains(entry, want) {
+			t.Errorf("expected %q in ADR EvidenceLedger entry, got: %s", want, entry)
+		}
+	}
+}

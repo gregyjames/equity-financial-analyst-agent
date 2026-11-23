@@ -7,6 +7,7 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+import yfinance as yf
 from scipy.optimize import brentq
 
 from data import (
@@ -16,6 +17,149 @@ from data import (
     ttl_cache_get,
     ttl_cache_set,
 )
+
+
+_STATIC_USD_PER_UNIT: dict[str, float] = {
+    "USD": 1.0,
+    "DKK": 0.145,
+    "EUR": 1.08,
+    "GBP": 1.27,
+    "JPY": 0.0065,
+    "TWD": 0.031,
+    "CHF": 1.13,
+    "CAD": 0.72,
+    "AUD": 0.65,
+    "CNY": 0.138,
+    "HKD": 0.128,
+    "KRW": 0.00072,
+    "INR": 0.0119,
+    "BRL": 0.175,
+    "SEK": 0.094,
+    "NOK": 0.091,
+}
+
+_INDUSTRY_PEER_RULES: list[tuple[tuple[str, ...], list[str]]] = [
+    (("drug-manufacturers", "pharma", "biotech", "biotechnology", "healthcare"), ["LLY", "MRK", "ABBV", "PFE", "JNJ", "AMGN", "GILD"]),
+    (("semiconductor", "chip"), ["NVDA", "AVGO", "AMD", "AMAT", "LRCX", "KLAC", "TSM"]),
+    (("software", "internet", "cloud", "information technology", "technology"), ["MSFT", "ORCL", "CRM", "GOOGL", "META", "ADBE"]),
+    (("auto", "vehicle", "automotive"), ["TSLA", "GM", "F", "TM", "RIVN"]),
+    (("bank", "financial", "insurance", "capital markets", "credit"), ["JPM", "BAC", "WFC", "C", "GS", "MS"]),
+    (("e-commerce", "ecommerce", "retail", "consumer cyclical"), ["AMZN", "WMT", "COST", "MELI", "SHOP"]),
+    (("energy", "oil", "gas"), ["XOM", "CVX", "COP", "SHEL", "TTE"]),
+    (("consumer defensive", "beverage", "household", "packaged foods", "tobacco"), ["PG", "KO", "PEP", "UL", "COST"]),
+    (("industrial", "aerospace", "defense", "machinery"), ["GE", "RTX", "HON", "CAT", "DE"]),
+    (("basic materials", "mining", "metals", "chemical"), ["LIN", "BHP", "RIO", "FCX", "NEM"]),
+    (("utilities",), ["NEE", "DUK", "SO", "D", "AEP"]),
+    (("real estate", "reit"), ["PLD", "AMT", "EQIX", "SPG", "O"]),
+    (("communication services", "telecom", "media"), ["GOOGL", "META", "NFLX", "DIS", "TMUS"]),
+]
+
+
+def _resolve_currency_pair(info: dict[str, Any]) -> tuple[str, str, float]:
+    """Return (fin_ccy, trade_ccy, fx_rate) where fx_rate converts fin_ccy -> trade_ccy."""
+    trade_ccy = str(info.get("currency") or "USD").strip().upper() or "USD"
+    fin_ccy = str(info.get("financialCurrency") or trade_ccy).strip().upper() or trade_ccy
+    if fin_ccy == trade_ccy:
+        return fin_ccy, trade_ccy, 1.0
+    override = info.get("_fx_rate_override")
+    if override is not None:
+        try:
+            ov = float(override)
+            if math.isfinite(ov) and ov > 0.0:
+                return fin_ccy, trade_ccy, ov
+        except (TypeError, ValueError):
+            pass
+    return fin_ccy, trade_ccy, fetch_fx_rate(fin_ccy, trade_ccy)
+
+
+def fetch_fx_rate(fin_ccy: str, trade_ccy: str) -> float:
+    """Fetch spot FX rate (fin_ccy -> trade_ccy) via yfinance, with static major-currency fallback."""
+    src = fin_ccy.strip().upper()
+    dst = trade_ccy.strip().upper()
+    if not src or not dst or src == dst:
+        return 1.0
+
+    cache_key = ("fx_rate", src, dst)
+    hit, cached = ttl_cache_get(cache_key)
+    if hit and isinstance(cached, (int, float)) and cached > 0.0:
+        return float(cached)
+
+    def _query_pair(pair_sym: str) -> float | None:
+        try:
+            t = yf.Ticker(pair_sym)
+            fi = getattr(t, "fast_info", None)
+            if fi is not None:
+                lp = fi.get("last_price") if isinstance(fi, dict) else getattr(fi, "last_price", None)
+                if lp is not None and math.isfinite(float(lp)) and float(lp) > 0.0:
+                    return float(lp)
+            hist = t.history(period="5d")
+            if hist is not None and not hist.empty and "Close" in hist.columns:
+                closes = hist["Close"].dropna()
+                if len(closes) > 0:
+                    val = float(closes.iloc[-1])
+                    if math.isfinite(val) and val > 0.0:
+                        return val
+        except Exception:
+            return None
+        return None
+
+    rate = _query_pair(f"{src}{dst}=X")
+    if rate is None:
+        inv = _query_pair(f"{dst}{src}=X")
+        if inv is not None and inv > 0.0:
+            rate = 1.0 / inv
+
+    if rate is None:
+        src_usd = _STATIC_USD_PER_UNIT.get(src)
+        dst_usd = _STATIC_USD_PER_UNIT.get(dst)
+        if src_usd is not None and dst_usd is not None and dst_usd > 0.0:
+            rate = src_usd / dst_usd
+        else:
+            rate = 1.0
+
+    ttl_cache_set(cache_key, float(rate))
+    return float(rate)
+
+
+def resolve_fallback_peers(ticker: str, info: dict[str, Any], max_peers: int = 5) -> list[str]:
+    """Resolve up to max_peers peers from yf.Industry or deterministic industry/sector map."""
+    norm = ticker.strip().upper()
+    candidates: list[str] = []
+
+    industry_key = str(info.get("industryKey") or "").strip()
+    if industry_key:
+        try:
+            ind_obj = yf.Industry(industry_key)
+            top = getattr(ind_obj, "top_companies", None)
+            if top is not None and hasattr(top, "empty") and not top.empty:
+                if "symbol" in top.columns:
+                    candidates.extend(str(s) for s in top["symbol"].tolist())
+                else:
+                    candidates.extend(str(s) for s in top.index.tolist())
+        except Exception:
+            pass
+
+    if not candidates:
+        haystack = " ".join([
+            industry_key.lower(),
+            str(info.get("industry") or "").lower(),
+            str(info.get("sector") or "").lower(),
+        ])
+        for keywords, peer_list in _INDUSTRY_PEER_RULES:
+            if any(kw in haystack for kw in keywords):
+                candidates = list(peer_list)
+                break
+
+    out: list[str] = []
+    seen = {norm}
+    for sym in candidates:
+        clean = str(sym).strip().upper()
+        if clean and clean not in seen:
+            seen.add(clean)
+            out.append(clean)
+        if len(out) >= max_peers:
+            break
+    return out
 
 
 def blume_adjust_beta(raw_beta: float) -> float:
@@ -336,8 +480,13 @@ def _extract_peer_row(
     equity_override: float | None = None,
     tbv_override: float | None = None,
 ) -> dict[str, Any]:
+    fin_ccy, trade_ccy, fx_rate = _resolve_currency_pair(info)
     mcap = info.get("marketCap")
-    fcf = fcf_override if fcf_override is not None else info.get("freeCashflow")
+    if fcf_override is not None:
+        fcf = fcf_override
+    else:
+        raw_fcf = info.get("freeCashflow")
+        fcf = (float(raw_fcf) * fx_rate) if (raw_fcf is not None and fin_ccy != trade_ccy) else raw_fcf
     p_fcf = (float(mcap) / float(fcf)) if (mcap and fcf and float(fcf) > 0) else None
     if force_none_pe:
         pe_val = None
@@ -346,17 +495,32 @@ def _extract_peer_row(
     else:
         pe_val = info.get("trailingPE")
 
+    fx_ev: float | None = None
+    if fx_rate != 1.0 and mcap and float(mcap) > 0:
+        p_debt = float(info.get("totalDebt") or 0.0) * fx_rate
+        p_cash = float(info.get("totalCash") or 0.0) * fx_rate
+        fx_ev = float(mcap) + (p_debt - p_cash)
+
     if force_none_ev_ebitda:
         ev_ebitda_val = None
     elif ev_ebitda_override is not None:
         ev_ebitda_val = ev_ebitda_override
+    elif fx_ev is not None and info.get("ebitda") and float(info["ebitda"]) > 0:
+        ev_ebitda_val = fx_ev / (float(info["ebitda"]) * fx_rate)
     else:
         ev_ebitda_val = info.get("enterpriseToEbitda")
 
-    ev_sales_val = None if force_none_ev_sales else info.get("enterpriseToRevenue")
+    if force_none_ev_sales:
+        ev_sales_val = None
+    elif fx_ev is not None and info.get("totalRevenue") and float(info["totalRevenue"]) > 0:
+        ev_sales_val = fx_ev / (float(info["totalRevenue"]) * fx_rate)
+    else:
+        ev_sales_val = info.get("enterpriseToRevenue")
 
     if mcap and float(mcap) > 0 and rev_override and float(rev_override) > 0:
         p_s_val = float(mcap) / float(rev_override)
+    elif fx_rate != 1.0 and mcap and float(mcap) > 0 and info.get("totalRevenue") and float(info["totalRevenue"]) > 0:
+        p_s_val = float(mcap) / (float(info["totalRevenue"]) * fx_rate)
     else:
         p_s_val = info.get("priceToSalesTrailing12Months")
 
@@ -413,6 +577,11 @@ def fetch_peer_multiples(
             break
 
     target_info = get_yf_ticker(norm_target).info or {}
+    if clean_peers:
+        peer_source = "related_tickers"
+    else:
+        clean_peers = resolve_fallback_peers(norm_target, target_info, max_peers=5)
+        peer_source = "industry_fallback"
     target_row = _extract_peer_row(
         norm_target,
         target_info,
@@ -470,6 +639,7 @@ def fetch_peer_multiples(
     return {
         "target": {k: v for k, v in target_row.items() if v is not None},
         "peers": [{k: v for k, v in r.items() if v is not None} for r in peer_rows],
+        "peer_source": peer_source,
         "peer_medians": peer_medians,
         "target_vs_peer_pct": target_vs_peer_pct,
         "aligned_peers": [r["ticker"] for r in aligned_rows if r["ticker"] != norm_target],
@@ -524,8 +694,13 @@ def compute_valuation(
 
     spot = info.get("currentPrice") or info.get("regularMarketPrice")
     mcap = info.get("marketCap")
-    total_debt = float(info.get("totalDebt") or 0.0)
-    total_cash = float(info.get("totalCash") or 0.0)
+    fin_ccy, trade_ccy, fx_rate = _resolve_currency_pair(info)
+
+    def _scale(v: float | None) -> float | None:
+        return (float(v) * fx_rate) if v is not None else None
+
+    total_debt = float(info.get("totalDebt") or 0.0) * fx_rate
+    total_cash = float(info.get("totalCash") or 0.0) * fx_rate
     info_net_debt = total_debt - total_cash
     extra_nd = float(extra_net_debt) if (extra_net_debt and math.isfinite(float(extra_net_debt))) else 0.0
     net_debt_used = info_net_debt + extra_nd
@@ -535,6 +710,8 @@ def compute_valuation(
     if bs_df is None or (hasattr(bs_df, "empty") and bs_df.empty):
         bs_df = getattr(t_obj, "balance_sheet", None)
     bs_nd = extract_balance_sheet_net_debt(bs_df)
+    for k in ("balance_sheet_total_debt", "balance_sheet_cash", "balance_sheet_net_debt"):
+        bs_nd[k] = _scale(bs_nd[k])
     net_debt_lease_delta = (
         (info_net_debt - bs_nd["balance_sheet_net_debt"])
         if bs_nd["balance_sheet_net_debt"] is not None
@@ -542,11 +719,21 @@ def compute_valuation(
     )
 
     inc_margins = compute_ttm_margins_from_income(getattr(t_obj, "quarterly_income_stmt", None))
+    for k in (
+        "gaap_ttm_revenue",
+        "gaap_ttm_gross_profit",
+        "gaap_ttm_net_income",
+        "gaap_ttm_pretax_income",
+        "gaap_ttm_ebitda",
+    ):
+        inc_margins[k] = _scale(inc_margins[k])
 
     tax_rate = 0.21
     cf_ttm = compute_ttm_fcf_from_cashflow(getattr(t_obj, "quarterly_cashflow", None))
-    ttm_interest = extract_ttm_interest_expense(t_obj)
-    yf_info_fcf = info.get("freeCashflow")
+    for k in ("gaap_ttm_fcf", "sbc_adjusted_fcf", "ttm_sbc"):
+        cf_ttm[k] = _scale(cf_ttm[k])
+    ttm_interest = extract_ttm_interest_expense(t_obj) * fx_rate
+    yf_info_fcf = _scale(info.get("freeCashflow"))
     if cf_ttm["gaap_ttm_fcf"] is not None:
         levered_fcf = cf_ttm["gaap_ttm_fcf"]
         fcf_source = "quarterly_cashflow_4q"
@@ -629,9 +816,12 @@ def compute_valuation(
     sector = str(info.get("sector") or "").strip()
     is_financial_sector = sector.lower() in {"financial services", "financials", "financial"}
 
-    ev_val = info.get("enterpriseValue")
-    if ev_val is None and mcap and float(mcap) > 0:
-        ev_val = float(mcap) + info_net_debt
+    if fx_rate != 1.0:
+        ev_val = (float(mcap) + info_net_debt) if (mcap and float(mcap) > 0) else None
+    else:
+        ev_val = info.get("enterpriseValue")
+        if ev_val is None and mcap and float(mcap) > 0:
+            ev_val = float(mcap) + info_net_debt
     gaap_ttm_ebitda = inc_margins["gaap_ttm_ebitda"]
     force_none_ev_ebitda = gaap_ttm_ebitda is not None and float(gaap_ttm_ebitda) <= 0.0
     gaap_ttm_ev_ebitda = (
@@ -665,8 +855,8 @@ def compute_valuation(
         force_none_ev_ebitda = True
         force_none_ev_sales = True
 
-    tbv = _sum_ttm_row(bs_df, ["Tangible Book Value"], max_quarters=1)
-    st_eq = _sum_ttm_row(bs_df, ["Stockholders Equity", "Common Stock Equity"], max_quarters=1)
+    tbv = _scale(_sum_ttm_row(bs_df, ["Tangible Book Value"], max_quarters=1))
+    st_eq = _scale(_sum_ttm_row(bs_df, ["Stockholders Equity", "Common Stock Equity"], max_quarters=1))
 
     peer_info = fetch_peer_multiples(
         norm,
@@ -687,6 +877,9 @@ def compute_valuation(
     out: dict[str, Any] = {
         "ticker": norm,
         "source": "yfinance",
+        "financial_currency": fin_ccy,
+        "trading_currency": trade_ccy,
+        "fx_rate_applied": round(fx_rate, 6),
         "is_financial_sector": is_financial_sector,
         "current_price": round_opt(spot, 2),
         "fcf_source": fcf_source,

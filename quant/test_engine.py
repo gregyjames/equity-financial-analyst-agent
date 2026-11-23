@@ -1043,6 +1043,118 @@ def test_jpm_bank_mode_pretax_margin_and_otm_skew_definition(monkeypatch):
     assert "OTM Put IV" in opt["put_call_skew_definition"]
 
 
+def test_nvo_adr_currency_normalization_and_empty_peer_fallback(monkeypatch):
+    import pandas as pd
+    import valuation
+
+    # 1. Verify fetch_fx_rate static fallback when offline
+    monkeypatch.setattr(valuation.yf, "Ticker", lambda _s: (_ for _ in ()).throw(RuntimeError("offline")))
+    assert abs(valuation.fetch_fx_rate("DKK", "USD") - 0.145) < 1e-6
+    assert valuation.fetch_fx_rate("USD", "USD") == 1.0
+
+    # 2. Simulate NVO reporting in DKK while trading in USD (_fx_rate_override=0.145)
+    #    and empty peers=[] triggering industry_fallback -> LLY, MRK, ABBV, PFE, JNJ.
+    class _FakeNVO:
+        quarterly_income_stmt = pd.DataFrame(
+            {
+                "2026-09-30": [75_000.0, 63_000.0, 35_000.0, 26_000.0, 38_000.0, 500.0],
+                "2026-06-30": [75_000.0, 63_000.0, 35_000.0, 26_000.0, 38_000.0, 500.0],
+                "2026-03-31": [75_000.0, 63_000.0, 35_000.0, 26_000.0, 38_000.0, 500.0],
+                "2025-12-31": [75_000.0, 63_000.0, 35_000.0, 26_000.0, 38_000.0, 500.0],
+            },
+            index=[
+                "Total Revenue",
+                "Gross Profit",
+                "Operating Income",
+                "Net Income",
+                "EBITDA",
+                "Interest Expense",
+            ],
+        )
+        quarterly_cashflow = pd.DataFrame(
+            {
+                "2026-09-30": [30_000.0, -5_000.0],
+                "2026-06-30": [30_000.0, -5_000.0],
+                "2026-03-31": [30_000.0, -5_000.0],
+                "2025-12-31": [30_000.0, -5_000.0],
+            },
+            index=["Operating Cash Flow", "Capital Expenditure"],
+        )
+        quarterly_balance_sheet = pd.DataFrame(
+            {"2026-09-30": [100_000.0, 20_000.0]},
+            index=["Total Debt", "Cash And Cash Equivalents"],
+        )
+        info = {
+            "financialCurrency": "DKK",
+            "currency": "USD",
+            "_fx_rate_override": 0.145,
+            "industryKey": "drug-manufacturers-general",
+            "sector": "Healthcare",
+            "currentPrice": 110.0,
+            "marketCap": 480_000.0,  # USD
+            "enterpriseValue": 560_000.0,  # Mixed-ccy Yahoo EV (should be recomputed!)
+            "totalDebt": 100_000.0,  # DKK -> 14,500 USD
+            "totalCash": 20_000.0,   # DKK -> 2,900 USD (net debt = 11,600 USD; EV = 491,600 USD)
+            "sharesOutstanding": 4_363.64,
+            "beta": 0.9,
+            "revenueGrowth": 0.18,
+            "grossMargins": 0.84,
+        }
+
+    class _FakePharmaPeer:
+        def __init__(self, pe: float, ev_eb: float, gm: float):
+            self.info = {
+                "trailingPE": pe,
+                "enterpriseToEbitda": ev_eb,
+                "grossMargins": gm,
+                "currency": "USD",
+                "financialCurrency": "USD",
+            }
+
+    pharma_peers = {
+        "LLY": _FakePharmaPeer(55.0, 35.0, 0.81),
+        "MRK": _FakePharmaPeer(16.0, 11.0, 0.76),
+        "ABBV": _FakePharmaPeer(22.0, 14.0, 0.72),
+        "PFE": _FakePharmaPeer(13.0, 9.0, 0.74),
+        "JNJ": _FakePharmaPeer(17.0, 12.0, 0.69),
+    }
+
+    monkeypatch.setattr(valuation.yf, "Industry", lambda _k: (_ for _ in ()).throw(RuntimeError("offline")))
+    monkeypatch.setattr(
+        valuation,
+        "get_yf_ticker",
+        lambda sym: _FakeNVO() if sym == "NVO_TEST" else pharma_peers[sym],
+    )
+
+    res = valuation.compute_valuation("NVO_TEST", peers=[], risk_free_rate_pct=4.5)
+    assert res["financial_currency"] == "DKK"
+    assert res["trading_currency"] == "USD"
+    assert res["fx_rate_applied"] == 0.145
+
+    # DKK TTM Rev=300k, EBITDA=152k, NI=104k, FCF=100k -> USD *0.145
+    assert res["gaap_ttm_revenue"] == round(300_000.0 * 0.145)
+    assert res["gaap_ttm_ebitda"] == round(152_000.0 * 0.145)
+    assert res["gaap_ttm_net_income"] == round(104_000.0 * 0.145)
+    assert res["gaap_ttm_fcf"] == round(100_000.0 * 0.145)
+    assert res["info_net_debt"] == round(80_000.0 * 0.145)
+    assert res["enterprise_value"] == round(480_000.0 + 80_000.0 * 0.145)
+
+    expected_pe = 480_000.0 / (104_000.0 * 0.145)
+    expected_ev_eb = (480_000.0 + 80_000.0 * 0.145) / (152_000.0 * 0.145)
+    assert abs(res["gaap_ttm_pe"] - expected_pe) < 0.05
+    assert abs(res["gaap_ttm_ev_ebitda"] - expected_ev_eb) < 0.05
+
+    # DCF intrinsic value must be in USD (~$50-$120 range), not ~7x inflated in DKK!
+    assert 20.0 < res["dcf"]["dcf_base_value"] < 200.0
+
+    # Empty peers=[] populated LLY, MRK, ABBV, PFE, JNJ via industry_fallback
+    pm = res["peer_multiples"]
+    assert pm["peer_source"] == "industry_fallback"
+    assert pm["aligned_peers"] == ["LLY", "MRK", "ABBV", "PFE", "JNJ"]
+    assert pm["aligned_peer_medians"]["pe"] == 17.0
+    assert pm["aligned_peer_medians"]["ev_to_ebitda"] == 12.0
+
+
 def test_serve_ndjson_persistent_worker_and_error_recovery():
     bars, _ = _make_synthetic_bars(60)
     proc = subprocess.Popen(
