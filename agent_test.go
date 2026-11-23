@@ -1156,8 +1156,21 @@ func TestEvidenceCollector_GOOGLDistortionsCapexWideCollarAndBetaLabels(t *testi
 		"short_term_investments": 76000000000.0,
 		"st_investments_pct_of_cash": 76.0,
 		"pure_cash_net_debt": 5000000000.0,
+		"ttm_stock_issuance": 62000000000.0,
+		"ttm_stock_repurchase": 12000000000.0,
+		"net_equity_issuance": 50000000000.0,
+		"ttm_debt_issuance": 15000000000.0,
+		"active_equity_dilution_flag": true,
 		"wacc": {"wacc_pct": 9.10, "beta_blume": 1.07, "risk_free_pct": 4.45},
-		"dcf": {"dcf_applicable": true, "dcf_base_value": 158.00}
+		"dcf": {"dcf_applicable": true, "dcf_base_value": 158.00},
+		"peer_multiples": {
+			"aligned_peers": ["META", "MSFT"],
+			"aligned_peer_medians": {"ev_to_ebitda": 18.20, "forward_pe": 24.50},
+			"peers": [
+				{"ticker": "META", "ev_to_ebitda": 16.40, "forward_pe": 22.10, "pe": 25.30, "gross_margin_pct": 81.2, "operating_margin_pct": 41.5},
+				{"ticker": "MSFT", "ev_to_ebitda": 20.00, "forward_pe": 26.90, "pe": 31.00, "gross_margin_pct": 69.5, "operating_margin_pct": 44.6}
+			]
+		}
 	}`)
 	ec.record("get_options_iv", map[string]any{"ticker": "GOOGL"}, `{
 		"ticker": "GOOGL",
@@ -1187,6 +1200,8 @@ func TestEvidenceCollector_GOOGLDistortionsCapexWideCollarAndBetaLabels(t *testi
 		"earnings_distortion=TRUE (GAAP TTM net income exceeds 125% of operating income due to non-operating gains)",
 		"capex_cycle=TRUE (capex/rev=18.75%, two_stage_capex_dcf_base=$189.60; Y1-2 elevated Capex tapering to 18% by Y5)",
 		"liquidity_split: cash_equiv=$24.00B vs st_inv=$76.00B (76.00% of cash); pure_cash_net_debt=$5.00B",
+		"equity_issuance: issued=$62.00B, repurchased=$12.00B, net_dilution=$50.00B, debt_issued=$15.00B [ACTIVE_DILUTION]",
+		"peer_rows: META(ev_ebitda=16.40x, fwd_pe=22.10, pe=25.30, gm=81.2%, om=41.5%); MSFT(ev_ebitda=20.00x, fwd_pe=26.90, pe=31.00, gm=69.5%, om=44.6%)",
 	} {
 		if !strings.Contains(snap.Entries[1], want) {
 			t.Errorf("expected %q in valuation entry, got: %s", want, snap.Entries[1])

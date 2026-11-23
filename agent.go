@@ -26,6 +26,7 @@ Your job is to conduct an end-to-end, evidence-backed analysis of any requested 
    - Market profile, technicals, quantitative volatility & options: get_ticker_overview, get_stock_snapshot, analyze_price_volatility (provides TA-Lib SMA 50/200, RSI-14, MACD, ADX-14, ATR-14, BBANDS, GARCH, HMM, and Volume Profile), get_options_iv (~30-DTE ATM IV, IV/GARCH ratio, Put/Call skew, and Implied Move ±%)
    - Fundamentals, valuation & capital return: get_financials (use statement="all" for a compact 3-statement snapshot in 1 call), get_financial_ratios, get_valuation_analysis (WACC, Bear/Base/Bull DCF sensitivity matrix, Reverse-DCF implied FCF CAGR, and peer multiples), get_corporate_actions, get_related_tickers
    - Qualitative filings, news & insider signals: get_10k_sections (business and risk_factors), get_8k_filings, get_stock_news, get_insider_activity
+   - **Mandatory Earnings-Call Guidance Check**: If latest-quarter management guidance (especially FY/next-year Capex, revenue, and margin outlook from the latest earnings call) is not already explicitly present in prefetched data, you MUST call get_stock_news and get_8k_filings before finishing research so risk/invalidation triggers are anchored to actual confirmed guidance rather than already-breached numbers.
    - Positioning & macro: get_short_interest, get_macro_context (treasury_yields)
    - Memory & self-calibration (when enabled):
      - Call recall_memory right after get_ticker_overview and get_related_tickers using related_tickers and industry/sector query & tags (omit ticker or pass related_tickers + query/tags to enable cross-company/sector recall of peer analyses, e.g. other neoclouds).
@@ -41,8 +42,8 @@ Your job is to conduct an end-to-end, evidence-backed analysis of any requested 
    - Current Price, Market Cap, and 3–5 bullet investment thesis
 2. **Performance Analysis**
    - Price returns (1W, 1M, 3M, 6M, 1Y) & trend vs 50D/200D SMA
-   - Revenue, margin, EPS, free cash flow, and balance-sheet trajectory: reconcile GAAP TTM margins (gaap_gross_margin_pct, gaap_operating_margin_pct) vs provider-adjusted ratios, and reconcile balance-sheet debt vs lease-adjusted net debt (net_debt_lease_delta). When net_debt < 0, ALWAYS state Net Cash as a positive figure (e.g., "Net Cash of +$50.64B (Net Debt: -$50.64B)"), never as a negative Net Cash. When liquidity_composition_warning is true (marketable securities >50% of total cash & ST investments), explicitly distinguish pure Cash & Equivalents from Marketable Securities/Strategic Equities and cite pure_cash_net_debt alongside headline Net Cash/Debt. For Financial Services / banks (is_financial_sector=true), NEVER report Enterprise Value, Net Cash equity bridge, EV/Sales, or EV/EBITDA; instead cite gaap_ttm_pretax_margin (not Yahoo's operatingMargins) so headline margins reconcile with the quarterly income table. For foreign ADRs where financial_currency != trading_currency (e.g., NVO reporting in DKK while trading in USD), explicitly state the FX conversion rate (fx_rate_applied) in Section 2, keep all valuation multiples, DCF, EV, Net Debt/Cash, and TTM valuation inputs in trading_currency (USD) as normalized by get_valuation_analysis, and clearly label the raw quarterly statement table column headers with financial_currency (or show both financial_currency and USD-equivalent TTM totals) so readers never see un-converted foreign-currency figures divided into a USD market cap.
-   - Valuation & peer context: cite CAPM WACC % (explicitly labeled as 5Y Monthly Blume-Adjusted Beta and 10Y Treasury Yield (WACC)), Reverse-DCF implied 5-year FCF growth (CAGR %), Bear/Base/Bull DCF intrinsic values, the Terminal Growth Sensitivity Matrix (0.0% / 1.5% / 2.5% terminal growth, including zero-terminal-growth value to reconcile with Section 6's Bear Scenario), pro-forma M&A net debt impact (pass extra_net_debt to get_valuation_analysis when a pending acquisition is disclosed in 8-K/news), and Margin-Aligned Peer Medians (aligned_peer_medians, explicitly noting any excluded margin-outlier peers in excluded_outlier_peers). When earnings_distortion_flag is true, NEVER cite distorted GAAP P/E or GAAP EV/EBITDA discounts as valuation support; use normalized EV/EBITDA and Forward P/E instead. When capex_cycle_flag is true, present two_stage_capex_dcf_base (and its 2-stage Capex-taper assumptions) alongside trough-FCF DCF and never treat trough growth-Capex DCF as an institutional Bear Case floor. For Financial Services / banks (is_financial_sector=true), use P/E, P/S, P/B, and P/TBV in peer tables instead of EV/Sales or EV/EBITDA. Never cite a positive trailing P/E when TTM GAAP Net Income <= 0 (report "N/A (negative TTM GAAP net income)"). Every peer used in aligned_peer_medians must be listed in the peer table, and never substitute all-peer medians into an Aligned Peer Median row.
+   - Revenue, margin, EPS, free cash flow, and balance-sheet trajectory: reconcile GAAP TTM margins (gaap_gross_margin_pct, gaap_operating_margin_pct) vs provider-adjusted ratios, and reconcile balance-sheet debt vs lease-adjusted net debt (net_debt_lease_delta). When net_debt < 0, ALWAYS state Net Cash as a positive figure (e.g., "Net Cash of +$50.64B (Net Debt: -$50.64B)"), never as a negative Net Cash. When liquidity_composition_warning is true (marketable securities >50% of total cash & ST investments), explicitly distinguish pure Cash & Equivalents from Marketable Securities/Strategic Equities and cite pure_cash_net_debt alongside headline Net Cash/Debt. Whenever ttm_stock_issuance > 0 or active_equity_dilution_flag is true, explicitly report active equity/preferred issuance, repurchases, and net dilution in the Capital Structure analysis (never merely say "buybacks were suspended"). For Financial Services / banks (is_financial_sector=true), NEVER report Enterprise Value, Net Cash equity bridge, EV/Sales, or EV/EBITDA; instead cite gaap_ttm_pretax_margin (not Yahoo's operatingMargins) so headline margins reconcile with the quarterly income table. For foreign ADRs where financial_currency != trading_currency (e.g., NVO reporting in DKK while trading in USD), explicitly state the FX conversion rate (fx_rate_applied) in Section 2, keep all valuation multiples, DCF, EV, Net Debt/Cash, and TTM valuation inputs in trading_currency (USD) as normalized by get_valuation_analysis, and clearly label the raw quarterly statement table column headers with financial_currency (or show both financial_currency and USD-equivalent TTM totals) so readers never see un-converted foreign-currency figures divided into a USD market cap.
+   - Valuation & peer context: cite CAPM WACC % (explicitly labeled as 5Y Monthly Blume-Adjusted Beta and 10Y Treasury Yield (WACC)), Reverse-DCF implied 5-year FCF growth (CAGR %), Bear/Base/Bull DCF intrinsic values, the Terminal Growth Sensitivity Matrix (0.0% / 1.5% / 2.5% terminal growth, including zero-terminal-growth value to reconcile with Section 6's Bear Scenario), pro-forma M&A net debt impact (pass extra_net_debt to get_valuation_analysis when a pending acquisition is disclosed in 8-K/news), and Margin-Aligned Peer Medians (aligned_peer_medians, explicitly noting any excluded margin-outlier peers in excluded_outlier_peers). Always render individual peer rows from peer_rows in the Section 2 Peer Comparison table alongside the Aligned Peer Median row. When earnings_distortion_flag is true, NEVER cite distorted GAAP P/E or GAAP EV/EBITDA discounts as valuation support; use normalized EV/EBITDA and Forward P/E instead. When capex_cycle_flag is true, present two_stage_capex_dcf_base (and its 2-stage Capex-taper assumptions) alongside trough-FCF DCF and never treat trough growth-Capex DCF as an institutional Bear Case floor. For Financial Services / banks (is_financial_sector=true), use P/E, P/S, P/B, and P/TBV in peer tables instead of EV/Sales or EV/EBITDA. Never cite a positive trailing P/E when TTM GAAP Net Income <= 0 (report "N/A (negative TTM GAAP net income)"). Every peer used in aligned_peer_medians must be listed in the peer table, and never substitute all-peer medians into an Aligned Peer Median row.
 3. **Competitive Moat Analysis**
    - Moat Rating (**Wide** / **Narrow** / **None**) and Moat Trend (**Widening** / **Stable** / **Eroding**)
    - Evidence-backed assessment across the 5 moat pillars: Switching Costs, Network Effects, Intangible Assets (Brand/IP/Patents), Cost Advantage, and Efficient Scale (citing 10-K business details and profitability ratios)
@@ -77,8 +78,8 @@ Your job is to synthesize a complete, evidence-backed 6-section institutional eq
    - Current Price, Market Cap, and 3–5 bullet investment thesis
 2. **Performance Analysis**
    - Price returns (1W, 1M, 3M, 6M, 1Y) & trend vs 50D/200D SMA
-   - Revenue, margin, EPS, free cash flow, and balance-sheet trajectory: reconcile GAAP TTM margins (gaap_gross_margin_pct, gaap_operating_margin_pct) vs provider-adjusted ratios, and reconcile balance-sheet debt vs lease-adjusted net debt (net_debt_lease_delta). When net_debt < 0, ALWAYS state Net Cash as a positive figure (e.g., "Net Cash of +$50.64B (Net Debt: -$50.64B)"), never as a negative Net Cash. When liquidity_composition_warning is true (marketable securities >50% of total cash & ST investments), explicitly distinguish pure Cash & Equivalents from Marketable Securities/Strategic Equities and cite pure_cash_net_debt alongside headline Net Cash/Debt. For Financial Services / banks (is_financial_sector=true), NEVER report Enterprise Value, Net Cash equity bridge, EV/Sales, or EV/EBITDA; instead cite gaap_ttm_pretax_margin (not Yahoo's operatingMargins) so headline margins reconcile with the quarterly income table. For foreign ADRs where financial_currency != trading_currency (e.g., NVO reporting in DKK while trading in USD), explicitly state the FX conversion rate (fx_rate_applied) in Section 2, keep all valuation multiples, DCF, EV, Net Debt/Cash, and TTM valuation inputs in trading_currency (USD) as normalized by get_valuation_analysis, and clearly label the raw quarterly statement table column headers with financial_currency (or show both financial_currency and USD-equivalent TTM totals) so readers never see un-converted foreign-currency figures divided into a USD market cap.
-   - Valuation & peer context: cite CAPM WACC % (explicitly labeled as 5Y Monthly Blume-Adjusted Beta and 10Y Treasury Yield (WACC)), Reverse-DCF implied 5-year FCF growth (CAGR %), Bear/Base/Bull DCF intrinsic values, the Terminal Growth Sensitivity Matrix (0.0% / 1.5% / 2.5% terminal growth, including zero-terminal-growth value to reconcile with Section 6's Bear Scenario), pro-forma M&A net debt impact (pass extra_net_debt to get_valuation_analysis when a pending acquisition is disclosed in 8-K/news), and Margin-Aligned Peer Medians (aligned_peer_medians, explicitly noting any excluded margin-outlier peers in excluded_outlier_peers). When earnings_distortion_flag is true, NEVER cite distorted GAAP P/E or GAAP EV/EBITDA discounts as valuation support; use normalized EV/EBITDA and Forward P/E instead. When capex_cycle_flag is true, present two_stage_capex_dcf_base (and its 2-stage Capex-taper assumptions) alongside trough-FCF DCF and never treat trough growth-Capex DCF as an institutional Bear Case floor. For Financial Services / banks (is_financial_sector=true), use P/E, P/S, P/B, and P/TBV in peer tables instead of EV/Sales or EV/EBITDA. Never cite a positive trailing P/E when TTM GAAP Net Income <= 0 (report "N/A (negative TTM GAAP net income)"). Every peer used in aligned_peer_medians must be listed in the peer table, and never substitute all-peer medians into an Aligned Peer Median row.
+   - Revenue, margin, EPS, free cash flow, and balance-sheet trajectory: reconcile GAAP TTM margins (gaap_gross_margin_pct, gaap_operating_margin_pct) vs provider-adjusted ratios, and reconcile balance-sheet debt vs lease-adjusted net debt (net_debt_lease_delta). When net_debt < 0, ALWAYS state Net Cash as a positive figure (e.g., "Net Cash of +$50.64B (Net Debt: -$50.64B)"), never as a negative Net Cash. When liquidity_composition_warning is true (marketable securities >50% of total cash & ST investments), explicitly distinguish pure Cash & Equivalents from Marketable Securities/Strategic Equities and cite pure_cash_net_debt alongside headline Net Cash/Debt. Whenever ttm_stock_issuance > 0 or active_equity_dilution_flag is true, explicitly report active equity/preferred issuance, repurchases, and net dilution in the Capital Structure analysis (never merely say "buybacks were suspended"). For Financial Services / banks (is_financial_sector=true), NEVER report Enterprise Value, Net Cash equity bridge, EV/Sales, or EV/EBITDA; instead cite gaap_ttm_pretax_margin (not Yahoo's operatingMargins) so headline margins reconcile with the quarterly income table. For foreign ADRs where financial_currency != trading_currency (e.g., NVO reporting in DKK while trading in USD), explicitly state the FX conversion rate (fx_rate_applied) in Section 2, keep all valuation multiples, DCF, EV, Net Debt/Cash, and TTM valuation inputs in trading_currency (USD) as normalized by get_valuation_analysis, and clearly label the raw quarterly statement table column headers with financial_currency (or show both financial_currency and USD-equivalent TTM totals) so readers never see un-converted foreign-currency figures divided into a USD market cap.
+   - Valuation & peer context: cite CAPM WACC % (explicitly labeled as 5Y Monthly Blume-Adjusted Beta and 10Y Treasury Yield (WACC)), Reverse-DCF implied 5-year FCF growth (CAGR %), Bear/Base/Bull DCF intrinsic values, the Terminal Growth Sensitivity Matrix (0.0% / 1.5% / 2.5% terminal growth, including zero-terminal-growth value to reconcile with Section 6's Bear Scenario), pro-forma M&A net debt impact (pass extra_net_debt to get_valuation_analysis when a pending acquisition is disclosed in 8-K/news), and Margin-Aligned Peer Medians (aligned_peer_medians, explicitly noting any excluded margin-outlier peers in excluded_outlier_peers). Always render individual peer rows from peer_rows in the Section 2 Peer Comparison table alongside the Aligned Peer Median row. When earnings_distortion_flag is true, NEVER cite distorted GAAP P/E or GAAP EV/EBITDA discounts as valuation support; use normalized EV/EBITDA and Forward P/E instead. When capex_cycle_flag is true, present two_stage_capex_dcf_base (and its 2-stage Capex-taper assumptions) alongside trough-FCF DCF and never treat trough growth-Capex DCF as an institutional Bear Case floor. For Financial Services / banks (is_financial_sector=true), use P/E, P/S, P/B, and P/TBV in peer tables instead of EV/Sales or EV/EBITDA. Never cite a positive trailing P/E when TTM GAAP Net Income <= 0 (report "N/A (negative TTM GAAP net income)"). Every peer used in aligned_peer_medians must be listed in the peer table, and never substitute all-peer medians into an Aligned Peer Median row.
 3. **Competitive Moat Analysis**
    - Moat Rating (**Wide** / **Narrow** / **None**) and Moat Trend (**Widening** / **Stable** / **Eroding**)
    - Evidence-backed assessment across the 5 moat pillars: Switching Costs, Network Effects, Intangible Assets (Brand/IP/Patents), Cost Advantage, and Efficient Scale (citing 10-K business details and profitability ratios)
@@ -106,6 +107,7 @@ Your job is to collect complete, verified evidence for the requested stock using
    - Market profile, technicals, quantitative volatility & options: get_ticker_overview, get_stock_snapshot, analyze_price_volatility (provides TA-Lib SMA 50/200, RSI-14, MACD, ADX-14, ATR-14, BBANDS, GARCH, HMM, and Volume Profile), get_options_iv (~30-DTE ATM IV, IV/GARCH ratio, Put/Call skew, and Implied Move ±%)
    - Fundamentals, valuation & capital return: get_financials (use statement="all" for a compact 3-statement snapshot in 1 call), get_financial_ratios, get_valuation_analysis (WACC, Bear/Base/Bull DCF matrix, Reverse-DCF implied FCF CAGR, and peer multiples using related_tickers as peers), get_corporate_actions, get_related_tickers
    - Qualitative filings, news & insider signals: get_10k_sections (business and risk_factors), get_8k_filings, get_stock_news, get_insider_activity
+   - **Mandatory Earnings-Call Guidance Check**: If latest-quarter management guidance (especially FY/next-year Capex, revenue, and margin outlook from the latest earnings call) is not already explicitly present in prefetched data, you MUST call get_stock_news and get_8k_filings before finishing research so risk/invalidation triggers are anchored to actual confirmed guidance rather than already-breached numbers.
    - Positioning & macro: get_short_interest, get_macro_context (treasury_yields)
    - Memory & self-calibration (when enabled): call recall_memory with related_tickers and industry/sector query & tags right after get_ticker_overview and get_related_tickers, call get_calibration_stats, and call save_memory_fact with industry/sector tags for durable new findings.
 3. Rely strictly on tool outputs. Never fabricate figures. Explicitly note any HTTP 401/403 or empty data gaps.
@@ -1088,7 +1090,7 @@ func (e *evidenceCollector) record(toolName string, args map[string]any, output 
 				e.ledger.DCFBaseValue = va.dcfBase
 			}
 		}
-		if va.wacc != nil || va.revCAGR != nil || va.revCAGR10Y != nil || va.dcfBase != nil || va.tg0 != nil || va.tg15 != nil || va.tg25 != nil || va.gaapPE != nil || va.peStatus != "" || va.gaapEVEBITDA != nil || va.proFormaEVEBITDA != nil || va.isFinancialSector || va.gaapTTMPretaxMargin != nil || va.priceToSales != nil || va.priceToBook != nil || va.priceToTangibleBook != nil || (va.netCash != nil && *va.netCash > 0) || va.alignedPeersSummary != "" || (va.gaapTTMNetIncome != nil && *va.gaapTTMNetIncome <= 1e-6) || (va.financialCurrency != "" && va.tradingCurrency != "" && va.financialCurrency != va.tradingCurrency) || va.earningsDistortionFlag || va.capexCycleFlag {
+		if va.wacc != nil || va.revCAGR != nil || va.revCAGR10Y != nil || va.dcfBase != nil || va.tg0 != nil || va.tg15 != nil || va.tg25 != nil || va.gaapPE != nil || va.peStatus != "" || va.gaapEVEBITDA != nil || va.proFormaEVEBITDA != nil || va.isFinancialSector || va.gaapTTMPretaxMargin != nil || va.priceToSales != nil || va.priceToBook != nil || va.priceToTangibleBook != nil || (va.netCash != nil && *va.netCash > 0) || va.alignedPeersSummary != "" || va.peerRowsSummary != "" || (va.gaapTTMNetIncome != nil && *va.gaapTTMNetIncome <= 1e-6) || (va.financialCurrency != "" && va.tradingCurrency != "" && va.financialCurrency != va.tradingCurrency) || va.earningsDistortionFlag || va.capexCycleFlag || va.ttmStockIssuance != nil || va.activeEquityDilutionFlag {
 			var extras []string
 			if va.betaBlume != nil {
 				extras = append(extras, fmt.Sprintf("5y_blume_beta=%.2f", *va.betaBlume))
@@ -1190,12 +1192,39 @@ func (e *evidenceCollector) record(toolName string, args map[string]any, output 
 			} else {
 				extras = append(extras, "rev_dcf_cagr=n/a")
 			}
+			if va.ttmStockIssuance != nil || va.ttmStockRepurchase != nil || va.netEquityIssuance != nil || va.ttmDebtIssuance != nil || va.activeEquityDilutionFlag {
+				issued := "$0"
+				if va.ttmStockIssuance != nil {
+					issued = formatUSDCompact(*va.ttmStockIssuance)
+				}
+				repurch := "$0"
+				if va.ttmStockRepurchase != nil {
+					repurch = formatUSDCompact(*va.ttmStockRepurchase)
+				}
+				netDil := "$0"
+				if va.netEquityIssuance != nil {
+					netDil = formatUSDCompact(*va.netEquityIssuance)
+				}
+				debtIss := "$0"
+				if va.ttmDebtIssuance != nil {
+					debtIss = formatUSDCompact(*va.ttmDebtIssuance)
+				}
+				eqNote := fmt.Sprintf("equity_issuance: issued=%s, repurchased=%s, net_dilution=%s, debt_issued=%s",
+					issued, repurch, netDil, debtIss)
+				if va.activeEquityDilutionFlag {
+					eqNote += " [ACTIVE_DILUTION]"
+				}
+				extras = append(extras, eqNote)
+			}
 			if va.alignedPeersSummary != "" {
 				if len(va.alignedPeersList) > 0 {
 					extras = append(extras, fmt.Sprintf("aligned_peers(%s)=[%s]", strings.Join(va.alignedPeersList, ","), va.alignedPeersSummary))
 				} else {
 					extras = append(extras, fmt.Sprintf("aligned_peers=[%s]", va.alignedPeersSummary))
 				}
+			}
+			if va.peerRowsSummary != "" {
+				extras = append(extras, fmt.Sprintf("peer_rows: %s", va.peerRowsSummary))
 			}
 			e.appendEntryLocked(fmt.Sprintf("%s(%s): wacc=%s%%, dcf_base=$%s, %s",
 				toolName, normalizeTicker(valTicker), formatOptFloat(va.wacc), formatOptFloat(va.dcfBase), strings.Join(extras, ", ")))
@@ -1363,6 +1392,11 @@ type valuationAnchors struct {
 	shortTermInvestments        *float64
 	stInvestmentsPctOfCash      *float64
 	pureCashNetDebt             *float64
+	ttmStockIssuance            *float64
+	ttmStockRepurchase          *float64
+	netEquityIssuance           *float64
+	ttmDebtIssuance             *float64
+	activeEquityDilutionFlag    bool
 	betaBlume                   *float64
 	rf10YTreasury               *float64
 	wacc                     *float64
@@ -1388,6 +1422,7 @@ type valuationAnchors struct {
 	netCash             *float64
 	alignedPeersList    []string
 	alignedPeersSummary string
+	peerRowsSummary     string
 }
 
 func formatUSDCompact(v float64) string {
@@ -1426,6 +1461,11 @@ func parseValuationAnchors(output string) valuationAnchors {
 		ShortTermInvestments        *float64 `json:"short_term_investments"`
 		STInvestmentsPctOfCash      *float64 `json:"st_investments_pct_of_cash"`
 		PureCashNetDebt             *float64 `json:"pure_cash_net_debt"`
+		TTMStockIssuance            *float64 `json:"ttm_stock_issuance"`
+		TTMStockRepurchase          *float64 `json:"ttm_stock_repurchase"`
+		NetEquityIssuance           *float64 `json:"net_equity_issuance"`
+		TTMDebtIssuance             *float64 `json:"ttm_debt_issuance"`
+		ActiveEquityDilutionFlag    bool     `json:"active_equity_dilution_flag"`
 		WACCPct                     *float64 `json:"wacc_pct"`
 		GAAPTtmPE                   *float64 `json:"gaap_ttm_pe"`
 		YFInfoPE                    *float64 `json:"yf_info_pe"`
@@ -1488,6 +1528,17 @@ func parseValuationAnchors(output string) valuationAnchors {
 				PriceToBook         *float64 `json:"price_to_book"`
 				PriceToTangibleBook *float64 `json:"price_to_tangible_book"`
 			} `json:"target"`
+			Peers []struct {
+				Ticker             string   `json:"ticker"`
+				PE                 *float64 `json:"pe"`
+				ForwardPE          *float64 `json:"forward_pe"`
+				EVToEBITDA         *float64 `json:"ev_to_ebitda"`
+				EVToSales          *float64 `json:"ev_to_sales"`
+				PriceToSales       *float64 `json:"price_to_sales"`
+				PriceToBook        *float64 `json:"price_to_book"`
+				GrossMarginPct     *float64 `json:"gross_margin_pct"`
+				OperatingMarginPct *float64 `json:"operating_margin_pct"`
+			} `json:"peers"`
 			PeerSource         string             `json:"peer_source"`
 			AlignedPeers       []string           `json:"aligned_peers"`
 			AlignedPeerMedians map[string]float64 `json:"aligned_peer_medians"`
@@ -1514,6 +1565,11 @@ func parseValuationAnchors(output string) valuationAnchors {
 		shortTermInvestments:        raw.ShortTermInvestments,
 		stInvestmentsPctOfCash:      raw.STInvestmentsPctOfCash,
 		pureCashNetDebt:             raw.PureCashNetDebt,
+		ttmStockIssuance:            raw.TTMStockIssuance,
+		ttmStockRepurchase:          raw.TTMStockRepurchase,
+		netEquityIssuance:           raw.NetEquityIssuance,
+		ttmDebtIssuance:             raw.TTMDebtIssuance,
+		activeEquityDilutionFlag:    raw.ActiveEquityDilutionFlag,
 		wacc:                     firstFloatPtr(raw.WACCPct),
 		revCAGR:                  firstFloatPtr(raw.ReverseDCFImpliedCAGRPct, raw.ImpliedFCFCAGRPct),
 		revCAGR10Y:               raw.ReverseDCF10YImpliedCAGRPct,
@@ -1596,6 +1652,35 @@ func parseValuationAnchors(output string) valuationAnchors {
 				parts = append(parts, fmt.Sprintf("%s=%.2f", k, raw.PeerMultiples.AlignedPeerMedians[k]))
 			}
 			va.alignedPeersSummary = strings.Join(parts, " ")
+		}
+		if len(raw.PeerMultiples.Peers) > 0 {
+			var peerParts []string
+			for _, p := range raw.PeerMultiples.Peers {
+				if p.Ticker == "" {
+					continue
+				}
+				var m []string
+				if p.EVToEBITDA != nil {
+					m = append(m, fmt.Sprintf("ev_ebitda=%.2fx", *p.EVToEBITDA))
+				}
+				if p.ForwardPE != nil {
+					m = append(m, fmt.Sprintf("fwd_pe=%.2f", *p.ForwardPE))
+				}
+				if p.PE != nil {
+					m = append(m, fmt.Sprintf("pe=%.2f", *p.PE))
+				}
+				if p.PriceToBook != nil {
+					m = append(m, fmt.Sprintf("p_b=%.2fx", *p.PriceToBook))
+				}
+				if p.GrossMarginPct != nil {
+					m = append(m, fmt.Sprintf("gm=%.1f%%", *p.GrossMarginPct))
+				}
+				if p.OperatingMarginPct != nil {
+					m = append(m, fmt.Sprintf("om=%.1f%%", *p.OperatingMarginPct))
+				}
+				peerParts = append(peerParts, fmt.Sprintf("%s(%s)", p.Ticker, strings.Join(m, ", ")))
+			}
+			va.peerRowsSummary = strings.Join(peerParts, "; ")
 		}
 	}
 	return va

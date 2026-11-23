@@ -1392,6 +1392,101 @@ def test_googl_r2_website_preferred_filter_two_stage_capex_liquidity_split_and_c
     assert swc["natural_net_cost"] == round(6.11 - 1.15, 2)
 
 
+def test_googl_r3_active_dilution_coupled_two_stage_dcf_and_peer_forward_pe(monkeypatch):
+    import pandas as pd
+    import valuation
+
+    # Mega-cap GOOGL-like: TTM Rev = $400B (>= $100B), OCF = $160B (40% margin),
+    # CapEx = $140B (35% of rev), FCF = $20B (< 50% OpInc $120B)
+    # Revenue growth = 24% -> g1 capped at 16.0%, taper_ratio = 18% / 35% = 0.5143 -> g2 = 16% * 0.5143 = 8.2%
+    # Active equity issuance = $62B, repurchase = $10B -> net_equity_issuance = $52B (> 1% of $2.4T mcap -> flag=True)
+    class _FakeMegaGOOGL:
+        quarterly_income_stmt = pd.DataFrame(
+            {
+                "2026-09-30": [100e9, 60e9, 30e9, 25e9, 40e9, 0.2e9],
+                "2026-06-30": [100e9, 60e9, 30e9, 25e9, 40e9, 0.2e9],
+                "2026-03-31": [100e9, 60e9, 30e9, 25e9, 40e9, 0.2e9],
+                "2025-12-31": [100e9, 60e9, 30e9, 25e9, 40e9, 0.2e9],
+            },
+            index=["Total Revenue", "Gross Profit", "Operating Income", "Net Income", "EBITDA", "Interest Expense"],
+        )
+        quarterly_cashflow = pd.DataFrame(
+            {
+                "2026-09-30": [40e9, -35e9, 15.5e9, -2.5e9, 5e9],
+                "2026-06-30": [40e9, -35e9, 15.5e9, -2.5e9, 5e9],
+                "2026-03-31": [40e9, -35e9, 15.5e9, -2.5e9, 5e9],
+                "2025-12-31": [40e9, -35e9, 15.5e9, -2.5e9, 5e9],
+            },
+            index=[
+                "Operating Cash Flow",
+                "Capital Expenditure",
+                "Issuance Of Capital Stock",
+                "Repurchase Of Capital Stock",
+                "Issuance Of Debt",
+            ],
+        )
+        quarterly_balance_sheet = pd.DataFrame(
+            {"2026-09-30": [40e9, 100e9]},
+            index=["Total Debt", "Cash And Cash Equivalents"],
+        )
+        info = {
+            "shortName": "Alphabet Inc.",
+            "website": "https://abc.xyz",
+            "sector": "Communication Services",
+            "industry": "Internet Content & Information",
+            "currentPrice": 200.0,
+            "marketCap": 2400e9,
+            "enterpriseValue": 2340e9,
+            "totalDebt": 40e9,
+            "totalCash": 100e9,
+            "sharesOutstanding": 12e9,
+            "beta": 1.05,
+            "revenueGrowth": 0.24,
+            "grossMargins": 0.60,
+        }
+
+    class _FakePeer:
+        def __init__(self, pe: float, fwd_pe: float, gm: float):
+            self.info = {
+                "quoteType": "EQUITY",
+                "trailingPE": pe,
+                "forwardPE": fwd_pe,
+                "grossMargins": gm,
+            }
+
+    peers_map = {
+        "META": _FakePeer(24.0, 21.0, 0.80),
+        "MSFT": _FakePeer(32.0, 27.0, 0.69),
+        "AMZN": _FakePeer(35.0, 29.0, 0.49),
+    }
+
+    monkeypatch.setattr(
+        valuation,
+        "get_yf_ticker",
+        lambda sym: _FakeMegaGOOGL() if sym == "GOOGL_R3" else peers_map[sym],
+    )
+
+    res = valuation.compute_valuation("GOOGL_R3", peers=["META", "MSFT", "AMZN"], risk_free_rate_pct=4.5)
+
+    # 1. Active equity & preferred issuance tracking
+    assert res["ttm_stock_issuance"] == 62e9
+    assert res["ttm_stock_repurchase"] == 10e9
+    assert res["net_equity_issuance"] == 52e9
+    assert res["ttm_debt_issuance"] == 20e9
+    assert res["active_equity_dilution_flag"] is True
+
+    # 2. Coupled growth-Capex deceleration in 2-stage DCF
+    assert "g1=16.0%" in res["two_stage_capex_assumptions"]
+    assert "g2=8.2%" in res["two_stage_capex_assumptions"]
+    assert res["two_stage_capex_dcf_base"] > res["dcf"]["dcf_base_value"]
+
+    # 3. forward_pe on peer rows & medians
+    pm = res["peer_multiples"]
+    assert [p["forward_pe"] for p in pm["peers"]] == [21.0, 27.0, 29.0]
+    assert pm["peer_medians"]["forward_pe"] == 27.0
+    assert pm["aligned_peer_medians"]["forward_pe"] == 27.0
+
+
 def test_serve_ndjson_persistent_worker_and_error_recovery():
     bars, _ = _make_synthetic_bars(60)
     proc = subprocess.Popen(

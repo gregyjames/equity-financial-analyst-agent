@@ -401,6 +401,9 @@ def compute_ttm_fcf_from_cashflow(cf_df: pd.DataFrame | None) -> dict[str, float
             "ttm_sbc": None,
             "ttm_operating_cashflow": None,
             "ttm_capex": None,
+            "ttm_stock_issuance": None,
+            "ttm_stock_repurchase": None,
+            "ttm_debt_issuance": None,
         }
 
     ocf = _sum_ttm_row(cf_df, ["Operating Cash Flow", "Cash Flow From Continuing Operating Activities"])
@@ -414,12 +417,30 @@ def compute_ttm_fcf_from_cashflow(cf_df: pd.DataFrame | None) -> dict[str, float
     ttm_sbc = abs(raw_sbc) if raw_sbc is not None else None
     sbc_adj = (gaap_fcf - ttm_sbc) if (gaap_fcf is not None and ttm_sbc is not None) else None
 
+    stock_issuance = _sum_ttm_row(cf_df, ["Issuance Of Capital Stock"])
+    if stock_issuance is None:
+        comm_iss = _sum_ttm_row(cf_df, ["Common Stock Issuance"])
+        pref_iss = _sum_ttm_row(cf_df, ["Preferred Stock Issuance"])
+        if comm_iss is not None or pref_iss is not None:
+            stock_issuance = (comm_iss or 0.0) + (pref_iss or 0.0)
+        else:
+            net_comm = _sum_ttm_row(cf_df, ["Net Common Stock Issuance"])
+            if net_comm is not None:
+                stock_issuance = max(0.0, net_comm)
+
+    raw_repurch = _sum_ttm_row(cf_df, ["Repurchase Of Capital Stock"])
+    stock_repurchase = abs(raw_repurch) if raw_repurch is not None else None
+    debt_issuance = _sum_ttm_row(cf_df, ["Issuance Of Debt", "Long Term Debt Issuance"])
+
     return {
         "gaap_ttm_fcf": gaap_fcf,
         "sbc_adjusted_fcf": sbc_adj,
         "ttm_sbc": ttm_sbc,
         "ttm_operating_cashflow": ocf,
         "ttm_capex": abs(capex) if capex is not None else None,
+        "ttm_stock_issuance": stock_issuance,
+        "ttm_stock_repurchase": stock_repurchase,
+        "ttm_debt_issuance": debt_issuance,
     }
 
 
@@ -544,10 +565,17 @@ def _extract_peer_row(
         else None
     )
 
+    raw_fwd_pe = info.get("forwardPE")
+    fwd_pe_val = (
+        float(raw_fwd_pe)
+        if (raw_fwd_pe is not None and math.isfinite(float(raw_fwd_pe)) and 0.0 < float(raw_fwd_pe) <= 200.0)
+        else None
+    )
+
     return {
         "ticker": symbol,
         "pe": round_opt(pe_val, 2),
-        "forward_pe": round_opt(info.get("forwardPE"), 2),
+        "forward_pe": round_opt(fwd_pe_val, 2),
         "ev_to_ebitda": round_opt(ev_ebitda_val, 2),
         "ev_to_sales": round_opt(ev_sales_val, 2),
         "price_to_sales": round_opt(p_s_val, 2),
@@ -853,8 +881,32 @@ def compute_valuation(
 
     tax_rate = 0.21
     cf_ttm = compute_ttm_fcf_from_cashflow(getattr(t_obj, "quarterly_cashflow", None))
-    for k in ("gaap_ttm_fcf", "sbc_adjusted_fcf", "ttm_sbc", "ttm_operating_cashflow", "ttm_capex"):
+    for k in (
+        "gaap_ttm_fcf",
+        "sbc_adjusted_fcf",
+        "ttm_sbc",
+        "ttm_operating_cashflow",
+        "ttm_capex",
+        "ttm_stock_issuance",
+        "ttm_stock_repurchase",
+        "ttm_debt_issuance",
+    ):
         cf_ttm[k] = _scale(cf_ttm[k])
+
+    ttm_stock_issuance = cf_ttm.get("ttm_stock_issuance")
+    ttm_stock_repurchase = cf_ttm.get("ttm_stock_repurchase")
+    ttm_debt_issuance = cf_ttm.get("ttm_debt_issuance")
+    net_equity_issuance: float | None = None
+    if ttm_stock_issuance is not None or ttm_stock_repurchase is not None:
+        net_equity_issuance = round((ttm_stock_issuance or 0.0) - (ttm_stock_repurchase or 0.0), 2)
+    active_equity_dilution_flag = bool(
+        ttm_stock_issuance is not None
+        and ttm_stock_issuance > 0.0
+        and mcap
+        and float(mcap) > 0.0
+        and net_equity_issuance is not None
+        and net_equity_issuance > 0.01 * float(mcap)
+    )
     ttm_interest = extract_ttm_interest_expense(t_obj) * fx_rate
     yf_info_fcf = _scale(info.get("freeCashflow"))
     if cf_ttm["gaap_ttm_fcf"] is not None:
@@ -1058,8 +1110,10 @@ def compute_valuation(
             curr_capex_pct = float(ttm_capex) / float(gaap_ttm_rev)
             steady_capex_pct = min(curr_capex_pct, 0.18)
             y2_capex_pct = (curr_capex_pct + steady_capex_pct) / 2.0
-            g1 = fcf_growth_pct / 100.0
-            g2 = g1 * 0.80
+            base_growth = fcf_growth_pct / 100.0
+            g1 = min(base_growth, 0.16) if float(gaap_ttm_rev) >= 100e9 else min(base_growth, 0.20)
+            taper_ratio = steady_capex_pct / curr_capex_pct if curr_capex_pct > 0.0 else 1.0
+            g2 = max(0.06, min(g1 * taper_ratio, 0.12))
             tg = 0.025
             w = max(tg + 0.0025, wacc_pct / 100.0)
             interest_at = abs(ttm_interest) * (1.0 - tax_rate)
@@ -1086,8 +1140,8 @@ def compute_valuation(
                 normalized_capex_dcf_base = two_stage_capex_dcf_base
                 normalized_mid_cycle_fcff = fcff_y5
                 two_stage_capex_assumptions = (
-                    f"Y1-2 elevated Capex ({curr_capex_pct*100:.1f}%->{y2_capex_pct*100:.1f}% rev, {g1*100:.1f}% rev growth); "
-                    f"Y3-5 taper to {steady_capex_pct*100:.1f}% rev ({g2*100:.1f}% growth); 2.5% terminal growth"
+                    f"Y1-2 elevated Capex ({curr_capex_pct*100:.1f}%->{y2_capex_pct*100:.1f}% rev, g1={g1*100:.1f}% rev growth); "
+                    f"Y3-5 taper to {steady_capex_pct*100:.1f}% rev (g2={g2*100:.1f}% rev growth); 2.5% terminal growth"
                 )
 
     peer_info = fetch_peer_multiples(
@@ -1119,6 +1173,11 @@ def compute_valuation(
         "fcff_ttm": round_opt(fcff_ttm, 0),
         "sbc_adjusted_fcf": round_opt(cf_ttm["sbc_adjusted_fcf"], 0),
         "ttm_sbc": round_opt(cf_ttm["ttm_sbc"], 0),
+        "ttm_stock_issuance": round_opt(ttm_stock_issuance, 0),
+        "ttm_stock_repurchase": round_opt(ttm_stock_repurchase, 0),
+        "net_equity_issuance": round_opt(net_equity_issuance, 0),
+        "ttm_debt_issuance": round_opt(ttm_debt_issuance, 0),
+        "active_equity_dilution_flag": active_equity_dilution_flag,
         "ttm_interest_expense": round_opt(ttm_interest, 0),
         "yf_info_fcf": round_opt(yf_info_fcf, 0),
         "p_fcf_gaap": round_opt(p_fcf_gaap, 2),
