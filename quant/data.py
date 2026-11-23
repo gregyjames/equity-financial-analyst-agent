@@ -132,3 +132,27 @@ def fetch_yf_risk_free_rate_pct() -> float:
         return val
     except Exception:
         return 0.0
+
+
+def fetch_yf_10y_treasury_yield_pct() -> tuple[float, str]:
+    """Fetch latest 10-Year U.S. Treasury yield (^TNX) in %, falling back to ^IRX or 4.25%."""
+    cache_key = ("tnx_10y_yield_pct_src",)
+    hit, cached = ttl_cache_get(cache_key)
+    if hit:
+        return float(cached[0]), str(cached[1])
+    try:
+        df = fetch_yf_ohlcv("^TNX", 14)
+        if not df.empty:
+            closes = pd.to_numeric(df["Close"], errors="coerce").dropna()
+            if not closes.empty:
+                val = float(closes.iloc[-1])
+                if math.isfinite(val) and 0.1 <= val <= 20.0:
+                    ttl_cache_set(cache_key, (val, "^TNX"))
+                    return val, "^TNX"
+    except Exception:
+        pass
+    irx = fetch_yf_risk_free_rate_pct()
+    if math.isfinite(irx) and 0.1 <= irx <= 20.0:
+        ttl_cache_set(cache_key, (irx, "^IRX_fallback"))
+        return irx, "^IRX_fallback"
+    return 4.25, "fallback_4.25"

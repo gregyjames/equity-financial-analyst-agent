@@ -4,11 +4,11 @@ NOTE: Not Actively Reading the code here. I picked up *An Illustrated Guide to A
 
 An autonomous, self-improving equity research and risk analysis agent in Go powered by [`google.golang.org/genai`](https://pkg.go.dev/google.golang.org/genai) and [`github.com/massive-com/client-go/v3`](https://github.com/massive-com/client-go/v3).
 
-It conducts end-to-end institutional equity research using 20 live market, SEC filing, Python quantitative/volatility, and persistent memory tools—grounded by an evidence ledger, adversarial self-critique, and benchmark-adjusted outcome calibration.
+It conducts end-to-end institutional equity research using 22 live market, SEC filing, Python quantitative/volatility/valuation/options, and persistent memory tools—grounded by an evidence ledger, adversarial self-critique, and benchmark-adjusted outcome calibration.
 
 ## Highlights
 
-- **20 Parallel Tools + Python Quant Engine (`TA-Lib` + `arch` + `hmmlearn` + `yfinance`)**: Combines Massive REST market/SEC/macro endpoints (wrapped with exponential backoff, jitter, shared `429` cooldown, and concurrency semaphore in `retry.go`) with a local Python quant sidecar (`quant/engine.py` via `quant_bridge.go`) computing Wilder ATR/SMA/RSI/MACD/ADX/BBANDS (`TA-Lib`), `GARCH(1,1)` conditional volatility (`arch`), 3-state `GaussianHMM` volatility regimes (`hmmlearn`), Volume Profile (`POC`/`VAH`/`VAL`/`HVN`/`LVN`), VaR/CVaR/Sharpe/Sortino/Beta (`scipy`/`numpy`), and `yfinance` financial statements & ratios.
+- **22 Parallel Tools + Python Quant Engine (`TA-Lib` + `arch` + `hmmlearn` + `scipy` + `yfinance`)**: Combines Massive REST market/SEC/macro endpoints (wrapped with exponential backoff, jitter, shared `429` cooldown, and concurrency semaphore in `retry.go`) with a local Python quant sidecar (`quant/engine.py` via `quant_bridge.go`) computing Wilder ATR/SMA/RSI/MACD/ADX/BBANDS (`TA-Lib`), `GARCH(1,1)` conditional volatility (`arch`), 3-state `GaussianHMM` volatility regimes (`hmmlearn`), Volume Profile (`POC`/`VAH`/`VAL`/`HVN`/`LVN`), VaR/CVaR/Sharpe/Sortino/Beta (`scipy`/`numpy`), CAPM WACC + Bear/Base/Bull DCF + Reverse-DCF implied FCF CAGR (`scipy.optimize.brentq`) + peer valuation multiples (`quant/valuation.py`), ~30-DTE options ATM IV + IV/GARCH ratio + Put/Call skew + straddle implied move (`quant/options.py`), and `yfinance` financial statements & ratios.
 - **3-Tier Local-First Memory (`A-MEM` + `FinMem` + `HippoRAG`)**: JSON-persisted `.agent_memory/` store (`episodes.json`, `facts.json`, `lessons.json`) with category-specific temporal decay, bidirectional A-MEM associative fact linking, 1-hop graph boost, and **cross-ticker / peer / sector recall** (e.g., recalling prior neocloud analyses when researching a peer).
 - **Tool-Grounded Adversarial Critique & Outcome Calibration**:
   - Captures a thread-safe `EvidenceLedger` during tool execution and verifies draft figures against it (`EvaluateReportRubricWithEvidence`).
@@ -40,6 +40,8 @@ flowchart TD
     PyMain --> PyMod["models.py (arch GARCH(1,1) & hmmlearn GaussianHMM)"]
     PyMain --> PyVol["volatility.py (scipy / numpy / pandas: VaR, CVaR, Sharpe, Sortino, Beta)"]
     PyMain --> PyFund["fundamentals.py (yfinance Financials & Ratios)"]
+    PyMain --> PyVal["valuation.py (CAPM WACC, Bear/Base/Bull DCF, Reverse-DCF brentq, Peer Multiples)"]
+    PyMain --> PyOpt["options.py (~30-DTE ATM IV, IV/GARCH Ratio, Put/Call Skew, Implied Move ±%)"]
 
     Tools --> Mem
     Tools -->|"Capture Price, GARCH Vol, HMM Regime & Related Tickers"| Ledger["Thread-Safe EvidenceLedger"]
@@ -138,15 +140,16 @@ go build -o gemini-agent .
 | `-reasoning-model` | `""` | Strong reasoning model for Phase 2 synthesis & revisions (overrides `GEMINI_REASONING_MODEL`) |
 | `-critic-model` | `""` | Model for adversarial critique & causal post-mortems (overrides `GEMINI_CRITIC_MODEL`) |
 
-## Tools (20 Total)
+## Tools (22 Total)
 
-### Core Market & Fundamentals
+### Core Market, Fundamentals & Valuation
 - `get_current_time` — Current UTC time in RFC3339 format
 - `get_ticker_overview` — Company profile, market cap, shares outstanding, and sector details
 - `get_stock_price_history` — Historical OHLCV aggregate bars over a date range
 - `get_stock_snapshot` — Latest market snapshot (with automatic fallback to previous-day bar on lower tiers)
 - `get_financials` — Compact 3-statement snapshot (`statement="all"`) or individual quarterly/annual income statements, balance sheets, and cash flow statements (`yfinance`)
 - `get_financial_ratios` — Valuation, profitability, liquidity, and leverage ratios (`yfinance`)
+- `get_valuation_analysis` — CAPM WACC, 5-year Bear/Base/Bull DCF sensitivity matrix, Reverse-DCF implied 5-year FCF CAGR (`scipy.optimize.brentq`), and relative peer valuation multiples (`quant/valuation.py`)
 - `get_stock_news` — Recent news articles, summaries, and sentiment
 - `get_related_tickers` — Peer/related company tickers
 
@@ -156,8 +159,9 @@ go build -o gemini-agent .
 - `get_insider_activity` — Corporate insider trading activity and Form 4 transactions
 - `get_13f_holdings` — Institutional Form 13-F holdings by manager CIK
 
-### Quantitative Volatility, Technicals, Positioning & Macro
+### Quantitative Volatility, Options, Technicals, Positioning & Macro
 - `analyze_price_volatility` — Period returns (1W–1Y), annualized volatility (20D/60D/full), `GARCH(1,1)`, absolute & `GaussianHMM` regimes, max drawdown, TA-Lib Wilder ATR-14 / SMA 50 & 200 / RSI-14 / MACD / ADX-14 / BBANDS, Volume Profile (`POC`, `VAH`, `VAL`, `HVN`, `LVN`), Sharpe/Sortino/Calmar, CAPM Beta, and 95% daily VaR & CVaR
+- `get_options_iv` — ~30-DTE options chain ATM Call/Put/Mid IV %, IV-to-GARCH ratio & richness regime (`cheap_options`, `fair`, `rich_options`), OTM Put/Call skew %, ATM straddle Implied Move ±%, and Put/Call OI ratio (`quant/options.py`)
 - `get_short_interest` — FINRA bi-weekly short interest & days-to-cover, or daily short sale volume
 - `get_corporate_actions` — Historical cash dividends and stock splits
 - `get_macro_context` — Federal Reserve U.S. Treasury yields (1M–30Y) and inflation indicators
@@ -196,6 +200,8 @@ Every `-ticker` analysis outputs a structured Markdown report containing:
 | `quant/volatility.py` | Returns, drawdowns, VaR/CVaR, Sharpe/Sortino/Calmar, CAPM Beta vs `SPY`, and `compute_volatility_quant` |
 | `quant/volume_profile.py` | Institutional Volume Profile (`POC`, `VAH`, `VAL`, `HVN` support/resistance, `LVN` liquidity air pockets) |
 | `quant/fundamentals.py` | `yfinance` financial statements (`income_stmt`, `balance_sheet`, `cashflow`) and ratios with TTL caching |
+| `quant/valuation.py` | CAPM WACC, Bear/Base/Bull DCF sensitivity matrix, Reverse-DCF (`scipy.optimize.brentq`), and peer valuation multiples |
+| `quant/options.py` | ~30-DTE options chain ATM IV, IV/GARCH ratio & richness regime, OTM Put/Call skew, and ATM straddle implied move ±% |
 | `retry.go` | Massive API `http.RoundTripper` with exponential backoff, jitter, shared `429` cooldown, 150ms pacing, and concurrency semaphore |
 | `analytics.go` | Quant response types, Python sidecar invocation, and shared rounding helpers |
 | `*_test.go` / `quant/test_engine.py` | Go race tests (`agent_test.go`, `feedback_test.go`, `memory_test.go`, `model_router_test.go`, `quant_bridge_test.go`, `retry_test.go`, `tools_test.go`) and Python `pytest` suite |

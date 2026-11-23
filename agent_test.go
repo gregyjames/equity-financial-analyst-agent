@@ -217,6 +217,8 @@ func TestEvidenceCollector_CapturesPriceVolMarketCapAndIgnoresPeers(t *testing.T
 	ec.record("analyze_price_volatility", map[string]any{"ticker": "NBIS"}, `{"ticker":"NBIS","latest_close":135.50,"annualized_vol_20d_pct":48.2,"max_drawdown_pct":-18.4,"volatility_regime":"extreme","hmm_regime":"calm","trend_signal":"bullish_above_50_200","benchmark_ticker":"SPY","benchmark_close":595.25,"volume_profile":{"poc":130.00,"vah":138.00,"val":122.00,"price_position":"inside_value_area","nearest_support":130.00,"nearest_resistance":138.00}}`)
 	ec.record("get_ticker_overview", map[string]any{"ticker": "NBIS"}, `{"results":{"market_cap":3300000000000}}`)
 	ec.record("get_related_tickers", map[string]any{"ticker": "NBIS"}, `{"results":[{"ticker":"CRWV"},{"ticker":"SMCI"}]}`)
+	ec.record("get_valuation_analysis", map[string]any{"ticker": "NBIS"}, `{"ticker":"NBIS","gaap_ttm_pe":42.15,"wacc":{"wacc_pct":9.25},"dcf":{"dcf_applicable":true,"dcf_base_value":148.00,"dcf_zero_terminal_value":118.50,"terminal_growth_matrix":{"base_wacc":{"tg_0.0":118.50,"tg_1.5":134.20,"tg_2.5":148.00}}},"reverse_dcf_implied_cagr_pct":null,"reverse_dcf_10y_implied_cagr_pct":31.8,"peer_multiples":{"aligned_peer_medians":{"pe":28.50,"ev_to_ebitda":18.40}}}`)
+	ec.record("get_options_iv", map[string]any{"ticker": "NBIS"}, `{"ticker":"NBIS","available":true,"atm_iv_pct":54.0,"iv_to_garch_ratio":1.22,"iv_regime":"rich_options","suggested_strategy":"cash_secured_put_or_wide_collar","put_call_skew_pct":4.15,"implied_move_pct":7.80,"suggested_collar":{"expiry":"2026-12-18","dte":26,"put_strike":120.00,"put_mid":3.40,"call_strike":150.00,"call_mid":3.30,"net_cost":0.10,"downside_floor_pct":-11.44,"upside_cap_pct":10.70}}`)
 
 	snap := ec.snapshot()
 	if snap.LatestPrice != 135.50 {
@@ -231,11 +233,23 @@ func TestEvidenceCollector_CapturesPriceVolMarketCapAndIgnoresPeers(t *testing.T
 	if snap.BenchmarkTicker != "SPY" || snap.BenchmarkPrice != 595.25 {
 		t.Errorf("expected Benchmark SPY @ 595.25, got %s @ %.2f", snap.BenchmarkTicker, snap.BenchmarkPrice)
 	}
+	if snap.WACCPct == nil || *snap.WACCPct != 9.25 {
+		t.Errorf("expected WACCPct 9.25, got %v", snap.WACCPct)
+	}
+	if snap.ReverseDCFImpliedCAGRPct == nil || *snap.ReverseDCFImpliedCAGRPct != 31.8 {
+		t.Errorf("expected ReverseDCFImpliedCAGRPct 31.8 (10Y fallback), got %v", snap.ReverseDCFImpliedCAGRPct)
+	}
+	if snap.DCFBaseValue == nil || *snap.DCFBaseValue != 148.00 {
+		t.Errorf("expected DCFBaseValue 148.00, got %v", snap.DCFBaseValue)
+	}
+	if snap.ATMIVPct == nil || *snap.ATMIVPct != 54.0 || snap.IVRegime != "rich_options" {
+		t.Errorf("expected ATMIVPct 54.0 and IVRegime rich_options, got %v %q", snap.ATMIVPct, snap.IVRegime)
+	}
 	if len(snap.RelatedTickers) != 2 || snap.RelatedTickers[0] != "CRWV" || snap.RelatedTickers[1] != "SMCI" {
 		t.Errorf("expected RelatedTickers [CRWV SMCI], got %v", snap.RelatedTickers)
 	}
-	if len(snap.Entries) != 5 {
-		t.Errorf("expected 5 evidence entries, got %d", len(snap.Entries))
+	if len(snap.Entries) != 7 {
+		t.Errorf("expected 7 evidence entries, got %d", len(snap.Entries))
 	}
 	foundRegimes := false
 	for _, entry := range snap.Entries {
@@ -252,6 +266,30 @@ func TestEvidenceCollector_CapturesPriceVolMarketCapAndIgnoresPeers(t *testing.T
 	}
 	if !foundRegimes {
 		t.Errorf("expected NBIS entry to preserve regime=extreme and hmm_rel=calm, got %v", snap.Entries)
+	}
+	foundCollar := false
+	foundTG0 := false
+	for _, entry := range snap.Entries {
+		if strings.Contains(entry, "get_options_iv(NBIS)") &&
+			strings.Contains(entry, "strat=cash_secured_put_or_wide_collar") &&
+			strings.Contains(entry, "collar=$120.00P/$150.00C exp=2026-12-18 (mid_to_mid: $3.40 mid - $3.30 mid = $0.10)") {
+			foundCollar = true
+		}
+		if strings.Contains(entry, "get_valuation_analysis(NBIS)") &&
+			strings.Contains(entry, "tg0=$118.50") &&
+			strings.Contains(entry, "tg1.5=$134.20") &&
+			strings.Contains(entry, "tg2.5=$148.00") &&
+			strings.Contains(entry, "gaap_pe=42.15") &&
+			strings.Contains(entry, "rev_dcf_10y=31.80%") &&
+			strings.Contains(entry, "aligned_peers=[ev_to_ebitda=18.40 pe=28.50]") {
+			foundTG0 = true
+		}
+	}
+	if !foundCollar {
+		t.Errorf("expected NBIS get_options_iv entry to include strat and suggested_collar strikes, got %v", snap.Entries)
+	}
+	if !foundTG0 {
+		t.Errorf("expected NBIS get_valuation_analysis entry to include tg0/tg1.5/tg2.5, gaap_pe, rev_dcf_10y, and aligned_peers, got %v", snap.Entries)
 	}
 }
 
@@ -693,8 +731,14 @@ func TestAgentRun_PrefetchInjectsCoreDataAndPopulatesLedger(t *testing.T) {
 			return `{"ticker":"AAPL","statement":"all","timeframe":"quarterly"}`
 		case "get_financial_ratios":
 			return `{"ticker":"AAPL","valuation":{"pe_trailing":31.5}}`
+		case "get_valuation_analysis":
+			return `{"ticker":"AAPL","wacc_pct":8.50,"reverse_dcf_implied_cagr_pct":12.4,"dcf_base_value":205.00}`
+		case "get_options_iv":
+			return `{"ticker":"AAPL","available":true,"atm_iv_pct":22.0,"iv_to_garch_ratio":1.05,"iv_regime":"fair","put_call_skew_pct":2.1,"implied_move_pct":3.4}`
 		case "get_related_tickers":
 			return `{"results":[{"ticker":"MSFT"},{"ticker":"GOOGL"}]}`
+		case "get_macro_context":
+			return `{"results":[{"date":"2026-11-20","yield_3_month":5.25,"yield_10_year":5.04}]}`
 		default:
 			return `{}`
 		}
@@ -719,7 +763,10 @@ func TestAgentRun_PrefetchInjectsCoreDataAndPopulatesLedger(t *testing.T) {
 		"analyze_price_volatility",
 		"get_financials",
 		"get_financial_ratios",
+		"get_valuation_analysis",
+		"get_options_iv",
 		"get_related_tickers",
+		"get_macro_context",
 	}
 	for _, name := range expectedPrefetch {
 		if _, ok := prefetchedTools[name]; !ok {
@@ -787,4 +834,396 @@ func (p *prefetchMuHelper) record(m map[string]map[string]any, name string, args
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	m[name] = args
+}
+
+func TestAgentRun_EmptyOutputErrorsAndPhase2RetrySucceeds(t *testing.T) {
+	// 1. Single-model run returning empty OutputText must return a descriptive error instead of "", nil.
+	singleAgent := NewAgent(AgentConfig{
+		Model:            "gemini-2.5-flash",
+		MaxSteps:         3,
+		ToolTimeout:      2 * time.Second,
+		EnableReflection: false,
+	})
+	singleAgent.createInter = func(ctx context.Context, req operations.CreateInteractionRequest, opts ...operations.Option) (*operations.CreateInteractionResponse, error) {
+		return textInteractionResponse("empty-1", "   "), nil
+	}
+	if _, err := singleAgent.Run(context.Background(), "UBER", "Analyze UBER"); err == nil || !strings.Contains(err.Error(), "returned empty text response") {
+		t.Fatalf("expected descriptive empty text error from runToolLoop, got %v", err)
+	}
+
+	// 2. Interaction with inter.Errors must return a descriptive error containing the error message.
+	errAgent := NewAgent(AgentConfig{
+		Model:            "gemini-2.5-flash",
+		MaxSteps:         3,
+		ToolTimeout:      2 * time.Second,
+		EnableReflection: false,
+	})
+	errAgent.createInter = func(ctx context.Context, req operations.CreateInteractionRequest, opts ...operations.Option) (*operations.CreateInteractionResponse, error) {
+		resp := textInteractionResponse("err-1", "")
+		code := "RESOURCE_EXHAUSTED"
+		msg := "quota limit exceeded"
+		resp.Interaction.Errors = []ix.Error{{Code: &code, Message: &msg}}
+		return resp, nil
+	}
+	if _, err := errAgent.Run(context.Background(), "UBER", "Analyze UBER"); err == nil || !strings.Contains(err.Error(), "quota limit exceeded") {
+		t.Fatalf("expected interaction error message to propagate, got %v", err)
+	}
+
+	// 3. Multi-model Phase 2 synthesis returning empty text on first attempt must retry once with tool-free synthesisSystemInstruction and succeed.
+	multiAgent := NewAgent(AgentConfig{
+		FastModel:        "gemini-4-hydrogen",
+		ReasoningModel:   "gemini-4-neon",
+		CriticModel:      "gemini-4-argon",
+		MaxSteps:         5,
+		ToolTimeout:      2 * time.Second,
+		EnableReflection: false,
+	})
+	callCount := 0
+	var phase2SysInstructions []string
+	multiAgent.createInter = func(ctx context.Context, req operations.CreateInteractionRequest, opts ...operations.Option) (*operations.CreateInteractionResponse, error) {
+		callCount++
+		switch callCount {
+		case 1:
+			// Phase 1 dossier succeeds
+			return textInteractionResponse("p1-ok", "DOSSIER: UBER close $72.50, WACC 9.1%."), nil
+		case 2:
+			// Phase 2 first attempt returns empty output
+			if req.Body.CreateModelInteraction.SystemInstruction != nil {
+				phase2SysInstructions = append(phase2SysInstructions, *req.Body.CreateModelInteraction.SystemInstruction)
+			}
+			return textInteractionResponse("p2-empty", ""), nil
+		case 3:
+			// Phase 2 automatic retry succeeds
+			if req.Body.CreateModelInteraction.SystemInstruction != nil {
+				phase2SysInstructions = append(phase2SysInstructions, *req.Body.CreateModelInteraction.SystemInstruction)
+			}
+			return textInteractionResponse("p2-retry-ok", sampleCompleteReport), nil
+		default:
+			t.Fatalf("unexpected call %d", callCount)
+			return nil, nil
+		}
+	}
+	report, err := multiAgent.Run(context.Background(), "UBER", "Analyze UBER")
+	if err != nil {
+		t.Fatalf("expected Phase 2 synthesis retry to succeed, got error: %v", err)
+	}
+	if callCount != 3 {
+		t.Fatalf("expected 3 interaction calls (Phase 1 + Phase 2 empty + Phase 2 retry), got %d", callCount)
+	}
+	if !strings.Contains(report, "Executive Summary & Verdict") {
+		t.Fatalf("expected complete report after retry, got %q", report)
+	}
+	if len(phase2SysInstructions) != 2 || !strings.Contains(phase2SysInstructions[0], "Do NOT attempt to call tools") {
+		t.Fatalf("expected Phase 2 to use tool-free synthesisSystemInstruction, got %v", phase2SysInstructions)
+	}
+}
+
+func TestParseTreasuryYields(t *testing.T) {
+	y3m, y10y := parseTreasuryYields(`{"results":[{"date":"2026-11-20","yield_3_month":5.25,"yield_10_year":5.04}]}`)
+	if y3m == nil || *y3m != 5.25 {
+		t.Fatalf("expected yield_3_month=5.25, got %v", y3m)
+	}
+	if y10y == nil || *y10y != 5.04 {
+		t.Fatalf("expected yield_10_year=5.04, got %v", y10y)
+	}
+
+	if a, b := parseTreasuryYields(`{"results":[]}`); a != nil || b != nil {
+		t.Fatalf("expected nil yields on empty results, got %v, %v", a, b)
+	}
+	if a, b := parseTreasuryYields(`not-json`); a != nil || b != nil {
+		t.Fatalf("expected nil yields on invalid JSON, got %v, %v", a, b)
+	}
+}
+
+func TestParseTopRelatedTickers(t *testing.T) {
+	raw := `{"results":[{"ticker":"tsla"},{"ticker":"F"},{"ticker":"gm"},{"ticker":"RIVN"},{"ticker":"F"},{"ticker":"LCID"},{"ticker":"NIO"},{"ticker":"XPEV"}]}`
+	peers := parseTopRelatedTickers(raw, "TSLA", 5)
+	want := []string{"F", "GM", "RIVN", "LCID", "NIO"}
+	if len(peers) != len(want) {
+		t.Fatalf("expected %d peers, got %v", len(want), peers)
+	}
+	for i := range want {
+		if peers[i] != want[i] {
+			t.Errorf("peer[%d] = %q, want %q", i, peers[i], want[i])
+		}
+	}
+}
+
+func TestEvidenceCollector_SPCXNegativeEarningsNetCashAndAlignedPeers(t *testing.T) {
+	ec := &evidenceCollector{targetTicker: "SPCX"}
+	ec.record("get_valuation_analysis", map[string]any{"ticker": "SPCX"}, `{
+		"ticker": "SPCX",
+		"gaap_ttm_net_income": -1200000000.0,
+		"gaap_ttm_pe": null,
+		"gaap_ttm_ev_ebitda": 48.25,
+		"net_debt_used": -50640000000.0,
+		"net_cash": 50640000000.0,
+		"wacc": {"wacc_pct": 10.10},
+		"dcf": {"dcf_applicable": false},
+		"peer_multiples": {
+			"aligned_peers": ["RKLB", "ASTS"],
+			"aligned_peer_medians": {"ev_sales": 12.50, "ev_to_ebitda": 32.10}
+		}
+	}`)
+
+	snap := ec.snapshot()
+	if len(snap.Entries) != 1 {
+		t.Fatalf("expected 1 evidence entry, got %d", len(snap.Entries))
+	}
+	entry := snap.Entries[0]
+	for _, want := range []string{
+		"net_cash=+$50.64B (net_debt=-$50.64B)",
+		"gaap_pe=N/A (negative or near-zero TTM GAAP net income)",
+		"gaap_ev_ebitda=48.25x",
+		"aligned_peers(RKLB,ASTS)=[ev_sales=12.50 ev_to_ebitda=32.10]",
+	} {
+		if !strings.Contains(entry, want) {
+			t.Errorf("expected %q in EvidenceLedger entry, got: %s", want, entry)
+		}
+	}
+}
+
+func TestEvidenceCollector_EdgeGuardsDebtHeavyExtremePEProFormaAndSkewPP(t *testing.T) {
+	ec := &evidenceCollector{targetTicker: "DEBTCO"}
+	ec.record("get_valuation_analysis", map[string]any{"ticker": "DEBTCO"}, `{
+		"ticker": "DEBTCO",
+		"gaap_ttm_net_income": 1000000.0,
+		"gaap_ttm_pe": null,
+		"yf_info_pe": 1450.2,
+		"pe_status": "NM (>1000x)",
+		"gaap_ttm_ebitda": 500000000.0,
+		"gaap_ttm_ev_ebitda": 18.40,
+		"pro_forma_ev_ebitda": 23.00,
+		"net_debt_used": 4200000000.0,
+		"net_cash": null,
+		"wacc": {"wacc_pct": 8.75},
+		"dcf": {"dcf_applicable": true, "dcf_base_value": 45.00}
+	}`)
+	ec.record("get_options_iv", map[string]any{"ticker": "DEBTCO"}, `{
+		"ticker": "DEBTCO",
+		"available": true,
+		"atm_iv_pct": 38.50,
+		"iv_to_garch_ratio": 1.08,
+		"iv_regime": "fair",
+		"suggested_strategy": "zero_cost_collar",
+		"put_call_skew_pct": -3.16,
+		"put_call_skew_unit": "iv_percentage_points",
+		"skew_direction": "call_skewed",
+		"implied_move_pct": 5.20
+	}`)
+
+	snap := ec.snapshot()
+	if len(snap.Entries) != 2 {
+		t.Fatalf("expected 2 evidence entries, got %d", len(snap.Entries))
+	}
+	valEntry := snap.Entries[0]
+	if strings.Contains(valEntry, "net_cash=") {
+		t.Errorf("expected debt-heavy company (net_cash=null) NOT to log net_cash, got: %s", valEntry)
+	}
+	for _, want := range []string{"gaap_pe=NM (>1000x)", "gaap_ev_ebitda=18.40x", "pro_forma_ev_ebitda=23.00x"} {
+		if !strings.Contains(valEntry, want) {
+			t.Errorf("expected %q in valuation entry, got: %s", want, valEntry)
+		}
+	}
+
+	optEntry := snap.Entries[1]
+	if !strings.Contains(optEntry, "otm_skew=-3.16pp (call_skewed)") {
+		t.Errorf("expected options entry to include otm_skew=-3.16pp (call_skewed), got: %s", optEntry)
+	}
+}
+
+func TestEvidenceCollector_BankModeAndOTMSkew(t *testing.T) {
+	ec := &evidenceCollector{targetTicker: "JPM"}
+	ec.record("get_valuation_analysis", map[string]any{"ticker": "JPM"}, `{
+		"ticker": "JPM",
+		"is_financial_sector": true,
+		"gaap_ttm_net_income": 55000000000.0,
+		"gaap_ttm_pe": 12.80,
+		"gaap_ttm_pretax_income": 71000000000.0,
+		"gaap_ttm_pretax_margin": 41.25,
+		"net_cash": null,
+		"gaap_ttm_ev_ebitda": null,
+		"wacc": {"wacc_pct": 9.80},
+		"peer_multiples": {
+			"target": {"price_to_sales": 3.95, "price_to_book": 2.15, "price_to_tangible_book": 2.65},
+			"aligned_peers": ["BAC", "C", "WFC"],
+			"aligned_peer_medians": {"pe": 11.40, "price_to_sales": 2.90, "price_to_book": 1.45}
+		}
+	}`)
+	ec.record("get_options_iv", map[string]any{"ticker": "JPM"}, `{
+		"ticker": "JPM",
+		"available": true,
+		"atm_iv_pct": 24.50,
+		"iv_to_garch_ratio": 1.10,
+		"iv_regime": "fair",
+		"suggested_strategy": "zero_cost_collar",
+		"put_call_skew_pct": 9.72,
+		"put_call_skew_unit": "iv_percentage_points",
+		"put_call_skew_definition": "OTM Put IV (~5-10% OTM) - OTM Call IV (~5-10% OTM), in IV percentage points",
+		"otm_put_iv_pct": 29.80,
+		"otm_call_iv_pct": 20.08,
+		"skew_direction": "put_skewed",
+		"implied_move_pct": 3.60
+	}`)
+
+	snap := ec.snapshot()
+	if len(snap.Entries) != 2 {
+		t.Fatalf("expected 2 evidence entries, got %d", len(snap.Entries))
+	}
+	valEntry := snap.Entries[0]
+	for _, forbidden := range []string{"net_cash=", "gaap_ev_ebitda=", "pro_forma_ev_ebitda="} {
+		if strings.Contains(valEntry, forbidden) {
+			t.Errorf("expected bank mode NOT to log %q, got: %s", forbidden, valEntry)
+		}
+	}
+	for _, want := range []string{
+		"sector=FinancialServices (EV/NetCash suppressed)",
+		"gaap_pretax_margin=41.25%",
+		"gaap_pe=12.80",
+		"p_s=3.95x",
+		"p_b=2.15x",
+		"p_tbv=2.65x",
+		"aligned_peers(BAC,C,WFC)=[pe=11.40 price_to_book=1.45 price_to_sales=2.90]",
+	} {
+		if !strings.Contains(valEntry, want) {
+			t.Errorf("expected %q in bank EvidenceLedger entry, got: %s", want, valEntry)
+		}
+	}
+
+	optEntry := snap.Entries[1]
+	if !strings.Contains(optEntry, "otm_skew=+9.72pp (put_skewed; OTM Put 29.80% - OTM Call 20.08%)") {
+		t.Errorf("expected OTM skew label with component IVs, got: %s", optEntry)
+	}
+}
+
+func TestEvidenceCollector_ADRCurrencyNormalizationAndFallbackPeers(t *testing.T) {
+	ec := &evidenceCollector{targetTicker: "NVO"}
+	ec.record("get_valuation_analysis", map[string]any{"ticker": "NVO"}, `{
+		"ticker": "NVO",
+		"financial_currency": "DKK",
+		"trading_currency": "USD",
+		"fx_rate_applied": 0.145,
+		"gaap_ttm_pe": 24.10,
+		"gaap_ttm_ev_ebitda": 18.20,
+		"wacc": {"wacc_pct": 8.40},
+		"dcf": {"dcf_applicable": true, "dcf_base_value": 115.00},
+		"reverse_dcf_implied_cagr_pct": 11.20,
+		"peer_multiples": {
+			"peer_source": "industry_fallback",
+			"aligned_peers": ["LLY", "MRK", "ABBV", "PFE"],
+			"aligned_peer_medians": {"pe": 22.50, "ev_to_ebitda": 16.40}
+		}
+	}`)
+
+	snap := ec.snapshot()
+	if len(snap.Entries) != 1 {
+		t.Fatalf("expected 1 evidence entry, got %d", len(snap.Entries))
+	}
+	entry := snap.Entries[0]
+	for _, want := range []string{
+		"fx=DKK->USD (rate=0.1450; valuation normalized to USD, raw quarterly statements in DKK)",
+		"aligned_peers(LLY,MRK,ABBV,PFE)=[ev_to_ebitda=16.40 pe=22.50]",
+	} {
+		if !strings.Contains(entry, want) {
+			t.Errorf("expected %q in ADR EvidenceLedger entry, got: %s", want, entry)
+		}
+	}
+}
+
+func TestEvidenceCollector_GOOGLDistortionsCapexWideCollarAndBetaLabels(t *testing.T) {
+	ec := &evidenceCollector{targetTicker: "GOOGL"}
+	ec.record("analyze_price_volatility", map[string]any{"ticker": "GOOGL"}, `{
+		"ticker": "GOOGL",
+		"latest_close": 175.50,
+		"annualized_vol_20d_pct": 28.4,
+		"max_drawdown_pct": -19.2,
+		"volatility_regime": "moderate",
+		"trend_signal": "bearish_below_50_200",
+		"beta_spy": 1.18,
+		"risk_free_rate_pct": 4.21
+	}`)
+	ec.record("get_valuation_analysis", map[string]any{"ticker": "GOOGL"}, `{
+		"ticker": "GOOGL",
+		"earnings_distortion_flag": true,
+		"earnings_distortion_reason": "GAAP TTM net income exceeds 125% of operating income due to non-operating gains",
+		"capex_cycle_flag": true,
+		"capex_to_revenue_pct": 18.75,
+		"normalized_capex_dcf_base": 189.60,
+		"two_stage_capex_dcf_base": 189.60,
+		"two_stage_capex_assumptions": "Y1-2 elevated Capex tapering to 18% by Y5",
+		"last_q_capex": 51360000000.0,
+		"qoq_capex_growth_pct": 14.3,
+		"quarterly_non_op_gaps": [
+			{"period": "Q3", "operating_income": 32000000000.0, "pretax_income": 23300000000.0, "non_op_gap": -8700000000.0},
+			{"period": "Q2", "operating_income": 30000000000.0, "pretax_income": 128000000000.0, "non_op_gap": 98000000000.0}
+		],
+		"liquidity_composition_warning": true,
+		"cash_and_equivalents": 24000000000.0,
+		"short_term_investments": 76000000000.0,
+		"st_investments_pct_of_cash": 76.0,
+		"pure_cash_net_debt": 5000000000.0,
+		"ttm_stock_issuance": 62000000000.0,
+		"ttm_common_issuance": 42900000000.0,
+		"ttm_preferred_issuance": 19100000000.0,
+		"ttm_stock_repurchase": 12000000000.0,
+		"net_equity_issuance": 50000000000.0,
+		"ttm_debt_issuance": 15000000000.0,
+		"active_equity_dilution_flag": true,
+		"wacc": {"wacc_pct": 9.10, "beta_blume": 1.07, "risk_free_pct": 4.45},
+		"dcf": {"dcf_applicable": true, "dcf_base_value": 158.00},
+		"peer_multiples": {
+			"aligned_peers": ["META", "MSFT"],
+			"aligned_peer_medians": {"ev_to_ebitda": 18.20, "forward_pe": 24.50},
+			"peers": [
+				{"ticker": "META", "ev_to_ebitda": 16.40, "forward_pe": 22.10, "pe": 25.30, "gross_margin_pct": 81.2, "operating_margin_pct": 41.5},
+				{"ticker": "MSFT", "ev_to_ebitda": 20.00, "forward_pe": 26.90, "pe": 31.00, "gross_margin_pct": 69.5, "operating_margin_pct": 44.6}
+			]
+		}
+	}`)
+	ec.record("get_options_iv", map[string]any{"ticker": "GOOGL"}, `{
+		"ticker": "GOOGL",
+		"available": true,
+		"atm_iv_pct": 33.20,
+		"iv_to_garch_ratio": 1.21,
+		"iv_regime": "rich_options",
+		"suggested_strategy": "cash_secured_put_or_wide_collar",
+		"prefer_wide_collar": true,
+		"put_call_skew_pct": 2.40,
+		"skew_direction": "put_skewed",
+		"implied_move_pct": 4.80,
+		"suggested_collar": {"expiry": "2026-12-18", "put_strike": 160.00, "call_strike": 190.00, "put_price_used": 6.03, "call_price_used": 5.63, "put_ask": 6.20, "call_bid": 5.50, "pricing_basis": "mid_to_mid", "net_cost": 0.40, "natural_net_cost": 0.70},
+		"suggested_wide_collar": {"expiry": "2026-12-18", "put_strike": 160.00, "call_strike": 205.00, "put_price_used": 6.03, "call_price_used": 2.40, "put_ask": 6.20, "call_bid": 2.30, "pricing_basis": "mid_to_mid", "net_cost": 3.63, "natural_net_cost": 3.90, "upside_cap_pct": 16.81}
+	}`)
+
+	snap := ec.snapshot()
+	if len(snap.Entries) != 3 {
+		t.Fatalf("expected 3 evidence entries, got %d", len(snap.Entries))
+	}
+	if !strings.Contains(snap.Entries[0], "1y_beta=1.18 (vs SPY)") || !strings.Contains(snap.Entries[0], "rf_3m_tbill=4.21%") {
+		t.Errorf("expected explicit 1y_beta and rf_3m_tbill labels in volatility entry, got: %s", snap.Entries[0])
+	}
+	for _, want := range []string{
+		"5y_blume_beta=1.07",
+		"rf_10y_treasury=4.45%",
+		"earnings_distortion=TRUE (GAAP TTM net income exceeds 125% of operating income due to non-operating gains)",
+		"capex_cycle=TRUE (capex/rev=18.75%, two_stage_capex_dcf_base=$189.60; Y1-2 elevated Capex tapering to 18% by Y5)",
+		"last_q_capex=$51.36B (+14.3% QoQ)",
+		"non_op_swings: Q3:-$8.70B, Q2:+$98.00B",
+		"liquidity_split: cash_equiv=$24.00B vs st_inv=$76.00B (76.00% of cash); pure_cash_net_debt=$5.00B",
+		"equity_issuance: issued=$62.00B (common=$42.90B, pref=$19.10B), repurchased=$12.00B, net_dilution=$50.00B, debt_issued=$15.00B [ACTIVE_DILUTION]",
+		"peer_rows: META(ev_ebitda=16.40x, fwd_pe=22.10, pe=25.30, gm=81.2%, om=41.5%); MSFT(ev_ebitda=20.00x, fwd_pe=26.90, pe=31.00, gm=69.5%, om=44.6%)",
+	} {
+		if !strings.Contains(snap.Entries[1], want) {
+			t.Errorf("expected %q in valuation entry, got: %s", want, snap.Entries[1])
+		}
+	}
+	for _, want := range []string{
+		"prefer_wide_collar=true",
+		"collar=$160.00P/$190.00C exp=2026-12-18 (mid_to_mid: $6.03 mid - $5.63 mid = $0.40) [natural: $6.20 ask - $5.50 bid = $0.70]",
+		"wide_collar=$160.00P/$205.00C (mid_to_mid: $6.03 mid - $2.40 mid = $3.63) cap=+16.81% [natural: $6.20 ask - $2.30 bid = $3.90]",
+	} {
+		if !strings.Contains(snap.Entries[2], want) {
+			t.Errorf("expected %q in options entry, got: %s", want, snap.Entries[2])
+		}
+	}
 }

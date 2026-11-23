@@ -370,9 +370,14 @@ def test_full_quant_bundle_offline(monkeypatch):
         "spy_bars": spy_bars,
         "timeframe": "quarterly",
         "limit": 2,
+        "risk_free_rate_pct": 4.10,
+        "wacc_risk_free_rate_pct": 5.04,
     })
     assert res["ticker"] == "BUNDLETEST"
     assert res["volatility"]["engine"] == "python-quant"
+    assert res["volatility"]["risk_free_rate_pct"] == 4.10
+    assert res["valuation"]["wacc"]["risk_free_pct"] == 5.04
+    assert res["valuation"]["wacc"]["rf_source"] == "explicit"
     assert res["financials"]["statement"] == "all"
     assert res["financials"]["income_statement"][0]["metrics"]["Total Revenue"] == 200.0
     assert res["ratios"]["ratios"]["trailingPE"] == 25.4
@@ -389,6 +394,1186 @@ def test_full_quant_bundle_offline(monkeypatch):
     })
     assert partial["volatility"]["engine"] == "python-quant"
     assert partial["ratios"] == {"error": "ratios unavailable"}
+
+
+def test_valuation_wacc_dcf_and_reverse_dcf():
+    from valuation import compute_dcf_matrix, compute_reverse_dcf, compute_wacc
+
+    wacc = compute_wacc(risk_free_pct=4.0, beta=1.2, market_cap=900.0, total_debt=100.0, interest_expense=5.0)
+    # Ke = 4 + 1.2*5 = 10.0%; Kd_after = 5% * 0.79 = 3.95%; WACC = 0.9*10 + 0.1*3.95 = 9.395 -> 9.40
+    assert wacc["cost_of_equity_pct"] == 10.0
+    assert wacc["cost_of_debt_after_tax_pct"] == 3.95
+    assert abs(wacc["wacc_pct"] - 9.4) <= 0.01
+
+    # Negative FCF graceful handling
+    neg = compute_dcf_matrix(base_fcf=-50.0, shares=100.0, net_debt=10.0, wacc_pct=9.4, fcf_growth_pct=10.0)
+    assert neg["dcf_applicable"] is False
+    assert neg["reason"] == "negative_or_missing_fcf"
+
+    # DCF matrix + Reverse-DCF exact round-trip recovery
+    dcf = compute_dcf_matrix(
+        base_fcf=100.0,
+        shares=100.0,
+        net_debt=50.0,
+        wacc_pct=9.4,
+        fcf_growth_pct=12.0,
+        terminal_growth_pct=2.5,
+        years=5,
+        current_price=20.0,
+    )
+    assert dcf["dcf_applicable"] is True
+    assert dcf["dcf_bear_value"] < dcf["dcf_base_value"] < dcf["dcf_bull_value"]
+
+    implied_cagr = compute_reverse_dcf(
+        target_price=dcf["dcf_base_value"],
+        base_fcf=100.0,
+        shares=100.0,
+        net_debt=50.0,
+        wacc_pct=9.4,
+        terminal_growth_pct=2.5,
+        years=5,
+    )
+    assert implied_cagr is not None and abs(implied_cagr - 12.0) < 0.05
+
+
+def test_options_chain_iv_skew_and_implied_move():
+    import pandas as pd
+    from options import analyze_option_chain_df
+
+    calls = pd.DataFrame([
+        {"strike": 95.0, "impliedVolatility": 0.34, "bid": 7.0, "ask": 7.4, "lastPrice": 7.2, "openInterest": 200},
+        {"strike": 100.0, "impliedVolatility": 0.30, "bid": 3.8, "ask": 4.2, "lastPrice": 4.0, "openInterest": 1000},
+        {"strike": 107.0, "impliedVolatility": 0.27, "bid": 1.1, "ask": 1.3, "lastPrice": 1.2, "openInterest": 300},
+    ])
+    puts = pd.DataFrame([
+        {"strike": 92.5, "impliedVolatility": 0.36, "bid": 1.4, "ask": 1.6, "lastPrice": 1.5, "openInterest": 900},
+        {"strike": 100.0, "impliedVolatility": 0.32, "bid": 3.4, "ask": 3.8, "lastPrice": 3.6, "openInterest": 1200},
+        {"strike": 105.0, "impliedVolatility": 0.29, "bid": 6.5, "ask": 6.9, "lastPrice": 6.7, "openInterest": 150},
+    ])
+
+    res = analyze_option_chain_df(calls, puts, spot=100.0, expiry="2026-12-18", dte=28, garch_vol_pct=25.0)
+    assert res["available"] is True
+    assert res["atm_call_iv_pct"] == 30.0
+    assert res["atm_put_iv_pct"] == 32.0
+    assert res["atm_iv_pct"] == 31.0
+    assert res["iv_to_garch_ratio"] == 1.24
+    assert res["iv_regime"] == "rich_options"
+    # Skew = OTM put IV (36.0) - OTM call IV (27.0) = 9.0
+    assert res["put_call_skew_pct"] == 9.0
+    # Implied move = (4.0 + 3.6) / 100.0 * 100 = 7.6%
+    assert res["implied_move_pct"] == 7.6
+    # Put/Call OI = (900+1200+150) / (200+1000+300) = 2250 / 1500 = 1.5
+    assert res["put_call_oi_ratio"] == 1.5
+
+    collar = res["suggested_collar"]
+    assert collar["expiry"] == "2026-12-18" and collar["dte"] == 28
+    assert collar["put_strike"] == 92.5 and collar["put_mid"] == 1.5
+    assert collar["call_strike"] == 107.0 and collar["call_mid"] == 1.2
+    assert collar["net_cost"] == 0.3
+    assert collar["downside_floor_pct"] == -7.5
+    assert collar["upside_cap_pct"] == 7.0
+
+
+def test_gaap_ttm_fcf_and_sbc_adjustment(monkeypatch):
+    import pandas as pd
+    import valuation
+
+    cf_df = pd.DataFrame(
+        {
+            "2026-09-30": [30_000.0, -3_000.0, 3_000.0],
+            "2026-06-30": [28_000.0, -2_500.0, 3_100.0],
+            "2026-03-31": [26_000.0, -2_500.0, 2_900.0],
+            "2025-12-31": [36_000.0, -3_000.0, 3_000.0],
+        },
+        index=["Operating Cash Flow", "Capital Expenditure", "Stock Based Compensation"],
+    )
+    ttm = valuation.compute_ttm_fcf_from_cashflow(cf_df)
+    # OCF = 120,000; CapEx = 11,000 -> GAAP TTM FCF = 109,000; SBC = 12,000 -> SBC-adj = 97,000
+    assert ttm["gaap_ttm_fcf"] == 109_000.0
+    assert ttm["ttm_sbc"] == 12_000.0
+    assert ttm["sbc_adjusted_fcf"] == 97_000.0
+
+    class _FakeValTicker:
+        quarterly_cashflow = cf_df
+        quarterly_income_stmt = pd.DataFrame(
+            {
+                "2026-09-30": [1_000.0],
+                "2026-06-30": [1_000.0],
+                "2026-03-31": [1_000.0],
+                "2025-12-31": [1_000.0],
+            },
+            index=["Interest Expense"],
+        )
+        info = {
+            "currentPrice": 200.0,
+            "marketCap": 3_000_000.0,
+            "totalDebt": 100_000.0,
+            "totalCash": 50_000.0,
+            "sharesOutstanding": 15_000.0,
+            "freeCashflow": 99_999.0,  # Should be superseded by GAAP TTM FCF 109,000
+            "beta": 1.1,
+            "revenueGrowth": 0.08,
+        }
+
+    monkeypatch.setattr(valuation, "get_yf_ticker", lambda _t: _FakeValTicker())
+    res = valuation.compute_valuation("AAPL_TEST", risk_free_rate_pct=4.2)
+    assert res["fcf_source"] == "quarterly_cashflow_4q"
+    assert res["gaap_ttm_fcf"] == 109_000.0
+    assert res["ttm_interest_expense"] == 4_000.0
+    # FCFF = 109,000 + 4,000 * (1 - 0.21) = 112,160
+    assert res["fcff_ttm"] == 112_160.0
+    assert res["sbc_adjusted_fcf"] == 97_000.0
+    assert res["yf_info_fcf"] == 99_999.0
+    assert res["dcf"]["base_fcf"] == 112_160.0
+    assert abs(res["p_fcf_gaap"] - (3_000_000.0 / 109_000.0)) < 0.05
+    assert abs(res["p_fcf_sbc_adj"] - (3_000_000.0 / 97_000.0)) < 0.05
+
+    # Partial 5th trailing NaN column must not corrupt 4-quarter sum.
+    cf_partial = pd.DataFrame(
+        {
+            "2026-09-30": [float("nan"), -3_000.0, 3_000.0],
+            "2026-06-30": [30_000.0, -2_500.0, 3_100.0],
+            "2026-03-31": [28_000.0, -2_500.0, 2_900.0],
+            "2025-12-31": [26_000.0, -3_000.0, 3_000.0],
+            "2025-09-30": [36_000.0, -1_000.0, 1_000.0],
+        },
+        index=["Operating Cash Flow", "Capital Expenditure", "Stock Based Compensation"],
+    )
+    ttm_partial = valuation.compute_ttm_fcf_from_cashflow(cf_partial)
+    # OCF takes 4 non-NaN cols (30k+28k+26k+36k=120k); CapEx takes 4 newest cols (3k+2.5k+2.5k+3k=11k) -> 109k!
+    assert ttm_partial["gaap_ttm_fcf"] == 109_000.0
+
+    # Fallback to info["freeCashflow"] when quarterly_cashflow is empty.
+    class _FakeEmptyCFTicker(_FakeValTicker):
+        quarterly_cashflow = pd.DataFrame()
+        quarterly_income_stmt = pd.DataFrame()
+
+    monkeypatch.setattr(valuation, "get_yf_ticker", lambda _t: _FakeEmptyCFTicker())
+    res_fb = valuation.compute_valuation("AAPL_FB_TEST", risk_free_rate_pct=4.2)
+    assert res_fb["fcf_source"] == "info_fallback"
+    assert res_fb["dcf"]["base_fcf"] == 99_999.0
+
+
+def test_blume_beta_low_r2_guard_and_tnx_wacc(monkeypatch):
+    import pandas as pd
+    import data
+    import valuation
+
+    # Blume adjustment: (2/3)*raw + 1/3, clamped to [0.35, 2.50]
+    assert abs(valuation.blume_adjust_beta(1.0) - 1.0) < 1e-6
+    assert abs(valuation.blume_adjust_beta(1.3) - 1.2) < 1e-6
+    assert valuation.blume_adjust_beta(-0.5) == 0.35
+    assert valuation.blume_adjust_beta(4.0) == 2.50
+
+    # 5Y monthly info_beta preferred over daily_beta
+    b1, raw1, src1 = valuation.select_wacc_beta(1.15, daily_beta=0.60, daily_r2=0.50)
+    assert src1 == "5y_monthly_info" and raw1 == 1.15 and abs(b1 - 1.10) < 1e-6
+
+    # Low R^2 (0 < r2 < 0.20) on daily_beta when info_beta missing -> R^2-weighted shrinkage
+    b2, raw2, src2 = valuation.select_wacc_beta(None, daily_beta=0.45, daily_r2=0.116)
+    assert src2 == "1y_daily_r2_shrunk" and raw2 == 0.45
+    assert abs(b2 - (0.116 * 0.45 + 0.884 * 1.0)) < 1e-6
+
+    # Missing/zero R^2 with no usable daily_beta -> prior_1.0
+    b_prior, raw_prior, src_prior = valuation.select_wacc_beta(None, daily_beta=None, daily_r2=None)
+    assert src_prior == "prior_1.0" and b_prior == 1.0 and raw_prior == 1.0
+
+    # High R^2 (>= 0.20) on daily_beta when info_beta missing -> 1y_daily_fallback
+    b3, raw3, src3 = valuation.select_wacc_beta(None, daily_beta=1.30, daily_r2=0.45)
+    assert src3 == "1y_daily_fallback" and raw3 == 1.30 and abs(b3 - 1.20) < 1e-6
+
+    # ^TNX hard fallback to 4.25% when both ^TNX and ^IRX fail
+    data._CACHE.clear()
+    monkeypatch.setattr(data, "fetch_yf_ohlcv", lambda *_a, **_kw: pd.DataFrame())
+    monkeypatch.setattr(data, "fetch_yf_risk_free_rate_pct", lambda: 0.0)
+    rf_val, rf_src = data.fetch_yf_10y_treasury_yield_pct()
+    assert rf_val == 4.25 and rf_src == "fallback_4.25"
+
+    # Default risk-free rate uses ^TNX 10Y yield
+    monkeypatch.setattr(valuation, "fetch_yf_10y_treasury_yield_pct", lambda: (4.35, "^TNX"))
+
+    class _FakeTnxTicker:
+        quarterly_cashflow = pd.DataFrame()
+        info = {
+            "currentPrice": 150.0,
+            "marketCap": 1_000_000.0,
+            "totalDebt": 0.0,
+            "totalCash": 0.0,
+            "sharesOutstanding": 10_000.0,
+            "freeCashflow": 50_000.0,
+            "beta": None,
+        }
+
+    monkeypatch.setattr(valuation, "get_yf_ticker", lambda _t: _FakeTnxTicker())
+    res = valuation.compute_valuation("TNX_TEST", beta=0.45, beta_r2=0.116)
+    assert res["wacc"]["risk_free_pct"] == 4.35
+    assert res["wacc"]["rf_source"] == "^TNX"
+    assert res["wacc"]["beta_blume"] == round(0.116 * 0.45 + 0.884 * 1.0, 2)
+    assert res["wacc"]["beta_source"] == "1y_daily_r2_shrunk"
+
+
+def test_uber_audit_margins_net_debt_pro_forma_peers_tg_and_options_strategy(monkeypatch):
+    import pandas as pd
+    import valuation
+    from options import analyze_option_chain_df
+
+    # 1. GAAP TTM margins, balance-sheet vs lease-adjusted net debt, pro-forma M&A debt,
+    #    terminal growth matrix, and margin-aligned peer medians.
+    class _FakeUberTicker:
+        quarterly_income_stmt = pd.DataFrame(
+            {
+                "2026-09-30": [12_000.0, 4_800.0, 1_200.0, 100.0],
+                "2026-06-30": [11_500.0, 4_600.0, 1_100.0, 100.0],
+                "2026-03-31": [11_000.0, 4_400.0, 1_000.0, 100.0],
+                "2025-12-31": [10_500.0, 4_200.0, 900.0, 100.0],
+            },
+            index=["Total Revenue", "Gross Profit", "Operating Income", "Interest Expense"],
+        )
+        quarterly_cashflow = pd.DataFrame(
+            {
+                "2026-09-30": [2_000.0, -100.0, 400.0],
+                "2026-06-30": [1_900.0, -100.0, 400.0],
+                "2026-03-31": [1_800.0, -100.0, 400.0],
+                "2025-12-31": [1_700.0, -100.0, 400.0],
+            },
+            index=["Operating Cash Flow", "Capital Expenditure", "Stock Based Compensation"],
+        )
+        quarterly_balance_sheet = pd.DataFrame(
+            {"2026-09-30": [10_000.0, 7_000.0]},
+            index=["Total Debt", "Cash Cash Equivalents And Short Term Investments"],
+        )
+        info = {
+            "currentPrice": 60.0,
+            "marketCap": 120_000.0,
+            "totalDebt": 12_000.0,  # Includes 2,000 operating lease delta vs BS 10,000
+            "totalCash": 7_000.0,
+            "sharesOutstanding": 2_000.0,
+            "beta": 1.2,
+            "revenueGrowth": 0.15,
+            "grossMargins": 0.40,
+            "trailingPE": 22.0,
+        }
+
+    class _FakePeerAligned:
+        info = {"trailingPE": 25.0, "grossMargins": 0.35}  # 35% vs 40% -> aligned
+
+    class _FakePeerOutlier:
+        info = {"trailingPE": 40.0, "grossMargins": 0.80}  # 80% vs 40% -> outlier (>20pp)
+
+    def _fake_ticker(sym: str):
+        if sym == "UBER_TEST":
+            return _FakeUberTicker()
+        if sym == "LYFT_P":
+            return _FakePeerAligned()
+        return _FakePeerOutlier()
+
+    monkeypatch.setattr(valuation, "get_yf_ticker", _fake_ticker)
+
+    base_res = valuation.compute_valuation("UBER_TEST", peers=["LYFT_P", "DASH_OUTLIER"], risk_free_rate_pct=4.5)
+    assert base_res["gaap_ttm_revenue"] == 45_000.0
+    assert base_res["gaap_gross_margin_pct"] == 40.0
+    assert base_res["balance_sheet_net_debt"] == 3_000.0
+    assert base_res["info_net_debt"] == 5_000.0
+    assert base_res["net_debt_lease_delta"] == 2_000.0
+    assert base_res["dcf"]["dcf_zero_terminal_value"] < base_res["dcf"]["dcf_base_value"]
+    assert "tg_0.0" in base_res["dcf"]["terminal_growth_matrix"]["base_wacc"]
+    pm = base_res["peer_multiples"]
+    assert pm["excluded_outlier_peers"] == ["DASH_OUTLIER"]
+    assert pm["peer_medians"]["pe"] == 32.5
+    assert pm["aligned_peer_medians"]["pe"] == 25.0
+
+    # Pro-forma M&A debt reduces DCF equity value per share by extra_net_debt / shares = 4,000 / 2,000 = $2.00
+    pf_res = valuation.compute_valuation(
+        "UBER_TEST", peers=["LYFT_P", "DASH_OUTLIER"], risk_free_rate_pct=4.5, extra_net_debt=4_000.0
+    )
+    assert pf_res["pro_forma_extra_net_debt"] == 4_000.0
+    assert pf_res["net_debt_used"] == 9_000.0
+    assert abs((base_res["dcf"]["dcf_base_value"] - pf_res["dcf"]["dcf_base_value"]) - 2.0) <= 0.02
+
+    # 2. Options suggested_strategy across regimes + wide_call_strike on inverted skew + rich_options
+    calls = pd.DataFrame([
+        {"strike": 100.0, "impliedVolatility": 0.40, "bid": 4.0, "ask": 4.4, "openInterest": 500},
+        {"strike": 107.0, "impliedVolatility": 0.45, "bid": 2.0, "ask": 2.2, "openInterest": 400},
+        {"strike": 116.0, "impliedVolatility": 0.42, "bid": 0.8, "ask": 1.0, "openInterest": 300},
+    ])
+    puts = pd.DataFrame([
+        {"strike": 92.5, "impliedVolatility": 0.36, "bid": 1.5, "ask": 1.7, "openInterest": 400},
+        {"strike": 100.0, "impliedVolatility": 0.42, "bid": 3.8, "ask": 4.2, "openInterest": 500},
+    ])
+    rich_inv = analyze_option_chain_df(calls, puts, spot=100.0, expiry="2026-12-18", dte=28, garch_vol_pct=25.0)
+    assert rich_inv["suggested_strategy"] == "cash_secured_put_or_wide_collar"
+    assert rich_inv["put_call_skew_pct"] < 0
+    assert rich_inv["suggested_collar"]["wide_call_strike"] == 116.0
+
+    cheap = analyze_option_chain_df(calls, puts, spot=100.0, expiry="2026-12-18", dte=28, garch_vol_pct=60.0)
+    assert cheap["suggested_strategy"] == "outright_protective_put"
+
+    fair = analyze_option_chain_df(calls, puts, spot=100.0, expiry="2026-12-18", dte=28, garch_vol_pct=41.0)
+    assert fair["suggested_strategy"] == "zero_cost_collar"
+
+
+def test_tsla_fixes_gaap_pe_10y_reverse_dcf_and_bundle_peers(monkeypatch):
+    import pandas as pd
+    import engine
+    import fundamentals
+    import valuation
+
+    class _FakeTSLATicker:
+        quarterly_income_stmt = pd.DataFrame(
+            {
+                "2026-09-30": [25_000.0, 4_500.0, 2_000.0, 1_500.0],
+                "2026-06-30": [24_000.0, 4_200.0, 1_800.0, 1_200.0],
+                "2026-03-31": [23_000.0, 4_000.0, 1_500.0, 1_100.0],
+                "2025-12-31": [25_000.0, 4_300.0, 1_700.0, 1_200.0],
+            },
+            index=["Total Revenue", "Gross Profit", "Operating Income", "Net Income"],
+        )
+        quarterly_cashflow = pd.DataFrame(
+            {
+                "2026-09-30": [4_000.0, -2_500.0],
+                "2026-06-30": [3_500.0, -2_000.0],
+                "2026-03-31": [3_000.0, -2_000.0],
+                "2025-12-31": [4_500.0, -2_500.0],
+            },
+            index=["Operating Cash Flow", "Capital Expenditure"],
+        )
+        quarterly_balance_sheet = pd.DataFrame(
+            {"2026-09-30": [8_000.0, 30_000.0]},
+            index=["Total Debt", "Cash And Cash Equivalents"],
+        )
+        info = {
+            "currentPrice": 350.0,
+            "marketCap": 1_100_000.0,  # TTM NI = 5,000 -> gaap_ttm_pe = 220.0 (vs stale info 180.0)
+            "trailingPE": 180.0,
+            "totalDebt": 8_000.0,
+            "totalCash": 30_000.0,
+            "sharesOutstanding": 3_142.85,
+            "beta": 1.5,
+            "revenueGrowth": 0.15,
+            "grossMargins": 0.18,
+        }
+
+    class _FakePeer:
+        info = {"trailingPE": 15.0, "grossMargins": 0.16}
+
+    def _get_ticker(sym: str):
+        return _FakeTSLATicker() if sym == "TSLA_TEST" else _FakePeer()
+
+    monkeypatch.setattr(valuation, "get_yf_ticker", _get_ticker)
+    monkeypatch.setattr(fundamentals, "get_yf_ticker", _get_ticker)
+
+    val_res = valuation.compute_valuation("TSLA_TEST", peers=["GM_P"], risk_free_rate_pct=4.5)
+    assert val_res["gaap_ttm_net_income"] == 5_000.0
+    assert val_res["gaap_ttm_pe"] == 220.0
+    assert val_res["yf_info_pe"] == 180.0
+    assert val_res["peer_multiples"]["target"]["pe"] == 220.0
+    # Hyper-growth implied CAGR > 80% -> 5Y returns None, 10Y fallback populates!
+    assert "reverse_dcf_implied_cagr_pct" not in val_res
+    assert val_res["reverse_dcf_10y_implied_cagr_pct"] is not None
+    assert val_res["reverse_dcf_10y_implied_cagr_pct"] > 20.0
+
+    # Verify full_quant_bundle passes peers into compute_valuation.
+    bars, spy_bars = _make_synthetic_bars(80)
+    bundle = engine.handle_full_quant_bundle({
+        "action": "full_quant_bundle",
+        "ticker": "TSLA_TEST",
+        "bars": bars,
+        "spy_bars": spy_bars,
+        "peers": ["GM_P"],
+        "wacc_risk_free_rate_pct": 4.5,
+    })
+    assert bundle["valuation"]["peer_multiples"]["aligned_peer_medians"]["pe"] == 15.0
+
+
+def test_spcx_fixes_negative_pe_net_cash_ebitda_and_skew(monkeypatch):
+    import pandas as pd
+    import valuation
+    from options import analyze_option_chain_df
+
+    # 1. Negative TTM GAAP net income -> gaap_ttm_pe=None & peer_multiples["target"]["pe"]=None (even if info.trailingPE=555.61);
+    #    negative net_debt -> positive net_cash; GAAP TTM EV/EBITDA reconciliation & aligned_peers list.
+    class _FakeSPCX:
+        quarterly_income_stmt = pd.DataFrame(
+            {
+                "2026-09-30": [10_000.0, 4_000.0, -500.0, -200.0, 1_500.0],
+                "2026-06-30": [9_500.0, 3_800.0, -400.0, -100.0, 1_400.0],
+                "2026-03-31": [9_000.0, 3_600.0, -300.0, -100.0, 1_300.0],
+                "2025-12-31": [11_500.0, 4_600.0, 200.0, -100.0, 1_800.0],
+            },
+            index=["Total Revenue", "Gross Profit", "Operating Income", "Net Income", "EBITDA"],
+        )
+        quarterly_cashflow = pd.DataFrame(
+            {
+                "2026-09-30": [1_000.0, -200.0],
+                "2026-06-30": [1_000.0, -200.0],
+                "2026-03-31": [1_000.0, -200.0],
+                "2025-12-31": [1_000.0, -200.0],
+            },
+            index=["Operating Cash Flow", "Capital Expenditure"],
+        )
+        quarterly_balance_sheet = pd.DataFrame(
+            {"2026-09-30": [5_000_000_000.0, 55_640_000_000.0]},
+            index=["Total Debt", "Cash And Cash Equivalents"],
+        )
+        info = {
+            "currentPrice": 100.0,
+            "marketCap": 200_000.0,
+            "enterpriseValue": 150_000.0,
+            "trailingPE": 555.61,
+            "enterpriseToEbitda": 999.0,
+            "totalDebt": 5_000_000_000.0,
+            "totalCash": 55_640_000_000.0,
+            "sharesOutstanding": 2_000.0,
+            "beta": 1.1,
+            "grossMargins": 0.40,
+        }
+
+    class _FakePeerA:
+        info = {"trailingPE": 20.0, "enterpriseToEbitda": 12.0, "enterpriseToRevenue": 3.0, "grossMargins": 0.42}
+
+    class _FakePeerB:
+        info = {"trailingPE": 50.0, "enterpriseToEbitda": 30.0, "enterpriseToRevenue": 8.0, "grossMargins": 0.85}  # >20pp outlier
+
+    def _get(sym: str):
+        if sym == "SPCX_TEST":
+            return _FakeSPCX()
+        if sym == "PEER_A":
+            return _FakePeerA()
+        return _FakePeerB()
+
+    monkeypatch.setattr(valuation, "get_yf_ticker", _get)
+    res = valuation.compute_valuation("SPCX_TEST", peers=["PEER_A", "PEER_B"], risk_free_rate_pct=4.5)
+    assert res["gaap_ttm_net_income"] == -500.0
+    assert "gaap_ttm_pe" not in res
+    assert res["yf_info_pe"] == 555.61
+    assert "pe" not in res["peer_multiples"]["target"]
+    assert res["info_net_debt"] == -50_640_000_000.0
+    assert res["net_cash"] == 50_640_000_000.0
+    assert res["gaap_ttm_ebitda"] == 6_000.0
+    assert res["gaap_ttm_ev_ebitda"] == 25.0
+    assert res["peer_multiples"]["target"]["ev_to_ebitda"] == 25.0
+    assert res["peer_multiples"]["aligned_peers"] == ["PEER_A"]
+    assert res["peer_multiples"]["aligned_peer_medians"]["ev_to_ebitda"] == 12.0
+    assert res["peer_multiples"]["peer_medians"]["ev_to_ebitda"] == 21.0
+
+    # 2. Put/Call skew sign convention: Put IV - Call IV
+    calls_call_skew = pd.DataFrame([
+        {"strike": 100.0, "impliedVolatility": 0.30, "bid": 3.8, "ask": 4.2},
+        {"strike": 107.0, "impliedVolatility": 0.38, "bid": 1.2, "ask": 1.4},
+    ])
+    puts_call_skew = pd.DataFrame([
+        {"strike": 92.5, "impliedVolatility": 0.32, "bid": 1.4, "ask": 1.6},
+        {"strike": 100.0, "impliedVolatility": 0.30, "bid": 3.4, "ask": 3.8},
+    ])
+    cs = analyze_option_chain_df(calls_call_skew, puts_call_skew, spot=100.0, expiry="2026-12-18", dte=28)
+    assert cs["put_call_skew_pct"] == -6.0 and cs["skew_direction"] == "call_skewed"
+
+    puts_put_skew = pd.DataFrame([
+        {"strike": 92.5, "impliedVolatility": 0.44, "bid": 1.8, "ask": 2.0},
+        {"strike": 100.0, "impliedVolatility": 0.30, "bid": 3.4, "ask": 3.8},
+    ])
+    ps = analyze_option_chain_df(calls_call_skew, puts_put_skew, spot=100.0, expiry="2026-12-18", dte=28)
+    assert ps["put_call_skew_pct"] == 6.0 and ps["skew_direction"] == "put_skewed"
+
+
+def test_edge_guards_breakeven_pe_net_cash_proforma_ev_ebitda_and_skew_units(monkeypatch):
+    import pandas as pd
+    import valuation
+    from options import analyze_option_chain_df
+
+    # 1. Near-zero net income (1e-7 <= 1e-6) -> gaap_ttm_pe=None, pe_status="N/A ..."
+    #    Debt-heavy (net_debt > 0) -> net_cash not emitted / None
+    class _FakeNearZero:
+        quarterly_income_stmt = pd.DataFrame(
+            {"2026-09-30": [10_000.0, 4_000.0, 1e-7, 2_000.0]},
+            index=["Total Revenue", "Gross Profit", "Net Income", "EBITDA"],
+        )
+        quarterly_cashflow = pd.DataFrame()
+        quarterly_balance_sheet = pd.DataFrame()
+        info = {
+            "currentPrice": 50.0,
+            "marketCap": 100_000.0,
+            "enterpriseValue": 120_000.0,
+            "totalDebt": 25_000.0,
+            "totalCash": 5_000.0,
+            "sharesOutstanding": 2_000.0,
+            "freeCashflow": 1_000.0,
+            "grossMargins": 0.40,
+        }
+
+    monkeypatch.setattr(valuation, "get_yf_ticker", lambda _t: _FakeNearZero())
+    res_nz = valuation.compute_valuation("NZ_TEST", risk_free_rate_pct=4.5)
+    assert "gaap_ttm_pe" not in res_nz
+    assert res_nz["pe_status"] == "N/A (negative or near-zero TTM GAAP net income)"
+    assert "net_cash" not in res_nz
+    assert res_nz["info_net_debt"] == 20_000.0
+
+    # 2. Extreme P/E (>1000x) -> gaap_ttm_pe=None, pe_status="NM (>1000x)"
+    #    Pro-forma EV/EBITDA uses exact same gaap_ttm_ebitda denominator
+    #    aligned_peers strictly excludes target ticker even if passed in peers
+    class _FakeExtremePE:
+        quarterly_income_stmt = pd.DataFrame(
+            {"2026-09-30": [10_000.0, 4_000.0, 50.0, 2_000.0]},  # mcap 100k / 50 = 2000x > 1000x
+            index=["Total Revenue", "Gross Profit", "Net Income", "EBITDA"],
+        )
+        quarterly_cashflow = pd.DataFrame()
+        quarterly_balance_sheet = pd.DataFrame()
+        info = {
+            "currentPrice": 50.0,
+            "marketCap": 100_000.0,
+            "enterpriseValue": 120_000.0,
+            "totalDebt": 25_000.0,
+            "totalCash": 5_000.0,
+            "sharesOutstanding": 2_000.0,
+            "freeCashflow": 1_000.0,
+            "grossMargins": 0.40,
+        }
+
+    class _FakePeer:
+        info = {"trailingPE": 25.0, "enterpriseToEbitda": 15.0, "grossMargins": 0.40}
+
+    monkeypatch.setattr(
+        valuation,
+        "get_yf_ticker",
+        lambda sym: _FakeExtremePE() if sym == "EXT_TEST" else _FakePeer(),
+    )
+    res_ext = valuation.compute_valuation(
+        "EXT_TEST", peers=["EXT_TEST", "PEER_1"], risk_free_rate_pct=4.5, extra_net_debt=20_000.0
+    )
+    assert "gaap_ttm_pe" not in res_ext
+    assert res_ext["pe_status"] == "NM (>1000x)"
+    assert "pe" not in res_ext["peer_multiples"]["target"]
+    assert res_ext["peer_multiples"]["aligned_peers"] == ["PEER_1"]
+    assert res_ext["peer_multiples"]["target_ebitda_basis"] == "gaap_4q_sum"
+    assert res_ext["peer_multiples"]["peer_ebitda_basis"] == "yfinance_info_ttm"
+    # Base EV/EBITDA = 120,000 / 2,000 = 60.0; Pro-forma = (120,000 + 20,000) / 2,000 = 70.0
+    assert res_ext["gaap_ttm_ev_ebitda"] == 60.0
+    assert res_ext["pro_forma_ev_ebitda"] == 70.0
+
+    # 3. put_call_skew_unit
+    calls = pd.DataFrame([
+        {"strike": 100.0, "impliedVolatility": 0.30, "bid": 3.8, "ask": 4.2},
+        {"strike": 107.0, "impliedVolatility": 0.33, "bid": 1.2, "ask": 1.4},
+    ])
+    puts = pd.DataFrame([
+        {"strike": 92.5, "impliedVolatility": 0.30, "bid": 1.4, "ask": 1.6},
+        {"strike": 100.0, "impliedVolatility": 0.30, "bid": 3.4, "ask": 3.8},
+    ])
+    opt = analyze_option_chain_df(calls, puts, spot=100.0, expiry="2026-12-18", dte=28)
+    assert opt["put_call_skew_unit"] == "iv_percentage_points"
+
+
+def test_jpm_bank_mode_pretax_margin_and_otm_skew_definition(monkeypatch):
+    import pandas as pd
+    import valuation
+    from options import analyze_option_chain_df
+
+    class _FakeJPM:
+        quarterly_income_stmt = pd.DataFrame(
+            {
+                "2026-09-30": [45_000.0, 18_000.0, 14_000.0],
+                "2026-06-30": [44_000.0, 17_500.0, 13_500.0],
+                "2026-03-31": [43_000.0, 17_000.0, 13_000.0],
+                "2025-12-31": [42_000.0, 16_500.0, 12_500.0],
+            },
+            index=["Total Revenue", "Pretax Income", "Net Income"],
+        )
+        quarterly_cashflow = pd.DataFrame()
+        quarterly_balance_sheet = pd.DataFrame(
+            {"2026-09-30": [400_000.0, 320_000.0, 280_000.0, 900_000.0]},
+            index=["Total Debt", "Stockholders Equity", "Tangible Book Value", "Cash And Cash Equivalents"],
+        )
+        info = {
+            "sector": "Financial Services",
+            "currentPrice": 240.0,
+            "marketCap": 696_000.0,
+            "enterpriseValue": 250_000.0,
+            "totalDebt": 400_000.0,
+            "totalCash": 900_000.0,
+            "sharesOutstanding": 2_900.0,
+            "beta": 1.1,
+            "priceToBook": 2.18,
+            "enterpriseToRevenue": 1.5,
+            "enterpriseToEbitda": 8.0,
+        }
+
+    class _FakeBankPeer:
+        info = {
+            "trailingPE": 14.0,
+            "priceToSalesTrailing12Months": 3.5,
+            "priceToBook": 1.8,
+        }
+
+    monkeypatch.setattr(
+        valuation,
+        "get_yf_ticker",
+        lambda sym: _FakeJPM() if sym == "JPM_TEST" else _FakeBankPeer(),
+    )
+
+    res = valuation.compute_valuation("JPM_TEST", peers=["BAC_P"], risk_free_rate_pct=4.5)
+    assert res["is_financial_sector"] is True
+    assert "enterprise_value" not in res
+    assert "net_cash" not in res
+    assert "info_net_debt" not in res
+    assert "gaap_ttm_ev_ebitda" not in res
+    assert "ev_to_sales" not in res["peer_multiples"]["target"]
+    assert "ev_to_ebitda" not in res["peer_multiples"]["target"]
+    # Revenue = 174,000; Pretax = 69,000 -> 39.66%
+    assert res["gaap_ttm_pretax_income"] == 69_000.0
+    assert abs(res["gaap_ttm_pretax_margin"] - (69_000.0 / 174_000.0 * 100.0)) < 0.05
+    # P/S = 696,000 / 174,000 = 4.00; P/B = 2.18; P/TBV = 696,000 / 280,000 = 2.49
+    assert res["price_to_sales"] == 4.0
+    assert res["price_to_book"] == 2.18
+    assert abs(res["price_to_tangible_book"] - 2.49) <= 0.01
+    assert res["peer_multiples"]["aligned_peer_medians"]["price_to_book"] == 1.8
+
+    # OTM skew definition + component IVs reconcile exactly
+    calls = pd.DataFrame([
+        {"strike": 100.0, "impliedVolatility": 0.30, "bid": 3.8, "ask": 4.2},
+        {"strike": 107.0, "impliedVolatility": 0.24, "bid": 1.2, "ask": 1.4},
+    ])
+    puts = pd.DataFrame([
+        {"strike": 92.5, "impliedVolatility": 0.34, "bid": 1.6, "ask": 1.8},
+        {"strike": 100.0, "impliedVolatility": 0.27, "bid": 3.4, "ask": 3.8},
+    ])
+    opt = analyze_option_chain_df(calls, puts, spot=100.0, expiry="2026-12-18", dte=28)
+    assert opt["otm_put_iv_pct"] == 34.0
+    assert opt["otm_call_iv_pct"] == 24.0
+    assert opt["put_call_skew_pct"] == 10.0
+    assert "OTM Put IV" in opt["put_call_skew_definition"]
+
+
+def test_nvo_adr_currency_normalization_and_empty_peer_fallback(monkeypatch):
+    import pandas as pd
+    import valuation
+
+    # 1. Verify fetch_fx_rate static fallback when offline
+    monkeypatch.setattr(valuation.yf, "Ticker", lambda _s: (_ for _ in ()).throw(RuntimeError("offline")))
+    assert abs(valuation.fetch_fx_rate("DKK", "USD") - 0.145) < 1e-6
+    assert valuation.fetch_fx_rate("USD", "USD") == 1.0
+
+    # 2. Simulate NVO reporting in DKK while trading in USD (_fx_rate_override=0.145)
+    #    and empty peers=[] triggering industry_fallback -> LLY, MRK, ABBV, PFE, JNJ.
+    class _FakeNVO:
+        quarterly_income_stmt = pd.DataFrame(
+            {
+                "2026-09-30": [75_000.0, 63_000.0, 35_000.0, 26_000.0, 38_000.0, 500.0],
+                "2026-06-30": [75_000.0, 63_000.0, 35_000.0, 26_000.0, 38_000.0, 500.0],
+                "2026-03-31": [75_000.0, 63_000.0, 35_000.0, 26_000.0, 38_000.0, 500.0],
+                "2025-12-31": [75_000.0, 63_000.0, 35_000.0, 26_000.0, 38_000.0, 500.0],
+            },
+            index=[
+                "Total Revenue",
+                "Gross Profit",
+                "Operating Income",
+                "Net Income",
+                "EBITDA",
+                "Interest Expense",
+            ],
+        )
+        quarterly_cashflow = pd.DataFrame(
+            {
+                "2026-09-30": [30_000.0, -5_000.0],
+                "2026-06-30": [30_000.0, -5_000.0],
+                "2026-03-31": [30_000.0, -5_000.0],
+                "2025-12-31": [30_000.0, -5_000.0],
+            },
+            index=["Operating Cash Flow", "Capital Expenditure"],
+        )
+        quarterly_balance_sheet = pd.DataFrame(
+            {"2026-09-30": [100_000.0, 20_000.0]},
+            index=["Total Debt", "Cash And Cash Equivalents"],
+        )
+        info = {
+            "financialCurrency": "DKK",
+            "currency": "USD",
+            "_fx_rate_override": 0.145,
+            "industryKey": "drug-manufacturers-general",
+            "sector": "Healthcare",
+            "currentPrice": 110.0,
+            "marketCap": 480_000.0,  # USD
+            "enterpriseValue": 560_000.0,  # Mixed-ccy Yahoo EV (should be recomputed!)
+            "totalDebt": 100_000.0,  # DKK -> 14,500 USD
+            "totalCash": 20_000.0,   # DKK -> 2,900 USD (net debt = 11,600 USD; EV = 491,600 USD)
+            "sharesOutstanding": 4_363.64,
+            "beta": 0.9,
+            "revenueGrowth": 0.18,
+            "grossMargins": 0.84,
+        }
+
+    class _FakePharmaPeer:
+        def __init__(self, pe: float, ev_eb: float, gm: float):
+            self.info = {
+                "trailingPE": pe,
+                "enterpriseToEbitda": ev_eb,
+                "grossMargins": gm,
+                "currency": "USD",
+                "financialCurrency": "USD",
+            }
+
+    pharma_peers = {
+        "LLY": _FakePharmaPeer(55.0, 35.0, 0.81),
+        "MRK": _FakePharmaPeer(16.0, 11.0, 0.76),
+        "ABBV": _FakePharmaPeer(22.0, 14.0, 0.72),
+        "PFE": _FakePharmaPeer(13.0, 9.0, 0.74),
+        "JNJ": _FakePharmaPeer(17.0, 12.0, 0.69),
+    }
+
+    monkeypatch.setattr(valuation.yf, "Industry", lambda _k: (_ for _ in ()).throw(RuntimeError("offline")))
+    monkeypatch.setattr(
+        valuation,
+        "get_yf_ticker",
+        lambda sym: _FakeNVO() if sym == "NVO_TEST" else pharma_peers[sym],
+    )
+
+    res = valuation.compute_valuation("NVO_TEST", peers=[], risk_free_rate_pct=4.5)
+    assert res["financial_currency"] == "DKK"
+    assert res["trading_currency"] == "USD"
+    assert res["fx_rate_applied"] == 0.145
+
+    # DKK TTM Rev=300k, EBITDA=152k, NI=104k, FCF=100k -> USD *0.145
+    assert res["gaap_ttm_revenue"] == round(300_000.0 * 0.145)
+    assert res["gaap_ttm_ebitda"] == round(152_000.0 * 0.145)
+    assert res["gaap_ttm_net_income"] == round(104_000.0 * 0.145)
+    assert res["gaap_ttm_fcf"] == round(100_000.0 * 0.145)
+    assert res["info_net_debt"] == round(80_000.0 * 0.145)
+    assert res["enterprise_value"] == round(480_000.0 + 80_000.0 * 0.145)
+
+    expected_pe = 480_000.0 / (104_000.0 * 0.145)
+    expected_ev_eb = (480_000.0 + 80_000.0 * 0.145) / (152_000.0 * 0.145)
+    assert abs(res["gaap_ttm_pe"] - expected_pe) < 0.05
+    assert abs(res["gaap_ttm_ev_ebitda"] - expected_ev_eb) < 0.05
+
+    # DCF intrinsic value must be in USD (~$50-$120 range), not ~7x inflated in DKK!
+    assert 20.0 < res["dcf"]["dcf_base_value"] < 200.0
+
+    # Empty peers=[] populated LLY, MRK, ABBV, PFE, JNJ via industry_fallback
+    pm = res["peer_multiples"]
+    assert pm["peer_source"] == "industry_fallback"
+    assert pm["aligned_peers"] == ["LLY", "MRK", "ABBV", "PFE", "JNJ"]
+    assert pm["aligned_peer_medians"]["pe"] == 17.0
+    assert pm["aligned_peer_medians"]["ev_to_ebitda"] == 12.0
+
+
+def test_googl_dedup_distortion_capex_pfcf_cap_and_wide_collar(monkeypatch):
+    import pandas as pd
+    import valuation
+    from options import analyze_option_chain_df
+
+    # 1. GOOGL-style:
+    #    - Same-issuer peers (GOOG, GOOGM) excluded by CIK / normalized name and backfilled
+    #    - Non-operating earnings distortion (GAAP NI > 1.25x OpInc) -> earnings_distortion_flag=True & uses yf_info_ev_ebitda in peer_multiples["target"]
+    #    - Hyper-Capex cycle (Capex > 15% rev & FCF < 50% OpInc) -> capex_cycle_flag=True & normalized_capex_dcf_base > dcf_base_value
+    #    - P/FCF > 200x capped to None before peer medians
+    class _FakeGOOGL:
+        quarterly_income_stmt = pd.DataFrame(
+            {
+                "2026-09-30": [100_000.0, 60_000.0, 30_000.0, 50_000.0, 55_000.0, 100.0],
+                "2026-06-30": [100_000.0, 60_000.0, 30_000.0, 45_000.0, 50_000.0, 100.0],
+                "2026-03-31": [100_000.0, 60_000.0, 30_000.0, 40_000.0, 45_000.0, 100.0],
+                "2025-12-31": [100_000.0, 60_000.0, 30_000.0, 45_000.0, 50_000.0, 100.0],
+            },
+            index=["Total Revenue", "Gross Profit", "Operating Income", "Net Income", "EBITDA", "Interest Expense"],
+        )
+        # TTM Rev = 400k, OpInc = 120k, NI = 180k (> 1.25 * 120k), EBITDA = 200k
+        # TTM OCF = 140k, CapEx = 100k (25% of rev > 15%), FCF = 40k (< 0.50 * 120k)
+        quarterly_cashflow = pd.DataFrame(
+            {
+                "2026-09-30": [35_000.0, -25_000.0],
+                "2026-06-30": [35_000.0, -25_000.0],
+                "2026-03-31": [35_000.0, -25_000.0],
+                "2025-12-31": [35_000.0, -25_000.0],
+            },
+            index=["Operating Cash Flow", "Capital Expenditure"],
+        )
+        quarterly_balance_sheet = pd.DataFrame(
+            {"2026-09-30": [20_000.0, 100_000.0]},
+            index=["Total Debt", "Cash And Cash Equivalents"],
+        )
+        info = {
+            "shortName": "Alphabet Inc.",
+            "cik": "0001652044",
+            "sector": "Communication Services",
+            "industry": "Internet Content & Information",
+            "currentPrice": 200.0,
+            "marketCap": 2_400_000.0,
+            "enterpriseValue": 2_320_000.0,
+            "enterpriseToEbitda": 18.5,  # Normalized vs distorted GAAP EV/EBITDA = 2320/200 = 11.6
+            "totalDebt": 20_000.0,
+            "totalCash": 100_000.0,
+            "sharesOutstanding": 12_000.0,
+            "beta": 1.05,
+            "revenueGrowth": 0.12,
+            "grossMargins": 0.60,
+        }
+
+    class _FakePeerObj:
+        def __init__(self, info: dict):
+            self.info = info
+
+    peers_map = {
+        "GOOG": _FakePeerObj({"shortName": "Alphabet Inc. Class C", "cik": "0001652044", "trailingPE": 25.0, "grossMargins": 0.60}),
+        "GOOGM": _FakePeerObj({"shortName": "Alphabet Inc.", "trailingPE": 25.0, "grossMargins": 0.60}),
+        "META": _FakePeerObj({"shortName": "Meta Platforms, Inc.", "trailingPE": 24.0, "marketCap": 1_500_000.0, "freeCashflow": 50_000.0, "grossMargins": 0.80}),  # P/FCF = 30.0
+        "NFLX": _FakePeerObj({"shortName": "Netflix, Inc.", "trailingPE": 40.0, "marketCap": 400_000.0, "freeCashflow": 1_000.0, "grossMargins": 0.45}),  # P/FCF = 400 > 200 -> None!
+        "DIS": _FakePeerObj({"shortName": "The Walt Disney Company", "trailingPE": 20.0, "marketCap": 200_000.0, "freeCashflow": 10_000.0, "grossMargins": 0.35}),  # P/FCF = 20.0
+        "TMUS": _FakePeerObj({"shortName": "T-Mobile US, Inc.", "trailingPE": 22.0, "marketCap": 250_000.0, "freeCashflow": 10_000.0, "grossMargins": 0.62}),  # P/FCF = 25.0
+    }
+
+    monkeypatch.setattr(valuation.yf, "Industry", lambda _k: (_ for _ in ()).throw(RuntimeError("offline")))
+    monkeypatch.setattr(
+        valuation,
+        "get_yf_ticker",
+        lambda sym: _FakeGOOGL() if sym == "GOOGL_TEST" else peers_map[sym],
+    )
+
+    res = valuation.compute_valuation("GOOGL_TEST", peers=["GOOG", "GOOGM", "META"], risk_free_rate_pct=4.5)
+
+    # Same-issuer deduplication + backfill
+    pm = res["peer_multiples"]
+    peer_tickers = [p["ticker"] for p in pm["peers"]]
+    assert "GOOG" not in peer_tickers
+    assert "GOOGM" not in peer_tickers
+    assert "META" in peer_tickers
+    assert len(peer_tickers) >= 3
+
+    # P/FCF > 200 (NFLX 400x) capped to None before medians (META 30x, DIS 20x, TMUS 25x -> median 25.0, not 150+)
+    nflx_row = next((p for p in pm["peers"] if p["ticker"] == "NFLX"), None)
+    if nflx_row is not None:
+        assert "price_to_fcf" not in nflx_row
+    assert pm["peer_medians"]["price_to_fcf"] <= 30.0
+
+    # Earnings distortion guard
+    assert res["earnings_distortion_flag"] is True
+    assert "earnings_distortion_reason" in res
+    assert res["gaap_ttm_ev_ebitda"] == 11.6
+    assert pm["target"]["ev_to_ebitda"] == 18.5
+
+    # Capex-cycle normalization DCF
+    assert res["capex_cycle_flag"] is True
+    assert res["capex_to_revenue_pct"] == 25.0
+    assert res["normalized_capex_dcf_base"] > res["dcf"]["dcf_base_value"]
+
+    # 2. Wide collar & prefer_wide_collar when tight collar caps upside < 10%
+    calls = pd.DataFrame([
+        {"strike": 100.0, "impliedVolatility": 0.30, "bid": 3.8, "ask": 4.2, "openInterest": 500},
+        {"strike": 106.0, "impliedVolatility": 0.31, "bid": 1.4, "ask": 1.6, "openInterest": 400},
+        {"strike": 114.0, "impliedVolatility": 0.32, "bid": 0.5, "ask": 0.7, "openInterest": 300},
+    ])
+    puts = pd.DataFrame([
+        {"strike": 90.0, "impliedVolatility": 0.33, "bid": 1.4, "ask": 1.6, "openInterest": 400},
+        {"strike": 100.0, "impliedVolatility": 0.30, "bid": 3.5, "ask": 3.9, "openInterest": 500},
+    ])
+    opt = analyze_option_chain_df(calls, puts, spot=100.0, expiry="2026-12-18", dte=28, garch_vol_pct=30.0)
+    assert opt["suggested_collar"]["upside_cap_pct"] == 6.0  # < 10%
+    assert opt["prefer_wide_collar"] is True
+    assert opt["suggested_wide_collar"]["wide_call_strike"] == 114.0
+    assert opt["suggested_wide_collar"]["upside_cap_pct"] == 14.0
+    assert opt["suggested_wide_collar"]["wide_call_bid"] == 0.5
+    # Exact penny-accurate collar math
+    sc = opt["suggested_collar"]
+    swc = opt["suggested_wide_collar"]
+    assert sc["pricing_basis"] == "mid_to_mid"
+    assert round(sc["put_price_used"] - sc["call_price_used"], 2) == sc["net_cost"]
+    assert swc["pricing_basis"] == "mid_to_mid"
+    assert round(swc["put_price_used"] - swc["call_price_used"], 2) == swc["net_cost"]
+
+
+def test_googl_r2_website_preferred_filter_two_stage_capex_liquidity_split_and_collar_math(monkeypatch):
+    import pandas as pd
+    import valuation
+    from options import analyze_option_chain_df
+
+    class _FakeGOOGL2:
+        quarterly_income_stmt = pd.DataFrame(
+            {
+                "2026-09-30": [100_000.0, 60_000.0, 30_000.0, 40_000.0, 45_000.0, 100.0],
+                "2026-06-30": [100_000.0, 60_000.0, 30_000.0, 40_000.0, 45_000.0, 100.0],
+                "2026-03-31": [100_000.0, 60_000.0, 30_000.0, 40_000.0, 45_000.0, 100.0],
+                "2025-12-31": [100_000.0, 60_000.0, 30_000.0, 40_000.0, 45_000.0, 100.0],
+            },
+            index=["Total Revenue", "Gross Profit", "Operating Income", "Net Income", "EBITDA", "Interest Expense"],
+        )
+        # Rev=400k, OCF=140k (35% margin), CapEx=100k (25% rev), FCF=40k (< 0.50 * 120k)
+        quarterly_cashflow = pd.DataFrame(
+            {
+                "2026-09-30": [35_000.0, -25_000.0],
+                "2026-06-30": [35_000.0, -25_000.0],
+                "2026-03-31": [35_000.0, -25_000.0],
+                "2025-12-31": [35_000.0, -25_000.0],
+            },
+            index=["Operating Cash Flow", "Capital Expenditure"],
+        )
+        # Pure Cash = 30k vs Total Cash & ST Inv = 100k (70% ST investments > 50% -> warning!)
+        quarterly_balance_sheet = pd.DataFrame(
+            {"2026-09-30": [40_000.0, 30_000.0]},
+            index=["Total Debt", "Cash And Cash Equivalents"],
+        )
+        info = {
+            "shortName": "Alphabet Inc.",
+            "website": "https://abc.xyz",
+            "sector": "Communication Services",
+            "industry": "Internet Content & Information",
+            "currentPrice": 200.0,
+            "marketCap": 2_400_000.0,
+            "enterpriseValue": 2_340_000.0,
+            "enterpriseToEbitda": 18.0,
+            "totalDebt": 40_000.0,
+            "totalCash": 100_000.0,
+            "sharesOutstanding": 12_000.0,
+            "beta": 1.05,
+            "revenueGrowth": 0.12,
+            "grossMargins": 0.60,
+        }
+
+    class _FakePeer:
+        def __init__(self, info: dict):
+            self.info = info
+
+    # GOOGM has no cik and a distinct shortName, but shares website https://abc.xyz AND has "Mandatory Convertible Preferred"
+    peers_map = {
+        "GOOGM": _FakePeer({"shortName": "GOOGM Series A Mandatory Convertible", "website": "https://www.abc.xyz/ir", "quoteType": "EQUITY", "trailingPE": 25.0, "grossMargins": 0.60}),
+        "GOOGP": _FakePeer({"shortName": "Some Preferred", "quoteType": "PREFERRED", "trailingPE": 10.0, "grossMargins": 0.60}),
+        "META": _FakePeer({"shortName": "Meta Platforms, Inc.", "website": "https://meta.com", "quoteType": "EQUITY", "trailingPE": 24.0, "grossMargins": 0.82}),  # +22pp -> aligned under +-25pp!
+        "MSFT": _FakePeer({"shortName": "Microsoft Corp", "website": "https://microsoft.com", "quoteType": "EQUITY", "trailingPE": 30.0, "grossMargins": 0.69}),
+        "AMZN": _FakePeer({"shortName": "Amazon.com, Inc.", "website": "https://amazon.com", "quoteType": "EQUITY", "trailingPE": 32.0, "grossMargins": 0.49}),
+        "NFLX": _FakePeer({"shortName": "Netflix, Inc.", "website": "https://netflix.com", "quoteType": "EQUITY", "trailingPE": 35.0, "grossMargins": 0.45}),
+        "DIS": _FakePeer({"shortName": "Walt Disney", "website": "https://thewaltdisneycompany.com", "quoteType": "EQUITY", "trailingPE": 20.0, "grossMargins": 0.36}),
+    }
+
+    monkeypatch.setattr(valuation.yf, "Industry", lambda _k: (_ for _ in ()).throw(RuntimeError("offline")))
+    monkeypatch.setattr(
+        valuation,
+        "get_yf_ticker",
+        lambda sym: _FakeGOOGL2() if sym == "GOOGL_R2" else peers_map[sym],
+    )
+
+    res = valuation.compute_valuation("GOOGL_R2", peers=["GOOGM", "GOOGP", "META"], risk_free_rate_pct=4.5)
+
+    # 1. Website + preferred filter dropped GOOGM & GOOGP; META stayed in aligned_peers!
+    pm = res["peer_multiples"]
+    peer_syms = [p["ticker"] for p in pm["peers"]]
+    assert "GOOGM" not in peer_syms
+    assert "GOOGP" not in peer_syms
+    assert "META" in pm["aligned_peers"]
+
+    # 2. 2-Stage Capex-taper DCF realistic & much lower than instant Year-1 12%-Capex jump
+    assert res["capex_cycle_flag"] is True
+    assert res["two_stage_capex_dcf_base"] == res["normalized_capex_dcf_base"]
+    assert "Y1-2 elevated Capex" in res["two_stage_capex_assumptions"]
+    # Old Year-1 12% jump would give ~92k FCFF -> much higher than 2-stage taper; verify realistic range
+    old_instant_jump_fcff = 140_000.0 - 0.12 * 400_000.0 + 400.0 * 0.79
+    old_instant_ps = valuation._dcf_per_share(old_instant_jump_fcff, 12_000.0, -60_000.0, res["wacc"]["wacc_pct"], 12.0)
+    assert res["dcf"]["dcf_base_value"] < res["two_stage_capex_dcf_base"] < old_instant_ps
+
+    # 3. Cash vs. Marketable Securities split
+    assert res["liquidity_composition_warning"] is True
+    assert res["cash_and_equivalents"] == 30_000.0
+    assert res["short_term_investments"] == 70_000.0
+    assert res["st_investments_pct_of_cash"] == 70.0
+    assert res["pure_cash_net_debt"] == 10_000.0
+
+    # 4. Exact penny-accurate collar math with odd-cent mids
+    calls = pd.DataFrame([
+        {"strike": 100.0, "impliedVolatility": 0.30, "bid": 3.80, "ask": 4.20, "openInterest": 500},
+        {"strike": 106.0, "impliedVolatility": 0.31, "bid": 2.35, "ask": 2.45, "openInterest": 400},
+        {"strike": 115.0, "impliedVolatility": 0.32, "bid": 1.15, "ask": 1.25, "openInterest": 300},
+    ])
+    puts = pd.DataFrame([
+        {"strike": 90.0, "impliedVolatility": 0.33, "bid": 5.95, "ask": 6.11, "openInterest": 400},  # mid = 6.03
+        {"strike": 100.0, "impliedVolatility": 0.30, "bid": 3.50, "ask": 3.90, "openInterest": 500},
+    ])
+    opt = analyze_option_chain_df(calls, puts, spot=100.0, expiry="2026-12-18", dte=28, garch_vol_pct=30.0)
+    sc = opt["suggested_collar"]
+    swc = opt["suggested_wide_collar"]
+    assert sc["put_price_used"] == 6.03 and sc["call_price_used"] == 2.40 and sc["net_cost"] == 3.63
+    assert sc["natural_net_cost"] == round(6.11 - 2.35, 2)
+    assert swc["put_price_used"] == 6.03 and swc["call_price_used"] == 1.20 and swc["net_cost"] == 4.83
+    assert swc["natural_net_cost"] == round(6.11 - 1.15, 2)
+
+
+def test_googl_r3_active_dilution_coupled_two_stage_dcf_and_peer_forward_pe(monkeypatch):
+    import pandas as pd
+    import valuation
+
+    # Mega-cap GOOGL-like: TTM Rev = $400B (>= $100B), OCF = $160B (40% margin),
+    # CapEx = $140B (35% of rev), FCF = $20B (< 50% OpInc $120B)
+    # Revenue growth = 24% -> g1 capped at 16.0%, taper_ratio = 18% / 35% = 0.5143 -> g2 = 16% * 0.5143 = 8.2%
+    # Active equity issuance = $62B, repurchase = $10B -> net_equity_issuance = $52B (> 1% of $2.4T mcap -> flag=True)
+    class _FakeMegaGOOGL:
+        quarterly_income_stmt = pd.DataFrame(
+            {
+                "2026-09-30": [100e9, 60e9, 30e9, 25e9, 40e9, 0.2e9],
+                "2026-06-30": [100e9, 60e9, 30e9, 25e9, 40e9, 0.2e9],
+                "2026-03-31": [100e9, 60e9, 30e9, 25e9, 40e9, 0.2e9],
+                "2025-12-31": [100e9, 60e9, 30e9, 25e9, 40e9, 0.2e9],
+            },
+            index=["Total Revenue", "Gross Profit", "Operating Income", "Net Income", "EBITDA", "Interest Expense"],
+        )
+        quarterly_cashflow = pd.DataFrame(
+            {
+                "2026-09-30": [40e9, -35e9, 15.5e9, -2.5e9, 5e9],
+                "2026-06-30": [40e9, -35e9, 15.5e9, -2.5e9, 5e9],
+                "2026-03-31": [40e9, -35e9, 15.5e9, -2.5e9, 5e9],
+                "2025-12-31": [40e9, -35e9, 15.5e9, -2.5e9, 5e9],
+            },
+            index=[
+                "Operating Cash Flow",
+                "Capital Expenditure",
+                "Issuance Of Capital Stock",
+                "Repurchase Of Capital Stock",
+                "Issuance Of Debt",
+            ],
+        )
+        quarterly_balance_sheet = pd.DataFrame(
+            {"2026-09-30": [40e9, 100e9]},
+            index=["Total Debt", "Cash And Cash Equivalents"],
+        )
+        info = {
+            "shortName": "Alphabet Inc.",
+            "website": "https://abc.xyz",
+            "sector": "Communication Services",
+            "industry": "Internet Content & Information",
+            "currentPrice": 200.0,
+            "marketCap": 2400e9,
+            "enterpriseValue": 2340e9,
+            "totalDebt": 40e9,
+            "totalCash": 100e9,
+            "sharesOutstanding": 12e9,
+            "beta": 1.05,
+            "revenueGrowth": 0.24,
+            "grossMargins": 0.60,
+        }
+
+    class _FakePeer:
+        def __init__(self, pe: float, fwd_pe: float, gm: float):
+            self.info = {
+                "quoteType": "EQUITY",
+                "trailingPE": pe,
+                "forwardPE": fwd_pe,
+                "grossMargins": gm,
+            }
+
+    peers_map = {
+        "META": _FakePeer(24.0, 21.0, 0.80),
+        "MSFT": _FakePeer(32.0, 27.0, 0.69),
+        "AMZN": _FakePeer(35.0, 29.0, 0.49),
+    }
+
+    monkeypatch.setattr(
+        valuation,
+        "get_yf_ticker",
+        lambda sym: _FakeMegaGOOGL() if sym == "GOOGL_R3" else peers_map[sym],
+    )
+
+    res = valuation.compute_valuation("GOOGL_R3", peers=["META", "MSFT", "AMZN"], risk_free_rate_pct=4.5)
+
+    # 1. Active equity & preferred issuance tracking
+    assert res["ttm_stock_issuance"] == 62e9
+    assert res["ttm_stock_repurchase"] == 10e9
+    assert res["net_equity_issuance"] == 52e9
+    assert res["ttm_debt_issuance"] == 20e9
+    assert res["active_equity_dilution_flag"] is True
+
+    # 2. Coupled growth-Capex deceleration in 2-stage DCF
+    assert "g1=16.0%" in res["two_stage_capex_assumptions"]
+    assert "g2=8.2%" in res["two_stage_capex_assumptions"]
+    assert res["two_stage_capex_dcf_base"] > res["dcf"]["dcf_base_value"]
+
+    # 3. forward_pe on peer rows & medians
+    pm = res["peer_multiples"]
+    assert [p["forward_pe"] for p in pm["peers"]] == [21.0, 27.0, 29.0]
+    assert pm["peer_medians"]["forward_pe"] == 27.0
+    assert pm["aligned_peer_medians"]["forward_pe"] == 27.0
+
+
+def test_googl_r4_common_plus_preferred_issuance_capex_floor_two_sided_non_op_and_wide_collar_mid(monkeypatch):
+    import pandas as pd
+    import valuation
+    from options import analyze_option_chain_df
+
+    # 1. Common Stock Issuance + Preferred Stock Issuance across 3 quarters vs Issuance Of Capital Stock in only 1 quarter,
+    #    plus accelerating Capex (last_q_capex=50B, prev=40B -> +25% QoQ) and two-sided non-op swings (Q3 -8B, Q2 +30B).
+    class _FakeGOOGLR4:
+        quarterly_income_stmt = pd.DataFrame(
+            {
+                "2026-09-30": [100e9, 30e9, 22e9, 18e9],   # gap = -8B (-26.7% of OpInc)
+                "2026-06-30": [100e9, 30e9, 60e9, 50e9],   # gap = +30B (+100% of OpInc)
+                "2026-03-31": [100e9, 30e9, 31e9, 25e9],   # gap = +1B (< 15%, omitted)
+                "2025-12-31": [100e9, 30e9, 30e9, 24e9],   # gap = 0
+            },
+            index=["Total Revenue", "Operating Income", "Pretax Income", "Net Income"],
+        )
+        quarterly_cashflow = pd.DataFrame(
+            {
+                "2026-09-30": [45e9, -50e9, 12.37e9, 12.37e9, 0.0, -2e9],
+                "2026-06-30": [42e9, -40e9, float("nan"), 15.0e9, 19.1e9, -2e9],
+                "2026-03-31": [40e9, -35e9, float("nan"), 15.53e9, 0.0, -2e9],
+                "2025-12-31": [38e9, -30e9, float("nan"), 0.0, 0.0, -2e9],
+            },
+            index=[
+                "Operating Cash Flow",
+                "Capital Expenditure",
+                "Issuance Of Capital Stock",
+                "Common Stock Issuance",
+                "Preferred Stock Issuance",
+                "Repurchase Of Capital Stock",
+            ],
+        )
+        quarterly_balance_sheet = pd.DataFrame(
+            {"2026-09-30": [40e9, 100e9]},
+            index=["Total Debt", "Cash And Cash Equivalents"],
+        )
+        info = {
+            "shortName": "Alphabet Inc.",
+            "sector": "Communication Services",
+            "currentPrice": 200.0,
+            "marketCap": 2400e9,
+            "totalDebt": 40e9,
+            "totalCash": 100e9,
+            "sharesOutstanding": 12e9,
+            "beta": 1.05,
+        }
+
+    monkeypatch.setattr(valuation, "get_yf_ticker", lambda _s: _FakeGOOGLR4())
+    res = valuation.compute_valuation("GOOGL_R4", peers=[], risk_free_rate_pct=4.5)
+
+    # Common (42.90B) + Preferred (19.10B) = 62.00B > 12.37B 1-quarter Issuance Of Capital Stock
+    assert res["ttm_common_issuance"] == 42.9e9
+    assert res["ttm_preferred_issuance"] == 19.1e9
+    assert res["ttm_stock_issuance"] == 62.0e9
+    assert res["net_equity_issuance"] == 54.0e9
+    assert res["active_equity_dilution_flag"] is True
+
+    # Capex run-rate floor
+    assert res["last_q_capex"] == 50e9
+    assert res["qoq_capex_growth_pct"] == 25.0
+
+    # Two-sided quarterly non-op swings (Q3 negative + Q2 positive)
+    gaps = res["quarterly_non_op_gaps"]
+    assert len(gaps) == 2
+    assert gaps[0]["period"] == "2026-09-30" and gaps[0]["non_op_gap"] == -8e9
+    assert gaps[1]["period"] == "2026-06-30" and gaps[1]["non_op_gap"] == 30e9
+
+    # 2. Wide collar strictly uses call_mid (NOT call_bid) for call_price_used and mid_to_mid net_cost
+    calls = pd.DataFrame([
+        {"strike": 100.0, "impliedVolatility": 0.30, "bid": 3.80, "ask": 4.20, "openInterest": 500},
+        {"strike": 106.0, "impliedVolatility": 0.31, "bid": 2.30, "ask": 2.50, "openInterest": 400},  # mid = 2.40
+        {"strike": 115.0, "impliedVolatility": 0.32, "bid": 1.10, "ask": 1.30, "openInterest": 300},  # mid = 1.20 != bid 1.10
+    ])
+    puts = pd.DataFrame([
+        {"strike": 90.0, "impliedVolatility": 0.33, "bid": 5.95, "ask": 6.11, "openInterest": 400},  # mid = 6.03
+        {"strike": 100.0, "impliedVolatility": 0.30, "bid": 3.50, "ask": 3.90, "openInterest": 500},
+    ])
+    opt = analyze_option_chain_df(calls, puts, spot=100.0, expiry="2026-12-18", dte=28, garch_vol_pct=30.0)
+    swc = opt["suggested_wide_collar"]
+    assert swc["put_mid"] == 6.03
+    assert swc["call_mid"] == 1.20
+    assert swc["call_bid"] == 1.10
+    assert swc["call_price_used"] == 1.20
+    assert swc["pricing_basis"] == "mid_to_mid"
+    assert swc["net_cost"] == round(6.03 - 1.20, 2)
+    assert swc["natural_net_cost"] == round(6.11 - 1.10, 2)
 
 
 def test_serve_ndjson_persistent_worker_and_error_recovery():

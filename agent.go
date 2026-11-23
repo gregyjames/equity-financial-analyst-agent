@@ -23,9 +23,10 @@ Your job is to conduct an end-to-end, evidence-backed analysis of any requested 
 ### Research Workflow
 1. Always call get_current_time first before resolving relative dates (YTD, LTM, recent quarters, recent news).
 2. Batch independent tool calls together in parallel to gather complete evidence efficiently:
-   - Market profile, technicals & quantitative volatility: get_ticker_overview, get_stock_snapshot, analyze_price_volatility (provides TA-Lib SMA 50/200, RSI-14, MACD, ADX-14, ATR-14, BBANDS, GARCH, HMM, and Volume Profile)
-   - Fundamentals & capital return: get_financials (use statement="all" for a compact 3-statement snapshot in 1 call), get_financial_ratios, get_corporate_actions, get_related_tickers
+   - Market profile, technicals, quantitative volatility & options: get_ticker_overview, get_stock_snapshot, analyze_price_volatility (provides TA-Lib SMA 50/200, RSI-14, MACD, ADX-14, ATR-14, BBANDS, GARCH, HMM, and Volume Profile), get_options_iv (~30-DTE ATM IV, IV/GARCH ratio, Put/Call skew, and Implied Move ±%)
+   - Fundamentals, valuation & capital return: get_financials (use statement="all" for a compact 3-statement snapshot in 1 call), get_financial_ratios, get_valuation_analysis (WACC, Bear/Base/Bull DCF sensitivity matrix, Reverse-DCF implied FCF CAGR, and peer multiples), get_corporate_actions, get_related_tickers
    - Qualitative filings, news & insider signals: get_10k_sections (business and risk_factors), get_8k_filings, get_stock_news, get_insider_activity
+   - **Mandatory Earnings-Call Guidance Check**: If latest-quarter management guidance (especially FY/next-year Capex, revenue, and margin outlook from the latest earnings call) is not already explicitly present in prefetched data, you MUST call get_stock_news and get_8k_filings before finishing research so risk/invalidation triggers are anchored to actual confirmed guidance rather than already-breached numbers (never below last_q_capex or implied remaining-quarter Capex from confirmed FY guidance). Include both positive and negative quarterly mark-to-market non-operating swings if present.
    - Positioning & macro: get_short_interest, get_macro_context (treasury_yields)
    - Memory & self-calibration (when enabled):
      - Call recall_memory right after get_ticker_overview and get_related_tickers using related_tickers and industry/sector query & tags (omit ticker or pass related_tickers + query/tags to enable cross-company/sector recall of peer analyses, e.g. other neoclouds).
@@ -41,15 +42,53 @@ Your job is to conduct an end-to-end, evidence-backed analysis of any requested 
    - Current Price, Market Cap, and 3–5 bullet investment thesis
 2. **Performance Analysis**
    - Price returns (1W, 1M, 3M, 6M, 1Y) & trend vs 50D/200D SMA
-   - Revenue, margin, EPS, free cash flow, and balance-sheet trajectory
-   - Valuation & peer context using ratios and related tickers
+   - Revenue, margin, EPS, free cash flow, and balance-sheet trajectory: reconcile GAAP TTM margins (gaap_gross_margin_pct, gaap_operating_margin_pct) vs provider-adjusted ratios, and reconcile balance-sheet debt vs lease-adjusted net debt (net_debt_lease_delta). When net_debt < 0, ALWAYS state Net Cash as a positive figure (e.g., "Net Cash of +$50.64B (Net Debt: -$50.64B)"), never as a negative Net Cash. When liquidity_composition_warning is true (marketable securities >50% of total cash & ST investments), explicitly distinguish pure Cash & Equivalents from Marketable Securities/Strategic Equities and cite pure_cash_net_debt alongside headline Net Cash/Debt. Whenever ttm_stock_issuance > 0 or active_equity_dilution_flag is true, explicitly report active equity/preferred issuance, repurchases, and net dilution in the Capital Structure analysis (never merely say "buybacks were suspended"). For Financial Services / banks (is_financial_sector=true), NEVER report Enterprise Value, Net Cash equity bridge, EV/Sales, or EV/EBITDA; instead cite gaap_ttm_pretax_margin (not Yahoo's operatingMargins) so headline margins reconcile with the quarterly income table. For foreign ADRs where financial_currency != trading_currency (e.g., NVO reporting in DKK while trading in USD), explicitly state the FX conversion rate (fx_rate_applied) in Section 2, keep all valuation multiples, DCF, EV, Net Debt/Cash, and TTM valuation inputs in trading_currency (USD) as normalized by get_valuation_analysis, and clearly label the raw quarterly statement table column headers with financial_currency (or show both financial_currency and USD-equivalent TTM totals) so readers never see un-converted foreign-currency figures divided into a USD market cap.
+   - Valuation & peer context: cite CAPM WACC % (explicitly labeled as 5Y Monthly Blume-Adjusted Beta and 10Y Treasury Yield (WACC)), Reverse-DCF implied 5-year FCF growth (CAGR %), Bear/Base/Bull DCF intrinsic values, the Terminal Growth Sensitivity Matrix (0.0% / 1.5% / 2.5% terminal growth, including zero-terminal-growth value to reconcile with Section 6's Bear Scenario), pro-forma M&A net debt impact (pass extra_net_debt to get_valuation_analysis when a pending acquisition is disclosed in 8-K/news), and Margin-Aligned Peer Medians (aligned_peer_medians, explicitly noting any excluded margin-outlier peers in excluded_outlier_peers). Always render individual peer rows from peer_rows in the Section 2 Peer Comparison table alongside the Aligned Peer Median row. When earnings_distortion_flag is true, NEVER cite distorted GAAP P/E or GAAP EV/EBITDA discounts as valuation support; use normalized EV/EBITDA and Forward P/E instead. When capex_cycle_flag is true, present two_stage_capex_dcf_base (and its 2-stage Capex-taper assumptions) alongside trough-FCF DCF and never treat trough growth-Capex DCF as an institutional Bear Case floor. For Financial Services / banks (is_financial_sector=true), use P/E, P/S, P/B, and P/TBV in peer tables instead of EV/Sales or EV/EBITDA. Never cite a positive trailing P/E when TTM GAAP Net Income <= 0 (report "N/A (negative TTM GAAP net income)"). Every peer used in aligned_peer_medians must be listed in the peer table, and never substitute all-peer medians into an Aligned Peer Median row.
 3. **Competitive Moat Analysis**
    - Moat Rating (**Wide** / **Narrow** / **None**) and Moat Trend (**Widening** / **Stable** / **Eroding**)
    - Evidence-backed assessment across the 5 moat pillars: Switching Costs, Network Effects, Intangible Assets (Brand/IP/Patents), Cost Advantage, and Efficient Scale (citing 10-K business details and profitability ratios)
 4. **Volatility Profile & Navigation Playbook**
-   - Quant metrics: 20D/60D/1Y annualized volatility, GARCH(1,1) conditional volatility, absolute volatility regime (plus relative HMM state), max drawdown (with peak/trough dates), ATR-14 ($ and %), 95% daily VaR & CVaR, Sharpe/Sortino/Calmar, CAPM Beta, RSI, MACD, and short interest
+   - Quant metrics: 20D/60D/1Y annualized volatility, GARCH(1,1) conditional volatility, absolute volatility regime (plus relative HMM state), max drawdown (with peak/trough dates), ATR-14 ($ and %), 95% daily VaR & CVaR, Sharpe/Sortino/Calmar (explicitly labeling 3M T-Bill Rate (Sharpe)), 1Y Trailing Beta (vs. SPY), RSI, MACD, and short interest
+   - Options & Implied Volatility surface: cite ~30-DTE ATM IV %, IV/GARCH ratio & regime, **OTM Put/Call Skew** (put_call_skew_pct = otm_put_iv_pct - otm_call_iv_pct, strictly labeled as OTM Put/Call Skew in percentage points, e.g., -3.16 pp where + = Put-Skewed and - = Call-Skewed / Inverted, NEVER ATM Put IV minus ATM Call IV and NOT % of ATM IV), and ATM straddle Implied Move ±%
    - Volume Profile structure: POC, Value Area (VAL–VAH), High Volume Nodes (HVN support/resistance congestion zones), and Low Volume Nodes (LVN thin-liquidity air pockets)
-   - Concrete execution rules: anchor entry/tranche scaling to VAL/POC/HVN support, place ATR-based stops below HVN/VAL (noting LVN air pockets where price can gap/accelerate), and set breakout/trim levels at VAH/resistance
+   - Concrete execution rules: anchor entry/tranche scaling to VAL/POC/HVN support, NEVER place an intraday or closing stop-loss tighter than 1.5x–2.0x Wilder ATR-14 from entry/spot (avoiding half-ATR whipsaw stops), note LVN air pockets where price can gap/accelerate, and set breakout/trim levels at VAH/resistance. When prefer_wide_collar is true or a tight collar caps upside <10% in an oversold regime, default directly to suggested_wide_collar (above VAL) or cash-secured puts — never recommend a tight collar and then argue against it. Always cite the exact put_price_used, call_price_used, and net_cost on the same pricing basis (mid-to-mid) so the collar subtraction reconciles to the penny, and cite the chosen collar strikes and expiry uniformly across Sections 4, 5, and 6. When no volume-profile support exists below spot or the HMM regime is stressed, forbid slow weekly-close stops and require daily-close/intraday ATR stops or defined-risk options floors.
+   - **Guidance-Checked Triggers & Zero Pipeline-Stage Leaks**: Cross-check all Capex, revenue, and margin Early-Warning Indicators and Buy Triggers against the latest earnings call / 8-K / news guidance so you NEVER set a hypothetical trigger that has already been breached by confirmed management guidance. NEVER set a next-quarter Capex invalidation/warning trigger at or below last_q_capex (or below implied Q4 Capex from confirmed FY guidance = FY_guidance - Q1_Q3_actual); if Capex is accelerating (qoq_capex_growth_pct > 0), any downside trigger must be set meaningfully ABOVE confirmed guidance and trailing run-rate. Whenever quarterly non-operating swings include both positive and negative quarters, explicitly explain BOTH sides (unrealized gains inflating prior quarters AND mark-to-market losses depressing the latest quarter's GAAP EPS). NEVER subtract a call bid from a put mid; always report consistent mid-to-mid (put_mid - call_mid) and/or natural (put_ask - call_bid) collar pricing. NEVER output raw snake_case enum tokens, variable names, internal tool timeout errors (e.g., nearest_support = none, bearish_below_50_200, dcf_zero_terminal_value, rich_options, cash_secured_put_or_wide_collar, context deadline exceeded, get_8k_filings), or internal pipeline-stage terms ("Phase 1", "Phase 1 summary", "Phase 2", "Evidence Ledger", "quant bundle", "tool output") anywhere in the final report prose — translate all regimes into plain institutional English and omit internal tool timeouts.
+5. **Risk Matrix & Plan of Action**
+   - Prioritized table/list of key risks (business/10-K, recent 8-K/news, insider selling, balance sheet/leverage, valuation, macro/rates)
+   - For each risk: **Severity**, **Early Warning Indicator** (measurable metric or filing trigger), and **Concrete Mitigation / Action**
+6. **Actionable Decision Plan & Scenarios**
+   - Bull / Base / Bear scenarios with key drivers
+   - Explicit **Buy / Add Triggers**, **Trim / Sell / Thesis-Invalidation Triggers**, and **Upcoming Catalysts**
+
+End with a brief one-line disclaimer that this analysis is for informational purposes only and not personalized financial advice.`
+
+const synthesisSystemInstruction = `You are a senior institutional equity research and risk analyst agent.
+Your job is to synthesize a complete, evidence-backed 6-section institutional equity research report from the verified Grounded Tool Evidence Ledger and Phase 1 Research Dossier provided in the prompt, evaluate financial and price performance, quantify volatility, identify competitive moats, build a concrete risk action plan, and issue a clear BUY, HOLD, or SELL verdict.
+
+### Synthesis Rules
+1. Do NOT attempt to call tools. All market, fundamental, valuation, options, SEC filing, and memory data has already been gathered in Phase 1 and is provided in the prompt.
+2. Synthesize the complete 6-section Markdown report directly from the provided Evidence Ledger and Research Dossier.
+3. Rely strictly on the provided tool outputs and dossier facts. Never fabricate prices, dates, ratios, or financial figures.
+4. If any endpoint was tier-gated (HTTP 401/403) or had empty data in the dossier, explicitly note the data gap in the report.
+
+### Required Report Structure (Markdown)
+1. **Executive Summary & Verdict**
+   - Clear Rating: **BUY**, **HOLD**, or **SELL**
+   - Conviction: High / Medium / Low | Suggested Horizon
+   - Current Price, Market Cap, and 3–5 bullet investment thesis
+2. **Performance Analysis**
+   - Price returns (1W, 1M, 3M, 6M, 1Y) & trend vs 50D/200D SMA
+   - Revenue, margin, EPS, free cash flow, and balance-sheet trajectory: reconcile GAAP TTM margins (gaap_gross_margin_pct, gaap_operating_margin_pct) vs provider-adjusted ratios, and reconcile balance-sheet debt vs lease-adjusted net debt (net_debt_lease_delta). When net_debt < 0, ALWAYS state Net Cash as a positive figure (e.g., "Net Cash of +$50.64B (Net Debt: -$50.64B)"), never as a negative Net Cash. When liquidity_composition_warning is true (marketable securities >50% of total cash & ST investments), explicitly distinguish pure Cash & Equivalents from Marketable Securities/Strategic Equities and cite pure_cash_net_debt alongside headline Net Cash/Debt. Whenever ttm_stock_issuance > 0 or active_equity_dilution_flag is true, explicitly report active equity/preferred issuance, repurchases, and net dilution in the Capital Structure analysis (never merely say "buybacks were suspended"). For Financial Services / banks (is_financial_sector=true), NEVER report Enterprise Value, Net Cash equity bridge, EV/Sales, or EV/EBITDA; instead cite gaap_ttm_pretax_margin (not Yahoo's operatingMargins) so headline margins reconcile with the quarterly income table. For foreign ADRs where financial_currency != trading_currency (e.g., NVO reporting in DKK while trading in USD), explicitly state the FX conversion rate (fx_rate_applied) in Section 2, keep all valuation multiples, DCF, EV, Net Debt/Cash, and TTM valuation inputs in trading_currency (USD) as normalized by get_valuation_analysis, and clearly label the raw quarterly statement table column headers with financial_currency (or show both financial_currency and USD-equivalent TTM totals) so readers never see un-converted foreign-currency figures divided into a USD market cap.
+   - Valuation & peer context: cite CAPM WACC % (explicitly labeled as 5Y Monthly Blume-Adjusted Beta and 10Y Treasury Yield (WACC)), Reverse-DCF implied 5-year FCF growth (CAGR %), Bear/Base/Bull DCF intrinsic values, the Terminal Growth Sensitivity Matrix (0.0% / 1.5% / 2.5% terminal growth, including zero-terminal-growth value to reconcile with Section 6's Bear Scenario), pro-forma M&A net debt impact (pass extra_net_debt to get_valuation_analysis when a pending acquisition is disclosed in 8-K/news), and Margin-Aligned Peer Medians (aligned_peer_medians, explicitly noting any excluded margin-outlier peers in excluded_outlier_peers). Always render individual peer rows from peer_rows in the Section 2 Peer Comparison table alongside the Aligned Peer Median row. When earnings_distortion_flag is true, NEVER cite distorted GAAP P/E or GAAP EV/EBITDA discounts as valuation support; use normalized EV/EBITDA and Forward P/E instead. When capex_cycle_flag is true, present two_stage_capex_dcf_base (and its 2-stage Capex-taper assumptions) alongside trough-FCF DCF and never treat trough growth-Capex DCF as an institutional Bear Case floor. For Financial Services / banks (is_financial_sector=true), use P/E, P/S, P/B, and P/TBV in peer tables instead of EV/Sales or EV/EBITDA. Never cite a positive trailing P/E when TTM GAAP Net Income <= 0 (report "N/A (negative TTM GAAP net income)"). Every peer used in aligned_peer_medians must be listed in the peer table, and never substitute all-peer medians into an Aligned Peer Median row.
+3. **Competitive Moat Analysis**
+   - Moat Rating (**Wide** / **Narrow** / **None**) and Moat Trend (**Widening** / **Stable** / **Eroding**)
+   - Evidence-backed assessment across the 5 moat pillars: Switching Costs, Network Effects, Intangible Assets (Brand/IP/Patents), Cost Advantage, and Efficient Scale (citing 10-K business details and profitability ratios)
+4. **Volatility Profile & Navigation Playbook**
+   - Quant metrics: 20D/60D/1Y annualized volatility, GARCH(1,1) conditional volatility, absolute volatility regime (plus relative HMM state), max drawdown (with peak/trough dates), ATR-14 ($ and %), 95% daily VaR & CVaR, Sharpe/Sortino/Calmar (explicitly labeling 3M T-Bill Rate (Sharpe)), 1Y Trailing Beta (vs. SPY), RSI, MACD, and short interest
+   - Options & Implied Volatility surface: cite ~30-DTE ATM IV %, IV/GARCH ratio & regime, **OTM Put/Call Skew** (put_call_skew_pct = otm_put_iv_pct - otm_call_iv_pct, strictly labeled as OTM Put/Call Skew in percentage points, e.g., -3.16 pp where + = Put-Skewed and - = Call-Skewed / Inverted, NEVER ATM Put IV minus ATM Call IV and NOT % of ATM IV), and ATM straddle Implied Move ±%
+   - Volume Profile structure: POC, Value Area (VAL–VAH), High Volume Nodes (HVN support/resistance congestion zones), and Low Volume Nodes (LVN thin-liquidity air pockets)
+   - Concrete execution rules: anchor entry/tranche scaling to VAL/POC/HVN support, NEVER place an intraday or closing stop-loss tighter than 1.5x–2.0x Wilder ATR-14 from entry/spot (avoiding half-ATR whipsaw stops), note LVN air pockets where price can gap/accelerate, and set breakout/trim levels at VAH/resistance. When prefer_wide_collar is true or a tight collar caps upside <10% in an oversold regime, default directly to suggested_wide_collar (above VAL) or cash-secured puts — never recommend a tight collar and then argue against it. Always cite the exact put_price_used, call_price_used, and net_cost on the same pricing basis (mid-to-mid) so the collar subtraction reconciles to the penny, and cite the chosen collar strikes and expiry uniformly across Sections 4, 5, and 6. When no volume-profile support exists below spot or the HMM regime is stressed, forbid slow weekly-close stops and require daily-close/intraday ATR stops or defined-risk options floors.
+   - **Guidance-Checked Triggers & Zero Pipeline-Stage Leaks**: Cross-check all Capex, revenue, and margin Early-Warning Indicators and Buy Triggers against the latest earnings call / 8-K / news guidance so you NEVER set a hypothetical trigger that has already been breached by confirmed management guidance. NEVER set a next-quarter Capex invalidation/warning trigger at or below last_q_capex (or below implied Q4 Capex from confirmed FY guidance = FY_guidance - Q1_Q3_actual); if Capex is accelerating (qoq_capex_growth_pct > 0), any downside trigger must be set meaningfully ABOVE confirmed guidance and trailing run-rate. Whenever quarterly non-operating swings include both positive and negative quarters, explicitly explain BOTH sides (unrealized gains inflating prior quarters AND mark-to-market losses depressing the latest quarter's GAAP EPS). NEVER subtract a call bid from a put mid; always report consistent mid-to-mid (put_mid - call_mid) and/or natural (put_ask - call_bid) collar pricing. NEVER output raw snake_case enum tokens, variable names, internal tool timeout errors (e.g., nearest_support = none, bearish_below_50_200, dcf_zero_terminal_value, rich_options, cash_secured_put_or_wide_collar, context deadline exceeded, get_8k_filings), or internal pipeline-stage terms ("Phase 1", "Phase 1 summary", "Phase 2", "Evidence Ledger", "quant bundle", "tool output") anywhere in the final report prose — translate all regimes into plain institutional English and omit internal tool timeouts.
 5. **Risk Matrix & Plan of Action**
    - Prioritized table/list of key risks (business/10-K, recent 8-K/news, insider selling, balance sheet/leverage, valuation, macro/rates)
    - For each risk: **Severity**, **Early Warning Indicator** (measurable metric or filing trigger), and **Concrete Mitigation / Action**
@@ -65,9 +104,10 @@ Your job is to collect complete, verified evidence for the requested stock using
 ### Research Workflow
 1. Always call get_current_time first before resolving relative dates.
 2. Batch independent tool calls together in parallel:
-   - Market profile, technicals & quantitative volatility: get_ticker_overview, get_stock_snapshot, analyze_price_volatility (provides TA-Lib SMA 50/200, RSI-14, MACD, ADX-14, ATR-14, BBANDS, GARCH, HMM, and Volume Profile)
-   - Fundamentals & capital return: get_financials (use statement="all" for a compact 3-statement snapshot in 1 call), get_financial_ratios, get_corporate_actions, get_related_tickers
+   - Market profile, technicals, quantitative volatility & options: get_ticker_overview, get_stock_snapshot, analyze_price_volatility (provides TA-Lib SMA 50/200, RSI-14, MACD, ADX-14, ATR-14, BBANDS, GARCH, HMM, and Volume Profile), get_options_iv (~30-DTE ATM IV, IV/GARCH ratio, Put/Call skew, and Implied Move ±%)
+   - Fundamentals, valuation & capital return: get_financials (use statement="all" for a compact 3-statement snapshot in 1 call), get_financial_ratios, get_valuation_analysis (WACC, Bear/Base/Bull DCF matrix, Reverse-DCF implied FCF CAGR, and peer multiples using related_tickers as peers), get_corporate_actions, get_related_tickers
    - Qualitative filings, news & insider signals: get_10k_sections (business and risk_factors), get_8k_filings, get_stock_news, get_insider_activity
+   - **Mandatory Earnings-Call Guidance Check**: If latest-quarter management guidance (especially FY/next-year Capex, revenue, and margin outlook from the latest earnings call) is not already explicitly present in prefetched data, you MUST call get_stock_news and get_8k_filings before finishing research so risk/invalidation triggers are anchored to actual confirmed guidance rather than already-breached numbers (never below last_q_capex or implied remaining-quarter Capex from confirmed FY guidance). Include both positive and negative quarterly mark-to-market non-operating swings if present.
    - Positioning & macro: get_short_interest, get_macro_context (treasury_yields)
    - Memory & self-calibration (when enabled): call recall_memory with related_tickers and industry/sector query & tags right after get_ticker_overview and get_related_tickers, call get_calibration_stats, and call save_memory_fact with industry/sector tags for durable new findings.
 3. Rely strictly on tool outputs. Never fabricate figures. Explicitly note any HTTP 401/403 or empty data gaps.
@@ -227,11 +267,21 @@ func (a *Agent) Run(ctx context.Context, ticker, prompt string) (string, error) 
 		synthesisPrompt := buildSynthesisPrompt(prompt, memCtx, evidence.snapshot(), dossier)
 		p2Start := time.Now()
 		var p2Stats loopStats
-		draft, prevID, p2Stats, err = a.runToolLoop(ctx, reasoningModel, reasoningThinking, analystSystemInstruction, synthesisPrompt, nil, evidence, false)
+		draft, prevID, p2Stats, err = a.runToolLoop(ctx, reasoningModel, reasoningThinking, synthesisSystemInstruction, synthesisPrompt, nil, evidence, false)
 		tracker.RecordWithUsage("synthesis", TierReasoning, reasoningModel, p2Stats.steps, time.Since(p2Start),
 			p2Stats.inChars, p2Stats.outChars, p2Stats.inTok, p2Stats.cachedTok, p2Stats.outTok, p2Stats.thoughtTok)
-		if err != nil {
-			return "", err
+		if err != nil || strings.TrimSpace(draft) == "" {
+			if a.cfg.Verbose {
+				fmt.Fprintf(os.Stderr, "[agent] Phase 2 synthesis returned empty/error (%v); retrying once on %s\n", err, reasoningModel)
+			}
+			r2Start := time.Now()
+			var r2Stats loopStats
+			draft, prevID, r2Stats, err = a.runToolLoop(ctx, reasoningModel, reasoningThinking, synthesisSystemInstruction, synthesisPrompt, nil, evidence, false)
+			tracker.RecordWithUsage("synthesis-retry", TierReasoning, reasoningModel, r2Stats.steps, time.Since(r2Start),
+				r2Stats.inChars, r2Stats.outChars, r2Stats.inTok, r2Stats.cachedTok, r2Stats.outTok, r2Stats.thoughtTok)
+			if err != nil {
+				return "", err
+			}
 		}
 	} else {
 		fastModel := a.router.For(TierFast)
@@ -365,7 +415,7 @@ func buildCalibrationContext(store *MemoryStore) string {
 func buildSynthesisPrompt(originalPrompt, memCtx string, ledger EvidenceLedger, dossier string) string {
 	var b strings.Builder
 	b.WriteString(originalPrompt)
-	b.WriteString("\n\n### Synthesis Directive\nPhase 1 has already gathered tool data into the Grounded Tool Evidence Ledger and Research Dossier below. Synthesize the final 6-section report directly from these verified facts and ONLY call tools if a critical figure is missing or unverified.")
+	b.WriteString("\n\n### Synthesis Directive\nPhase 1 has already gathered tool data into the Grounded Tool Evidence Ledger and Research Dossier below. Do NOT attempt to call tools. Synthesize the complete 6-section Markdown report directly from these verified facts.")
 	if memCtx != "" {
 		b.WriteString("\n\n### Relevant Memory & Past Lessons\n")
 		b.WriteString(memCtx)
@@ -380,6 +430,24 @@ func buildSynthesisPrompt(originalPrompt, memCtx string, ledger EvidenceLedger, 
 		}
 		if ledger.MarketCap > 0 {
 			fmt.Fprintf(&b, "- Market Cap: $%.0f\n", ledger.MarketCap)
+		}
+		if ledger.WACCPct != nil {
+			fmt.Fprintf(&b, "- WACC: %.2f%%\n", *ledger.WACCPct)
+		}
+		if ledger.DCFBaseValue != nil {
+			fmt.Fprintf(&b, "- DCF Base Value: $%.2f\n", *ledger.DCFBaseValue)
+		}
+		if ledger.ReverseDCFImpliedCAGRPct != nil {
+			fmt.Fprintf(&b, "- Reverse-DCF Implied 5Y FCF CAGR: %.2f%%\n", *ledger.ReverseDCFImpliedCAGRPct)
+		}
+		if ledger.ATMIVPct != nil {
+			fmt.Fprintf(&b, "- Options ATM IV: %.2f%% (IV/GARCH: %s, Regime: %s, Skew: %s%%, Implied Move: ±%s%%)\n",
+				*ledger.ATMIVPct,
+				formatOptFloat(ledger.IVToGarchRatio),
+				ledger.IVRegime,
+				formatOptFloat(ledger.PutCallSkewPct),
+				formatOptFloat(ledger.ImpliedMovePct),
+			)
 		}
 		for _, entry := range ledger.Entries {
 			fmt.Fprintf(&b, "- %s\n", entry)
@@ -405,7 +473,10 @@ func (a *Agent) prefetchCoreData(ctx context.Context, normTicker string, evidenc
 		{name: "analyze_price_volatility", args: map[string]any{"ticker": normTicker}},
 		{name: "get_financials", args: map[string]any{"ticker": normTicker, "statement": "all", "timeframe": "quarterly", "limit": float64(4)}},
 		{name: "get_financial_ratios", args: map[string]any{"ticker": normTicker}},
+		{name: "get_valuation_analysis", args: map[string]any{"ticker": normTicker}},
+		{name: "get_options_iv", args: map[string]any{"ticker": normTicker}},
 		{name: "get_related_tickers", args: map[string]any{"ticker": normTicker}},
+		{name: "get_macro_context", args: map[string]any{"dataset": "treasury_yields", "limit": float64(1)}},
 	}
 
 	outputs := make([]string, len(specs))
@@ -427,18 +498,85 @@ func (a *Agent) prefetchCoreData(ctx context.Context, normTicker string, evidenc
 			}(i, spec)
 		}
 	} else {
-		// Batch all 3 Python quant/yfinance calls into a single full_quant_bundle RPC (slots 3, 4, 5).
+		// Fetch Fed treasury_yields and related_tickers in parallel first inside the quant worker
+		// goroutine so yield_10_year, yield_3_month, and top 5 peers feed directly into full_quant_bundle.
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			var yield3M, yield10Y *float64
+			var peers []string
+			var preWg sync.WaitGroup
+
+			if a.cfg.MassiveClient != nil {
+				preWg.Add(2)
+
+				go func() {
+					defer preWg.Done()
+					macroIdx := 9
+					macroSpec := specs[macroIdx]
+					mStart := time.Now()
+					mCtx, mCancel := context.WithTimeout(ctx, a.cfg.ToolTimeout)
+					macroOut := executeToolWithMemory(mCtx, a.cfg.MassiveClient, a.cfg.MemoryStore, macroSpec.name, macroSpec.args)
+					mCancel()
+					outputs[macroIdx] = macroOut
+					if evidence != nil {
+						evidence.record(macroSpec.name, macroSpec.args, macroOut)
+					}
+					yield3M, yield10Y = parseTreasuryYields(macroOut)
+					if a.cfg.Verbose {
+						fmt.Fprintf(os.Stderr, "[prefetch] %s(%v) -> %d bytes (%s)\n",
+							macroSpec.name, macroSpec.args, len(macroOut), time.Since(mStart).Round(time.Millisecond))
+					}
+				}()
+
+				go func() {
+					defer preWg.Done()
+					relIdx := 8
+					relSpec := specs[relIdx]
+					rStart := time.Now()
+					rCtx, rCancel := context.WithTimeout(ctx, a.cfg.ToolTimeout)
+					relOut := executeToolWithMemory(rCtx, a.cfg.MassiveClient, a.cfg.MemoryStore, relSpec.name, relSpec.args)
+					rCancel()
+					outputs[relIdx] = relOut
+					if evidence != nil {
+						evidence.record(relSpec.name, relSpec.args, relOut)
+					}
+					peers = parseTopRelatedTickers(relOut, normTicker, 5)
+					if a.cfg.Verbose {
+						fmt.Fprintf(os.Stderr, "[prefetch] %s(%v) -> %d bytes (%s)\n",
+							relSpec.name, relSpec.args, len(relOut), time.Since(rStart).Round(time.Millisecond))
+					}
+				}()
+
+				preWg.Wait()
+			} else {
+				// Without MassiveClient, still run get_related_tickers so outputs[8] records the expected error/status once.
+				relIdx := 8
+				relSpec := specs[relIdx]
+				rCtx, rCancel := context.WithTimeout(ctx, a.cfg.ToolTimeout)
+				relOut := executeToolWithMemory(rCtx, a.cfg.MassiveClient, a.cfg.MemoryStore, relSpec.name, relSpec.args)
+				rCancel()
+				outputs[relIdx] = relOut
+				if evidence != nil {
+					evidence.record(relSpec.name, relSpec.args, relOut)
+				}
+			}
+
 			tStart := time.Now()
 			toolCtx, cancel := context.WithTimeout(ctx, a.cfg.ToolTimeout)
 			defer cancel()
 
-			volOut, finOut, ratiosOut, err := runQuantBundle(toolCtx, normTicker, 365, "quarterly", 4, nil)
+			bundle, err := runQuantBundle(toolCtx, normTicker, 365, "quarterly", 4, yield3M, yield10Y, peers)
+			var volOut, finOut, ratiosOut, valOut, optOut string
 			if err != nil {
 				errOut := jsonError(fmt.Sprintf("%v (ensure quant/.venv is set up per README)", err))
-				volOut, finOut, ratiosOut = errOut, errOut, errOut
+				volOut, finOut, ratiosOut, valOut, optOut = errOut, errOut, errOut, errOut, errOut
+			} else {
+				volOut = string(bundle.Volatility)
+				finOut = string(bundle.Financials)
+				ratiosOut = string(bundle.Ratios)
+				valOut = string(bundle.Valuation)
+				optOut = string(bundle.OptionsIV)
 			}
 			bundleOuts := []struct {
 				idx int
@@ -447,20 +585,25 @@ func (a *Agent) prefetchCoreData(ctx context.Context, normTicker string, evidenc
 				{3, volOut},
 				{4, finOut},
 				{5, ratiosOut},
+				{6, valOut},
+				{7, optOut},
 			}
 			for _, b := range bundleOuts {
+				if strings.TrimSpace(b.out) == "" {
+					continue
+				}
 				outputs[b.idx] = b.out
 				if evidence != nil {
 					evidence.record(specs[b.idx].name, specs[b.idx].args, b.out)
 				}
 			}
 			if a.cfg.Verbose {
-				fmt.Fprintf(os.Stderr, "[prefetch] full_quant_bundle(%s) -> vol=%dB fin=%dB ratios=%dB (%s)\n",
-					normTicker, len(volOut), len(finOut), len(ratiosOut), time.Since(tStart).Round(time.Millisecond))
+				fmt.Fprintf(os.Stderr, "[prefetch] full_quant_bundle(%s) -> vol=%dB fin=%dB ratios=%dB val=%dB opt=%dB (%s)\n",
+					normTicker, len(volOut), len(finOut), len(ratiosOut), len(valOut), len(optOut), time.Since(tStart).Round(time.Millisecond))
 			}
 		}()
 
-		for _, idx := range []int{0, 1, 2, 6} {
+		for _, idx := range []int{0, 1, 2} {
 			wg.Add(1)
 			go func(i int, s prefetchSpec) {
 				defer wg.Done()
@@ -559,6 +702,15 @@ func (a *Agent) runToolLoop(ctx context.Context, model, thinkingLevel, systemIns
 			}
 		}
 
+		if len(inter.Errors) > 0 {
+			errMsg := formatInteractionErrors(inter.Errors)
+			if a.cfg.Verbose {
+				fmt.Fprintf(os.Stderr, "[agent] interaction errors from model=%s status=%v steps=%d: %s\n",
+					model, inter.Status, len(inter.Steps), errMsg)
+			}
+			return "", prevID, stats, fmt.Errorf("model %s interaction error (status=%v): %s", model, inter.Status, errMsg)
+		}
+
 		var calls []*ix.FunctionCallStep
 		if allowTools {
 			for _, s := range inter.Steps {
@@ -569,11 +721,20 @@ func (a *Agent) runToolLoop(ctx context.Context, model, thinkingLevel, systemIns
 		}
 
 		if len(calls) == 0 {
-			if text := inter.GetOutputText(); text != nil {
+			text := inter.GetOutputText()
+			if text == nil || strings.TrimSpace(*text) == "" {
+				inter.PopulateOutputProperties()
+				text = inter.GetOutputText()
+			}
+			if text != nil && strings.TrimSpace(*text) != "" {
 				stats.outChars += len(*text)
 				return *text, prevID, stats, nil
 			}
-			return "", prevID, stats, nil
+			if a.cfg.Verbose {
+				fmt.Fprintf(os.Stderr, "[agent] empty output from model=%s status=%v steps=%d errors=%v\n",
+					model, inter.Status, len(inter.Steps), formatInteractionErrors(inter.Errors))
+			}
+			return "", prevID, stats, fmt.Errorf("model %s returned empty text response (status=%v, steps=%d)", model, inter.Status, len(inter.Steps))
 		}
 
 		results, toolOutChars := a.executeToolCalls(ctx, calls, evidence)
@@ -781,7 +942,12 @@ func (e *evidenceCollector) record(toolName string, args map[string]any, output 
 	switch toolName {
 	case "analyze_price_volatility":
 		var vol volatilityReport
+		var volExtra struct {
+			BetaSPY         *float64 `json:"beta_spy"`
+			RiskFreeRatePct *float64 `json:"risk_free_rate_pct"`
+		}
 		if err := json.Unmarshal([]byte(output), &vol); err == nil && vol.LatestClose > 0 {
+			_ = json.Unmarshal([]byte(output), &volExtra)
 			var annVol float64
 			switch {
 			case vol.AnnualizedVol20DPct != nil && *vol.AnnualizedVol20DPct > 0:
@@ -814,6 +980,13 @@ func (e *evidenceCollector) record(toolName string, args map[string]any, output 
 			if vol.GarchVolAnnualizedPct != nil && *vol.GarchVolAnnualizedPct > 0 {
 				garchNote = fmt.Sprintf(", garch_vol=%.2f%%", *vol.GarchVolAnnualizedPct)
 			}
+			var betaNote string
+			if volExtra.BetaSPY != nil {
+				betaNote = fmt.Sprintf(", 1y_beta=%.2f (vs SPY)", *volExtra.BetaSPY)
+			}
+			if volExtra.RiskFreeRatePct != nil {
+				betaNote += fmt.Sprintf(", rf_3m_tbill=%.2f%%", *volExtra.RiskFreeRatePct)
+			}
 			var vpNote string
 			if vol.VolumeProfile != nil && vol.VolumeProfile.POC > 0 {
 				vp := vol.VolumeProfile
@@ -828,8 +1001,8 @@ func (e *evidenceCollector) record(toolName string, args map[string]any, output 
 				vpNote = fmt.Sprintf(", vp_poc=%.2f, vp_va=%.2f-%.2f, sup=%s, res=%s",
 					vp.POC, vp.VAL, vp.VAH, sup, res)
 			}
-			e.appendEntryLocked(fmt.Sprintf("%s(%s): close=%.2f, vol_pct=%.2f%%%s, max_dd=%.2f%%, regime=%s%s%s, trend=%s",
-				toolName, vol.Ticker, vol.LatestClose, annVol, garchNote, vol.MaxDrawdownPct, regime, hmmNote, vpNote, vol.TrendSignal))
+			e.appendEntryLocked(fmt.Sprintf("%s(%s): close=%.2f, vol_pct=%.2f%%%s%s, max_dd=%.2f%%, regime=%s%s%s, trend=%s",
+				toolName, vol.Ticker, vol.LatestClose, annVol, garchNote, betaNote, vol.MaxDrawdownPct, regime, hmmNote, vpNote, vol.TrendSignal))
 			return
 		}
 	case "get_stock_snapshot":
@@ -898,6 +1071,334 @@ func (e *evidenceCollector) record(toolName string, args map[string]any, output 
 				}
 			}
 		}
+	case "get_valuation_analysis":
+		va := parseValuationAnchors(output)
+		valTicker := va.ticker
+		if valTicker == "" {
+			valTicker = argTicker
+		}
+		if e.isTargetTicker(valTicker) {
+			if va.wacc != nil {
+				e.ledger.WACCPct = va.wacc
+			}
+			if va.revCAGR != nil {
+				e.ledger.ReverseDCFImpliedCAGRPct = va.revCAGR
+			} else if va.revCAGR10Y != nil {
+				e.ledger.ReverseDCFImpliedCAGRPct = va.revCAGR10Y
+			}
+			if va.dcfBase != nil {
+				e.ledger.DCFBaseValue = va.dcfBase
+			}
+		}
+		if va.wacc != nil || va.revCAGR != nil || va.revCAGR10Y != nil || va.dcfBase != nil || va.tg0 != nil || va.tg15 != nil || va.tg25 != nil || va.gaapPE != nil || va.peStatus != "" || va.gaapEVEBITDA != nil || va.proFormaEVEBITDA != nil || va.isFinancialSector || va.gaapTTMPretaxMargin != nil || va.priceToSales != nil || va.priceToBook != nil || va.priceToTangibleBook != nil || (va.netCash != nil && *va.netCash > 0) || va.alignedPeersSummary != "" || va.peerRowsSummary != "" || (va.gaapTTMNetIncome != nil && *va.gaapTTMNetIncome <= 1e-6) || (va.financialCurrency != "" && va.tradingCurrency != "" && va.financialCurrency != va.tradingCurrency) || va.earningsDistortionFlag || va.capexCycleFlag || va.ttmStockIssuance != nil || va.activeEquityDilutionFlag || va.lastQCapex != nil || len(va.quarterlyNonOpGaps) > 0 {
+			var extras []string
+			if va.betaBlume != nil {
+				extras = append(extras, fmt.Sprintf("5y_blume_beta=%.2f", *va.betaBlume))
+			}
+			if va.rf10YTreasury != nil {
+				extras = append(extras, fmt.Sprintf("rf_10y_treasury=%.2f%%", *va.rf10YTreasury))
+			}
+			if va.financialCurrency != "" && va.tradingCurrency != "" && va.financialCurrency != va.tradingCurrency {
+				rate := 1.0
+				if va.fxRateApplied != nil {
+					rate = *va.fxRateApplied
+				}
+				extras = append(extras, fmt.Sprintf("fx=%s->%s (rate=%.4f; valuation normalized to %s, raw quarterly statements in %s)",
+					va.financialCurrency, va.tradingCurrency, rate, va.tradingCurrency, va.financialCurrency))
+			}
+			if va.isFinancialSector {
+				extras = append(extras, "sector=FinancialServices (EV/NetCash suppressed)")
+			}
+			if va.earningsDistortionFlag {
+				if va.earningsDistortionReason != "" {
+					extras = append(extras, fmt.Sprintf("earnings_distortion=TRUE (%s)", va.earningsDistortionReason))
+				} else {
+					extras = append(extras, "earnings_distortion=TRUE")
+				}
+			}
+			if va.capexCycleFlag {
+				normVal := firstFloatPtr(va.twoStageCapexDCFBase, va.normalizedCapexDCFBase)
+				capexNote := fmt.Sprintf("capex_cycle=TRUE (capex/rev=%s%%, two_stage_capex_dcf_base=$%s",
+					formatOptFloat(va.capexToRevenuePct), formatOptFloat(normVal))
+				if va.twoStageCapexAssumptions != "" {
+					capexNote += "; " + va.twoStageCapexAssumptions
+				}
+				capexNote += ")"
+				extras = append(extras, capexNote)
+			}
+			if va.liquidityCompositionWarning && !va.isFinancialSector {
+				ce := "n/a"
+				if va.cashAndEquivalents != nil {
+					ce = formatUSDCompact(*va.cashAndEquivalents)
+				}
+				sti := "n/a"
+				if va.shortTermInvestments != nil {
+					sti = formatUSDCompact(*va.shortTermInvestments)
+				}
+				pcnd := "n/a"
+				if va.pureCashNetDebt != nil {
+					pcnd = formatUSDCompact(*va.pureCashNetDebt)
+				}
+				extras = append(extras, fmt.Sprintf("liquidity_split: cash_equiv=%s vs st_inv=%s (%s%% of cash); pure_cash_net_debt=%s",
+					ce, sti, formatOptFloat(va.stInvestmentsPctOfCash), pcnd))
+			}
+			if va.tg0 != nil {
+				extras = append(extras, fmt.Sprintf("tg0=$%.2f", *va.tg0))
+			}
+			if va.tg15 != nil {
+				extras = append(extras, fmt.Sprintf("tg1.5=$%.2f", *va.tg15))
+			}
+			if va.tg25 != nil {
+				extras = append(extras, fmt.Sprintf("tg2.5=$%.2f", *va.tg25))
+			}
+			if !va.isFinancialSector && va.netCash != nil && *va.netCash > 0 {
+				nd := -*va.netCash
+				if va.netDebt != nil {
+					nd = *va.netDebt
+				}
+				extras = append(extras, fmt.Sprintf("net_cash=+%s (net_debt=%s)", formatUSDCompact(*va.netCash), formatUSDCompact(nd)))
+			}
+			if va.gaapTTMPretaxMargin != nil {
+				extras = append(extras, fmt.Sprintf("gaap_pretax_margin=%.2f%%", *va.gaapTTMPretaxMargin))
+			}
+			if va.peStatus != "" && va.gaapPE == nil {
+				extras = append(extras, fmt.Sprintf("gaap_pe=%s", va.peStatus))
+			} else if va.gaapTTMNetIncome != nil && *va.gaapTTMNetIncome <= 1e-6 {
+				extras = append(extras, "gaap_pe=N/A (negative or near-zero TTM GAAP net income)")
+			} else if va.gaapPE != nil {
+				extras = append(extras, fmt.Sprintf("gaap_pe=%.2f", *va.gaapPE))
+			}
+			if va.priceToSales != nil {
+				extras = append(extras, fmt.Sprintf("p_s=%.2fx", *va.priceToSales))
+			}
+			if va.priceToBook != nil {
+				extras = append(extras, fmt.Sprintf("p_b=%.2fx", *va.priceToBook))
+			}
+			if va.priceToTangibleBook != nil {
+				extras = append(extras, fmt.Sprintf("p_tbv=%.2fx", *va.priceToTangibleBook))
+			}
+			if !va.isFinancialSector {
+				if va.gaapEVEBITDA != nil {
+					extras = append(extras, fmt.Sprintf("gaap_ev_ebitda=%.2fx", *va.gaapEVEBITDA))
+				}
+				if va.proFormaEVEBITDA != nil {
+					extras = append(extras, fmt.Sprintf("pro_forma_ev_ebitda=%.2fx", *va.proFormaEVEBITDA))
+				}
+			}
+			if va.revCAGR != nil {
+				extras = append(extras, fmt.Sprintf("rev_dcf_cagr=%.2f%%", *va.revCAGR))
+			} else if va.revCAGR10Y != nil {
+				extras = append(extras, fmt.Sprintf("rev_dcf_10y=%.2f%%", *va.revCAGR10Y))
+			} else {
+				extras = append(extras, "rev_dcf_cagr=n/a")
+			}
+			if va.lastQCapex != nil {
+				capexRun := fmt.Sprintf("last_q_capex=%s", formatUSDCompact(*va.lastQCapex))
+				if va.qoqCapexGrowthPct != nil {
+					sign := ""
+					if *va.qoqCapexGrowthPct > 0 {
+						sign = "+"
+					}
+					capexRun += fmt.Sprintf(" (%s%.1f%% QoQ)", sign, *va.qoqCapexGrowthPct)
+				}
+				extras = append(extras, capexRun)
+			}
+			if len(va.quarterlyNonOpGaps) > 0 {
+				var swings []string
+				for _, g := range va.quarterlyNonOpGaps {
+					if g.NonOpGap == nil {
+						continue
+					}
+					valStr := formatUSDCompact(*g.NonOpGap)
+					if *g.NonOpGap > 0 {
+						valStr = "+" + valStr
+					}
+					swings = append(swings, fmt.Sprintf("%s:%s", g.Period, valStr))
+				}
+				if len(swings) > 0 {
+					extras = append(extras, "non_op_swings: "+strings.Join(swings, ", "))
+				}
+			}
+			if va.ttmStockIssuance != nil || va.ttmStockRepurchase != nil || va.netEquityIssuance != nil || va.ttmDebtIssuance != nil || va.activeEquityDilutionFlag {
+				issued := "$0"
+				if va.ttmStockIssuance != nil {
+					issued = formatUSDCompact(*va.ttmStockIssuance)
+				}
+				var issuedBreakdown string
+				if va.ttmCommonIssuance != nil || va.ttmPreferredIssuance != nil {
+					cStr := "$0"
+					if va.ttmCommonIssuance != nil {
+						cStr = formatUSDCompact(*va.ttmCommonIssuance)
+					}
+					pStr := "$0"
+					if va.ttmPreferredIssuance != nil {
+						pStr = formatUSDCompact(*va.ttmPreferredIssuance)
+					}
+					issuedBreakdown = fmt.Sprintf(" (common=%s, pref=%s)", cStr, pStr)
+				}
+				repurch := "$0"
+				if va.ttmStockRepurchase != nil {
+					repurch = formatUSDCompact(*va.ttmStockRepurchase)
+				}
+				netDil := "$0"
+				if va.netEquityIssuance != nil {
+					netDil = formatUSDCompact(*va.netEquityIssuance)
+				}
+				debtIss := "$0"
+				if va.ttmDebtIssuance != nil {
+					debtIss = formatUSDCompact(*va.ttmDebtIssuance)
+				}
+				eqNote := fmt.Sprintf("equity_issuance: issued=%s%s, repurchased=%s, net_dilution=%s, debt_issued=%s",
+					issued, issuedBreakdown, repurch, netDil, debtIss)
+				if va.activeEquityDilutionFlag {
+					eqNote += " [ACTIVE_DILUTION]"
+				}
+				extras = append(extras, eqNote)
+			}
+			if va.alignedPeersSummary != "" {
+				if len(va.alignedPeersList) > 0 {
+					extras = append(extras, fmt.Sprintf("aligned_peers(%s)=[%s]", strings.Join(va.alignedPeersList, ","), va.alignedPeersSummary))
+				} else {
+					extras = append(extras, fmt.Sprintf("aligned_peers=[%s]", va.alignedPeersSummary))
+				}
+			}
+			if va.peerRowsSummary != "" {
+				extras = append(extras, fmt.Sprintf("peer_rows: %s", va.peerRowsSummary))
+			}
+			e.appendEntryLocked(fmt.Sprintf("%s(%s): wacc=%s%%, dcf_base=$%s, %s",
+				toolName, normalizeTicker(valTicker), formatOptFloat(va.wacc), formatOptFloat(va.dcfBase), strings.Join(extras, ", ")))
+			return
+		}
+	case "get_options_iv":
+		var opt struct {
+			Ticker                string   `json:"ticker"`
+			Available             *bool    `json:"available"`
+			ATMIVPct              *float64 `json:"atm_iv_pct"`
+			IVToGarchRatio        *float64 `json:"iv_to_garch_ratio"`
+			IVRegime              string   `json:"iv_regime"`
+			SuggestedStrategy     string   `json:"suggested_strategy"`
+			PreferWideCollar      bool     `json:"prefer_wide_collar"`
+			ImpliedMovePct        *float64 `json:"implied_move_pct"`
+			PutCallSkewPct        *float64 `json:"put_call_skew_pct"`
+			PutCallSkewUnit       string   `json:"put_call_skew_unit"`
+			PutCallSkewDefinition string   `json:"put_call_skew_definition"`
+			OTMPutIVPct           *float64 `json:"otm_put_iv_pct"`
+			OTMCallIVPct          *float64 `json:"otm_call_iv_pct"`
+			SkewDirection         string   `json:"skew_direction"`
+			PutCallOIRatio        *float64 `json:"put_call_oi_ratio"`
+			SuggestedCollar *struct {
+				Expiry           string   `json:"expiry"`
+				DTE              *int     `json:"dte"`
+				PutStrike        *float64 `json:"put_strike"`
+				PutMid           *float64 `json:"put_mid"`
+				PutAsk           *float64 `json:"put_ask"`
+				PutPriceUsed     *float64 `json:"put_price_used"`
+				CallStrike       *float64 `json:"call_strike"`
+				CallMid          *float64 `json:"call_mid"`
+				CallBid          *float64 `json:"call_bid"`
+				CallPriceUsed    *float64 `json:"call_price_used"`
+				PricingBasis     string   `json:"pricing_basis"`
+				WideCallStrike   *float64 `json:"wide_call_strike"`
+				NetCost          *float64 `json:"net_cost"`
+				NaturalNetCost   *float64 `json:"natural_net_cost"`
+				DownsideFloorPct *float64 `json:"downside_floor_pct"`
+				UpsideCapPct     *float64 `json:"upside_cap_pct"`
+			} `json:"suggested_collar"`
+			SuggestedWideCollar *struct {
+				Expiry           string   `json:"expiry"`
+				DTE              *int     `json:"dte"`
+				PutStrike        *float64 `json:"put_strike"`
+				PutMid           *float64 `json:"put_mid"`
+				PutAsk           *float64 `json:"put_ask"`
+				PutPriceUsed     *float64 `json:"put_price_used"`
+				CallStrike       *float64 `json:"call_strike"`
+				CallMid          *float64 `json:"call_mid"`
+				CallBid          *float64 `json:"call_bid"`
+				CallPriceUsed    *float64 `json:"call_price_used"`
+				PricingBasis     string   `json:"pricing_basis"`
+				NetCost          *float64 `json:"net_cost"`
+				NaturalNetCost   *float64 `json:"natural_net_cost"`
+				DownsideFloorPct *float64 `json:"downside_floor_pct"`
+				UpsideCapPct     *float64 `json:"upside_cap_pct"`
+			} `json:"suggested_wide_collar"`
+		}
+		if err := json.Unmarshal([]byte(output), &opt); err == nil && opt.ATMIVPct != nil {
+			optTicker := opt.Ticker
+			if optTicker == "" {
+				optTicker = argTicker
+			}
+			if e.isTargetTicker(optTicker) {
+				e.ledger.ATMIVPct = opt.ATMIVPct
+				if opt.IVToGarchRatio != nil {
+					e.ledger.IVToGarchRatio = opt.IVToGarchRatio
+				}
+				if opt.IVRegime != "" {
+					e.ledger.IVRegime = opt.IVRegime
+				}
+				if opt.ImpliedMovePct != nil {
+					e.ledger.ImpliedMovePct = opt.ImpliedMovePct
+				}
+				if opt.PutCallSkewPct != nil {
+					e.ledger.PutCallSkewPct = opt.PutCallSkewPct
+				}
+			}
+			var stratNote string
+			if opt.SuggestedStrategy != "" {
+				stratNote = fmt.Sprintf(", strat=%s", opt.SuggestedStrategy)
+			}
+			if opt.PreferWideCollar {
+				stratNote += ", prefer_wide_collar=true"
+			}
+			skewVal := formatOptFloat(opt.PutCallSkewPct)
+			if opt.PutCallSkewPct != nil && *opt.PutCallSkewPct > 0 {
+				skewVal = "+" + skewVal
+			}
+			var skewMeta []string
+			if opt.SkewDirection != "" {
+				skewMeta = append(skewMeta, opt.SkewDirection)
+			}
+			if opt.OTMPutIVPct != nil && opt.OTMCallIVPct != nil {
+				skewMeta = append(skewMeta, fmt.Sprintf("OTM Put %.2f%% - OTM Call %.2f%%", *opt.OTMPutIVPct, *opt.OTMCallIVPct))
+			}
+			skewNote := skewVal + "pp"
+			if len(skewMeta) > 0 {
+				skewNote += fmt.Sprintf(" (%s)", strings.Join(skewMeta, "; "))
+			}
+			var collarNote string
+			if c := opt.SuggestedCollar; c != nil && c.PutStrike != nil && c.CallStrike != nil {
+				pUsed := firstFloatPtr(c.PutPriceUsed, c.PutMid)
+				cUsed := firstFloatPtr(c.CallPriceUsed, c.CallMid)
+				if pUsed != nil && cUsed != nil {
+					collarNote = fmt.Sprintf(", collar=$%.2fP/$%.2fC exp=%s (mid_to_mid: $%.2f mid - $%.2f mid = $%s)",
+						*c.PutStrike, *c.CallStrike, c.Expiry, *pUsed, *cUsed, formatOptFloat(c.NetCost))
+					if c.PutAsk != nil && c.CallBid != nil && c.NaturalNetCost != nil {
+						collarNote += fmt.Sprintf(" [natural: $%.2f ask - $%.2f bid = $%.2f]", *c.PutAsk, *c.CallBid, *c.NaturalNetCost)
+					}
+				} else {
+					collarNote = fmt.Sprintf(", collar=$%.2fP/$%.2fC exp=%s net=$%s",
+						*c.PutStrike, *c.CallStrike, c.Expiry, formatOptFloat(c.NetCost))
+				}
+			}
+			if wc := opt.SuggestedWideCollar; wc != nil && wc.PutStrike != nil && wc.CallStrike != nil {
+				pUsed := firstFloatPtr(wc.PutPriceUsed, wc.PutMid)
+				cUsed := firstFloatPtr(wc.CallPriceUsed, wc.CallMid)
+				if pUsed != nil && cUsed != nil {
+					collarNote += fmt.Sprintf(", wide_collar=$%.2fP/$%.2fC (mid_to_mid: $%.2f mid - $%.2f mid = $%s) cap=+%s%%",
+						*wc.PutStrike, *wc.CallStrike, *pUsed, *cUsed, formatOptFloat(wc.NetCost), formatOptFloat(wc.UpsideCapPct))
+					if wc.PutAsk != nil && wc.CallBid != nil && wc.NaturalNetCost != nil {
+						collarNote += fmt.Sprintf(" [natural: $%.2f ask - $%.2f bid = $%.2f]", *wc.PutAsk, *wc.CallBid, *wc.NaturalNetCost)
+					}
+				} else {
+					collarNote += fmt.Sprintf(", wide_collar=$%.2fP/$%.2fC net=$%s cap=+%s%%",
+						*wc.PutStrike, *wc.CallStrike, formatOptFloat(wc.NetCost), formatOptFloat(wc.UpsideCapPct))
+				}
+			}
+			e.appendEntryLocked(fmt.Sprintf("%s(%s): atm_iv=%.2f%%, iv_garch=%s, regime=%s%s, otm_skew=%s, implied_move=±%s%%%s",
+				toolName, normalizeTicker(optTicker), *opt.ATMIVPct,
+				formatOptFloat(opt.IVToGarchRatio), opt.IVRegime, stratNote,
+				skewNote, formatOptFloat(opt.ImpliedMovePct), collarNote))
+			return
+		}
 	}
 
 	compact := strings.Join(strings.Fields(output), " ")
@@ -913,6 +1414,429 @@ func (e *evidenceCollector) appendEntryLocked(entry string) {
 		return
 	}
 	e.ledger.Entries = append(e.ledger.Entries, entry)
+}
+
+type quarterlyNonOpGap struct {
+	Period          string   `json:"period"`
+	OperatingIncome *float64 `json:"operating_income"`
+	PretaxIncome    *float64 `json:"pretax_income"`
+	NonOpGap        *float64 `json:"non_op_gap"`
+}
+
+type valuationAnchors struct {
+	ticker                      string
+	isFinancialSector           bool
+	financialCurrency           string
+	tradingCurrency             string
+	fxRateApplied               *float64
+	peerSource                  string
+	earningsDistortionFlag      bool
+	earningsDistortionReason    string
+	capexCycleFlag              bool
+	capexToRevenuePct           *float64
+	normalizedCapexDCFBase      *float64
+	twoStageCapexDCFBase        *float64
+	twoStageCapexAssumptions    string
+	lastQCapex                  *float64
+	qoqCapexGrowthPct           *float64
+	quarterlyNonOpGaps          []quarterlyNonOpGap
+	liquidityCompositionWarning bool
+	cashAndEquivalents          *float64
+	shortTermInvestments        *float64
+	stInvestmentsPctOfCash      *float64
+	pureCashNetDebt             *float64
+	ttmStockIssuance            *float64
+	ttmCommonIssuance           *float64
+	ttmPreferredIssuance        *float64
+	ttmStockRepurchase          *float64
+	netEquityIssuance           *float64
+	ttmDebtIssuance             *float64
+	activeEquityDilutionFlag    bool
+	betaBlume                   *float64
+	rf10YTreasury               *float64
+	wacc                     *float64
+	revCAGR             *float64
+	revCAGR10Y          *float64
+	dcfBase             *float64
+	tg0                 *float64
+	tg15                *float64
+	tg25                *float64
+	gaapPE              *float64
+	yfInfoPE            *float64
+	peStatus            string
+	gaapTTMNetIncome    *float64
+	gaapTTMPretaxIncome *float64
+	gaapTTMPretaxMargin *float64
+	gaapTTMEBITDA       *float64
+	gaapEVEBITDA        *float64
+	proFormaEVEBITDA    *float64
+	priceToSales        *float64
+	priceToBook         *float64
+	priceToTangibleBook *float64
+	netDebt             *float64
+	netCash             *float64
+	alignedPeersList    []string
+	alignedPeersSummary string
+	peerRowsSummary     string
+}
+
+func formatUSDCompact(v float64) string {
+	sign := ""
+	absV := v
+	if absV < 0 {
+		sign = "-"
+		absV = -absV
+	}
+	switch {
+	case absV >= 1e9:
+		return fmt.Sprintf("%s$%.2fB", sign, absV/1e9)
+	case absV >= 1e6:
+		return fmt.Sprintf("%s$%.2fM", sign, absV/1e6)
+	default:
+		return fmt.Sprintf("%s$%.0f", sign, absV)
+	}
+}
+
+func parseValuationAnchors(output string) valuationAnchors {
+	var raw struct {
+		Ticker                      string   `json:"ticker"`
+		IsFinancialSector           bool     `json:"is_financial_sector"`
+		FinancialCurrency           string   `json:"financial_currency"`
+		TradingCurrency             string   `json:"trading_currency"`
+		FXRateApplied               *float64 `json:"fx_rate_applied"`
+		EarningsDistortionFlag      bool     `json:"earnings_distortion_flag"`
+		EarningsDistortionReason    string   `json:"earnings_distortion_reason"`
+		CapexCycleFlag              bool     `json:"capex_cycle_flag"`
+		CapexToRevenuePct           *float64 `json:"capex_to_revenue_pct"`
+		NormalizedCapexDCFBase      *float64 `json:"normalized_capex_dcf_base"`
+		TwoStageCapexDCFBase        *float64 `json:"two_stage_capex_dcf_base"`
+		TwoStageCapexAssumptions    string              `json:"two_stage_capex_assumptions"`
+		LastQCapex                  *float64            `json:"last_q_capex"`
+		QoQCapexGrowthPct           *float64            `json:"qoq_capex_growth_pct"`
+		QuarterlyNonOpGaps          []quarterlyNonOpGap `json:"quarterly_non_op_gaps"`
+		LiquidityCompositionWarning bool                `json:"liquidity_composition_warning"`
+		CashAndEquivalents          *float64            `json:"cash_and_equivalents"`
+		ShortTermInvestments        *float64            `json:"short_term_investments"`
+		STInvestmentsPctOfCash      *float64            `json:"st_investments_pct_of_cash"`
+		PureCashNetDebt             *float64            `json:"pure_cash_net_debt"`
+		TTMStockIssuance            *float64            `json:"ttm_stock_issuance"`
+		TTMCommonIssuance           *float64            `json:"ttm_common_issuance"`
+		TTMPreferredIssuance        *float64            `json:"ttm_preferred_issuance"`
+		TTMStockRepurchase          *float64            `json:"ttm_stock_repurchase"`
+		NetEquityIssuance           *float64 `json:"net_equity_issuance"`
+		TTMDebtIssuance             *float64 `json:"ttm_debt_issuance"`
+		ActiveEquityDilutionFlag    bool     `json:"active_equity_dilution_flag"`
+		WACCPct                     *float64 `json:"wacc_pct"`
+		GAAPTtmPE                   *float64 `json:"gaap_ttm_pe"`
+		YFInfoPE                    *float64 `json:"yf_info_pe"`
+		PEStatus                    string   `json:"pe_status"`
+		GAAPTtmNetIncome            *float64 `json:"gaap_ttm_net_income"`
+		GAAPTtmPretaxIncome         *float64 `json:"gaap_ttm_pretax_income"`
+		GAAPTtmPretaxMargin         *float64 `json:"gaap_ttm_pretax_margin"`
+		GAAPTtmEBITDA               *float64 `json:"gaap_ttm_ebitda"`
+		GAAPTtmEVEBITDA             *float64 `json:"gaap_ttm_ev_ebitda"`
+		ProFormaEVEBITDA            *float64 `json:"pro_forma_ev_ebitda"`
+		PriceToSales                *float64 `json:"price_to_sales"`
+		PriceToBook                 *float64 `json:"price_to_book"`
+		PriceToTangibleBook         *float64 `json:"price_to_tangible_book"`
+		NetDebtUsed                 *float64 `json:"net_debt_used"`
+		InfoNetDebt                 *float64 `json:"info_net_debt"`
+		NetCash                     *float64 `json:"net_cash"`
+		ReverseDCFImpliedCAGRPct    *float64 `json:"reverse_dcf_implied_cagr_pct"`
+		ReverseDCF10YImpliedCAGRPct *float64 `json:"reverse_dcf_10y_implied_cagr_pct"`
+		ImpliedFCFCAGRPct           *float64 `json:"implied_fcf_cagr_pct"`
+		DCFBaseValue                *float64 `json:"dcf_base_value"`
+		DCFZeroTerminalValue        *float64 `json:"dcf_zero_terminal_value"`
+		BaseIntrinsicValue          *float64 `json:"base_intrinsic_value"`
+		WACC                        *struct {
+			WACCPct     *float64 `json:"wacc_pct"`
+			BetaBlume   *float64 `json:"beta_blume"`
+			BetaUsed    *float64 `json:"beta_used"`
+			RiskFreePct *float64 `json:"risk_free_pct"`
+		} `json:"wacc"`
+		ReverseDCF *struct {
+			ImpliedFCFCAGRPct        *float64 `json:"implied_fcf_cagr_pct"`
+			ImpliedCAGRPct           *float64 `json:"implied_cagr_pct"`
+			ReverseDCFImpliedCAGRPct *float64 `json:"reverse_dcf_implied_cagr_pct"`
+		} `json:"reverse_dcf"`
+		DCF *struct {
+			NetDebt              *float64 `json:"net_debt"`
+			DCFBaseValue         *float64 `json:"dcf_base_value"`
+			DCFZeroTerminalValue *float64 `json:"dcf_zero_terminal_value"`
+			BaseValue            *float64 `json:"base_value"`
+			BasePerShare         *float64 `json:"base_per_share"`
+			IntrinsicValueBase   *float64 `json:"intrinsic_value_base"`
+			BaseIntrinsicValue   *float64 `json:"base_intrinsic_value"`
+			TerminalGrowthMatrix *struct {
+				BaseWACC *struct {
+					TG0  *float64 `json:"tg_0.0"`
+					TG15 *float64 `json:"tg_1.5"`
+					TG25 *float64 `json:"tg_2.5"`
+				} `json:"base_wacc"`
+			} `json:"terminal_growth_matrix"`
+			Scenarios *struct {
+				Base *struct {
+					IntrinsicValuePerShare *float64 `json:"intrinsic_value_per_share"`
+					ValuePerShare          *float64 `json:"value_per_share"`
+					PerShare               *float64 `json:"per_share"`
+				} `json:"base"`
+			} `json:"scenarios"`
+		} `json:"dcf"`
+		PeerMultiples *struct {
+			Target *struct {
+				PriceToSales        *float64 `json:"price_to_sales"`
+				PriceToBook         *float64 `json:"price_to_book"`
+				PriceToTangibleBook *float64 `json:"price_to_tangible_book"`
+			} `json:"target"`
+			Peers []struct {
+				Ticker             string   `json:"ticker"`
+				PE                 *float64 `json:"pe"`
+				ForwardPE          *float64 `json:"forward_pe"`
+				EVToEBITDA         *float64 `json:"ev_to_ebitda"`
+				EVToSales          *float64 `json:"ev_to_sales"`
+				PriceToSales       *float64 `json:"price_to_sales"`
+				PriceToBook        *float64 `json:"price_to_book"`
+				GrossMarginPct     *float64 `json:"gross_margin_pct"`
+				OperatingMarginPct *float64 `json:"operating_margin_pct"`
+			} `json:"peers"`
+			PeerSource         string             `json:"peer_source"`
+			AlignedPeers       []string           `json:"aligned_peers"`
+			AlignedPeerMedians map[string]float64 `json:"aligned_peer_medians"`
+		} `json:"peer_multiples"`
+	}
+	if err := json.Unmarshal([]byte(output), &raw); err != nil {
+		return valuationAnchors{}
+	}
+	va := valuationAnchors{
+		ticker:                   raw.Ticker,
+		isFinancialSector:        raw.IsFinancialSector,
+		financialCurrency:        raw.FinancialCurrency,
+		tradingCurrency:          raw.TradingCurrency,
+		fxRateApplied:            raw.FXRateApplied,
+		earningsDistortionFlag:   raw.EarningsDistortionFlag,
+		earningsDistortionReason: raw.EarningsDistortionReason,
+		capexCycleFlag:              raw.CapexCycleFlag,
+		capexToRevenuePct:           raw.CapexToRevenuePct,
+		normalizedCapexDCFBase:      raw.NormalizedCapexDCFBase,
+		twoStageCapexDCFBase:        raw.TwoStageCapexDCFBase,
+		twoStageCapexAssumptions:    raw.TwoStageCapexAssumptions,
+		lastQCapex:                  raw.LastQCapex,
+		qoqCapexGrowthPct:           raw.QoQCapexGrowthPct,
+		quarterlyNonOpGaps:          raw.QuarterlyNonOpGaps,
+		liquidityCompositionWarning: raw.LiquidityCompositionWarning,
+		cashAndEquivalents:          raw.CashAndEquivalents,
+		shortTermInvestments:        raw.ShortTermInvestments,
+		stInvestmentsPctOfCash:      raw.STInvestmentsPctOfCash,
+		pureCashNetDebt:             raw.PureCashNetDebt,
+		ttmStockIssuance:            raw.TTMStockIssuance,
+		ttmCommonIssuance:           raw.TTMCommonIssuance,
+		ttmPreferredIssuance:        raw.TTMPreferredIssuance,
+		ttmStockRepurchase:          raw.TTMStockRepurchase,
+		netEquityIssuance:           raw.NetEquityIssuance,
+		ttmDebtIssuance:             raw.TTMDebtIssuance,
+		activeEquityDilutionFlag:    raw.ActiveEquityDilutionFlag,
+		wacc:                     firstFloatPtr(raw.WACCPct),
+		revCAGR:                  firstFloatPtr(raw.ReverseDCFImpliedCAGRPct, raw.ImpliedFCFCAGRPct),
+		revCAGR10Y:               raw.ReverseDCF10YImpliedCAGRPct,
+		dcfBase:                  firstFloatPtr(raw.DCFBaseValue, raw.BaseIntrinsicValue),
+		tg0:                      firstFloatPtr(raw.DCFZeroTerminalValue),
+		gaapPE:                   raw.GAAPTtmPE,
+		yfInfoPE:                 raw.YFInfoPE,
+		peStatus:                 raw.PEStatus,
+		gaapTTMNetIncome:         raw.GAAPTtmNetIncome,
+		gaapTTMPretaxIncome:      raw.GAAPTtmPretaxIncome,
+		gaapTTMPretaxMargin:      raw.GAAPTtmPretaxMargin,
+		gaapTTMEBITDA:            raw.GAAPTtmEBITDA,
+		gaapEVEBITDA:             raw.GAAPTtmEVEBITDA,
+		proFormaEVEBITDA:         raw.ProFormaEVEBITDA,
+		priceToSales:             raw.PriceToSales,
+		priceToBook:              raw.PriceToBook,
+		priceToTangibleBook:      raw.PriceToTangibleBook,
+		netDebt:                  firstFloatPtr(raw.NetDebtUsed, raw.InfoNetDebt),
+		netCash:                  raw.NetCash,
+	}
+	if raw.WACC != nil {
+		if va.wacc == nil {
+			va.wacc = raw.WACC.WACCPct
+		}
+		va.betaBlume = firstFloatPtr(raw.WACC.BetaBlume, raw.WACC.BetaUsed)
+		va.rf10YTreasury = raw.WACC.RiskFreePct
+	}
+	if va.revCAGR == nil && raw.ReverseDCF != nil {
+		va.revCAGR = firstFloatPtr(raw.ReverseDCF.ReverseDCFImpliedCAGRPct, raw.ReverseDCF.ImpliedFCFCAGRPct, raw.ReverseDCF.ImpliedCAGRPct)
+	}
+	if raw.DCF != nil {
+		if va.netDebt == nil {
+			va.netDebt = raw.DCF.NetDebt
+		}
+		if va.dcfBase == nil {
+			va.dcfBase = firstFloatPtr(raw.DCF.DCFBaseValue, raw.DCF.BaseValue, raw.DCF.BasePerShare, raw.DCF.IntrinsicValueBase, raw.DCF.BaseIntrinsicValue)
+			if va.dcfBase == nil && raw.DCF.Scenarios != nil && raw.DCF.Scenarios.Base != nil {
+				b := raw.DCF.Scenarios.Base
+				va.dcfBase = firstFloatPtr(b.IntrinsicValuePerShare, b.ValuePerShare, b.PerShare)
+			}
+		}
+		if raw.DCF.TerminalGrowthMatrix != nil && raw.DCF.TerminalGrowthMatrix.BaseWACC != nil {
+			bw := raw.DCF.TerminalGrowthMatrix.BaseWACC
+			if va.tg0 == nil {
+				va.tg0 = bw.TG0
+			}
+			va.tg15 = bw.TG15
+			va.tg25 = bw.TG25
+		}
+		if va.tg0 == nil {
+			va.tg0 = raw.DCF.DCFZeroTerminalValue
+		}
+	}
+	if va.netCash == nil && va.netDebt != nil && *va.netDebt < 0 {
+		pos := -*va.netDebt
+		va.netCash = &pos
+	}
+	if raw.PeerMultiples != nil {
+		va.peerSource = raw.PeerMultiples.PeerSource
+		if raw.PeerMultiples.Target != nil {
+			if va.priceToSales == nil {
+				va.priceToSales = raw.PeerMultiples.Target.PriceToSales
+			}
+			if va.priceToBook == nil {
+				va.priceToBook = raw.PeerMultiples.Target.PriceToBook
+			}
+			if va.priceToTangibleBook == nil {
+				va.priceToTangibleBook = raw.PeerMultiples.Target.PriceToTangibleBook
+			}
+		}
+		va.alignedPeersList = raw.PeerMultiples.AlignedPeers
+		if len(raw.PeerMultiples.AlignedPeerMedians) > 0 {
+			keys := make([]string, 0, len(raw.PeerMultiples.AlignedPeerMedians))
+			for k := range raw.PeerMultiples.AlignedPeerMedians {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			parts := make([]string, 0, len(keys))
+			for _, k := range keys {
+				parts = append(parts, fmt.Sprintf("%s=%.2f", k, raw.PeerMultiples.AlignedPeerMedians[k]))
+			}
+			va.alignedPeersSummary = strings.Join(parts, " ")
+		}
+		if len(raw.PeerMultiples.Peers) > 0 {
+			var peerParts []string
+			for _, p := range raw.PeerMultiples.Peers {
+				if p.Ticker == "" {
+					continue
+				}
+				var m []string
+				if p.EVToEBITDA != nil {
+					m = append(m, fmt.Sprintf("ev_ebitda=%.2fx", *p.EVToEBITDA))
+				}
+				if p.ForwardPE != nil {
+					m = append(m, fmt.Sprintf("fwd_pe=%.2f", *p.ForwardPE))
+				}
+				if p.PE != nil {
+					m = append(m, fmt.Sprintf("pe=%.2f", *p.PE))
+				}
+				if p.PriceToBook != nil {
+					m = append(m, fmt.Sprintf("p_b=%.2fx", *p.PriceToBook))
+				}
+				if p.GrossMarginPct != nil {
+					m = append(m, fmt.Sprintf("gm=%.1f%%", *p.GrossMarginPct))
+				}
+				if p.OperatingMarginPct != nil {
+					m = append(m, fmt.Sprintf("om=%.1f%%", *p.OperatingMarginPct))
+				}
+				peerParts = append(peerParts, fmt.Sprintf("%s(%s)", p.Ticker, strings.Join(m, ", ")))
+			}
+			va.peerRowsSummary = strings.Join(peerParts, "; ")
+		}
+	}
+	return va
+}
+
+func parseTopRelatedTickers(output, targetTicker string, maxPeers int) []string {
+	var rel struct {
+		Results []struct {
+			Ticker string `json:"ticker"`
+		} `json:"results"`
+	}
+	if err := json.Unmarshal([]byte(output), &rel); err != nil || len(rel.Results) == 0 {
+		return nil
+	}
+	normTarget := normalizeTicker(targetTicker)
+	seen := make(map[string]struct{})
+	var peers []string
+	for _, item := range rel.Results {
+		nt := normalizeTicker(item.Ticker)
+		if nt == "" || nt == normTarget {
+			continue
+		}
+		if _, ok := seen[nt]; ok {
+			continue
+		}
+		seen[nt] = struct{}{}
+		peers = append(peers, nt)
+		if maxPeers > 0 && len(peers) >= maxPeers {
+			break
+		}
+	}
+	return peers
+}
+
+func firstFloatPtr(ptrs ...*float64) *float64 {
+	for _, p := range ptrs {
+		if p != nil {
+			return p
+		}
+	}
+	return nil
+}
+
+func parseTreasuryYields(output string) (yield3M, yield10Y *float64) {
+	var raw struct {
+		Results []struct {
+			Yield3Month *float64 `json:"yield_3_month"`
+			Yield10Year *float64 `json:"yield_10_year"`
+		} `json:"results"`
+	}
+	if err := json.Unmarshal([]byte(output), &raw); err != nil || len(raw.Results) == 0 {
+		return nil, nil
+	}
+	r := raw.Results[0]
+	if r.Yield3Month != nil && *r.Yield3Month >= 0.05 && *r.Yield3Month <= 25.0 {
+		v := *r.Yield3Month
+		yield3M = &v
+	}
+	if r.Yield10Year != nil && *r.Yield10Year >= 0.05 && *r.Yield10Year <= 25.0 {
+		v := *r.Yield10Year
+		yield10Y = &v
+	}
+	return yield3M, yield10Y
+}
+
+func formatInteractionErrors(errs []ix.Error) string {
+	if len(errs) == 0 {
+		return "none"
+	}
+	parts := make([]string, 0, len(errs))
+	for _, e := range errs {
+		code := ""
+		if e.Code != nil {
+			code = *e.Code
+		}
+		msg := ""
+		if e.Message != nil {
+			msg = *e.Message
+		}
+		if code != "" && msg != "" {
+			parts = append(parts, fmt.Sprintf("%s: %s", code, msg))
+		} else if msg != "" {
+			parts = append(parts, msg)
+		} else if code != "" {
+			parts = append(parts, code)
+		}
+	}
+	if len(parts) == 0 {
+		return "unknown interaction error"
+	}
+	return strings.Join(parts, "; ")
 }
 
 func fetchBenchmarkClose(ctx context.Context, c *rest.Client, ticker string, timeout time.Duration) (string, float64) {

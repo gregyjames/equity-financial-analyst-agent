@@ -26,15 +26,19 @@ type priceBar struct {
 }
 
 type quantRequest struct {
-	ID              string     `json:"id,omitempty"`
-	Action          string     `json:"action"`
-	Ticker          string     `json:"ticker"`
-	LookbackDays    int        `json:"lookback_days,omitempty"`
-	RiskFreeRatePct *float64   `json:"risk_free_rate_pct,omitempty"`
-	Bars            []priceBar `json:"bars,omitempty"`
-	Statement       string     `json:"statement,omitempty"`
-	Timeframe       string     `json:"timeframe,omitempty"`
-	Limit           int        `json:"limit,omitempty"`
+	ID                  string     `json:"id,omitempty"`
+	Action              string     `json:"action"`
+	Ticker              string     `json:"ticker"`
+	LookbackDays        int        `json:"lookback_days,omitempty"`
+	RiskFreeRatePct     *float64   `json:"risk_free_rate_pct,omitempty"`
+	WaccRiskFreeRatePct *float64   `json:"wacc_risk_free_rate_pct,omitempty"`
+	ExtraNetDebt        *float64   `json:"extra_net_debt,omitempty"`
+	GarchVolPct         *float64   `json:"garch_vol_pct,omitempty"`
+	Peers               []string   `json:"peers,omitempty"`
+	Bars                []priceBar `json:"bars,omitempty"`
+	Statement           string     `json:"statement,omitempty"`
+	Timeframe           string     `json:"timeframe,omitempty"`
+	Limit               int        `json:"limit,omitempty"`
 }
 
 type quantServeResponse struct {
@@ -49,28 +53,32 @@ type quantBundleResult struct {
 	Volatility json.RawMessage `json:"volatility"`
 	Financials json.RawMessage `json:"financials"`
 	Ratios     json.RawMessage `json:"ratios"`
+	Valuation  json.RawMessage `json:"valuation,omitempty"`
+	OptionsIV  json.RawMessage `json:"options_iv,omitempty"`
 }
 
 // runQuantBundle executes a single batched "full_quant_bundle" RPC to fetch
-// volatility_quant, financials (statement="all"), and ratios in one round-trip.
-func runQuantBundle(ctx context.Context, ticker string, lookbackDays int, timeframe string, limit int, riskFreeRatePct *float64) (volOut, finOut, ratiosOut string, err error) {
+// volatility_quant, financials (statement="all"), ratios, valuation, and options_iv in one round-trip.
+func runQuantBundle(ctx context.Context, ticker string, lookbackDays int, timeframe string, limit int, riskFreeRatePct, waccRiskFreeRatePct *float64, peers []string) (quantBundleResult, error) {
 	raw, err := runQuantPython(ctx, quantRequest{
-		Action:          "full_quant_bundle",
-		Ticker:          ticker,
-		LookbackDays:    lookbackDays,
-		Statement:       "all",
-		Timeframe:       timeframe,
-		Limit:           limit,
-		RiskFreeRatePct: riskFreeRatePct,
+		Action:              "full_quant_bundle",
+		Ticker:              ticker,
+		LookbackDays:        lookbackDays,
+		Statement:           "all",
+		Timeframe:           timeframe,
+		Limit:               limit,
+		RiskFreeRatePct:     riskFreeRatePct,
+		WaccRiskFreeRatePct: waccRiskFreeRatePct,
+		Peers:               peers,
 	})
 	if err != nil {
-		return "", "", "", err
+		return quantBundleResult{}, err
 	}
 	var bundle quantBundleResult
 	if err := json.Unmarshal([]byte(raw), &bundle); err != nil {
-		return "", "", "", fmt.Errorf("parse full_quant_bundle response: %w", err)
+		return quantBundleResult{}, fmt.Errorf("parse full_quant_bundle response: %w", err)
 	}
-	return string(bundle.Volatility), string(bundle.Financials), string(bundle.Ratios), nil
+	return bundle, nil
 }
 
 // findQuantPython locates the Python interpreter for quant/engine.py,

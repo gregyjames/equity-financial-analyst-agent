@@ -354,6 +354,55 @@ func toolDeclarations() []ix.Tool {
 			},
 		}),
 		ix.NewTool(ix.Function{
+			Name:             genai.Ptr("get_valuation_analysis"),
+			ShortDescription: genai.Ptr("WACC, Bear/Base/Bull DCF matrix, Reverse-DCF implied FCF CAGR, and peer multiples."),
+			DeferLoading:     genai.Ptr(true),
+			Description:      genai.Ptr("Compute institutional valuation analysis for a stock ticker: CAPM WACC, 5-year Bear/Base/Bull DCF sensitivity matrix, Reverse-DCF implied 5-year FCF CAGR (via Brent root-finding), and relative peer valuation multiples vs peer medians."),
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"ticker": map[string]any{
+						"type":        "string",
+						"description": "Stock ticker symbol (e.g. AAPL).",
+					},
+					"peers": map[string]any{
+						"type":        "array",
+						"items":       map[string]any{"type": "string"},
+						"description": "Optional peer/competitor ticker symbols (up to 5, e.g. [\"MSFT\", \"GOOGL\"]) for relative valuation multiples.",
+					},
+					"risk_free_rate_pct": map[string]any{
+						"type":        "number",
+						"description": "Optional annualized risk-free rate in % for CAPM WACC (e.g. 4.25). Defaults to live 10-Year Treasury yield (^TNX).",
+					},
+					"extra_net_debt": map[string]any{
+						"type":        "number",
+						"description": "Optional pro-forma incremental net debt in USD (e.g. 2300000000 for a $2.3B cash/debt acquisition disclosed in 8-K/news) to include in DCF and Reverse-DCF enterprise-to-equity bridge.",
+					},
+				},
+				"required": []string{"ticker"},
+			},
+		}),
+		ix.NewTool(ix.Function{
+			Name:             genai.Ptr("get_options_iv"),
+			ShortDescription: genai.Ptr("Options chain ATM implied volatility, IV/GARCH ratio, put/call skew, and implied move."),
+			DeferLoading:     genai.Ptr(true),
+			Description:      genai.Ptr("Analyze the ~30-DTE options chain for a stock ticker: ATM Call/Put/Mid Implied Volatility (IV %), IV-to-GARCH ratio and regime (cheap_options / fair / rich_options), OTM Put/Call skew %, ATM straddle implied move ±%, and Put/Call open interest ratio."),
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"ticker": map[string]any{
+						"type":        "string",
+						"description": "Stock ticker symbol (e.g. AAPL).",
+					},
+					"garch_vol_pct": map[string]any{
+						"type":        "number",
+						"description": "Optional annualized GARCH(1,1) volatility in % to compute IV-to-GARCH ratio and options richness regime.",
+					},
+				},
+				"required": []string{"ticker"},
+			},
+		}),
+		ix.NewTool(ix.Function{
 			Name:             genai.Ptr("get_macro_context"),
 			ShortDescription: genai.Ptr("U.S. Treasury yield curve (1M-30Y) or Federal Reserve inflation data."),
 			DeferLoading:     genai.Ptr(true),
@@ -807,6 +856,45 @@ func executeToolWithMemory(ctx context.Context, c *rest.Client, store *MemorySto
 		lookback := intArg(args, "lookback_days", 365, 30, 1095)
 		rfPtr := optFloatArg(args, "risk_free_rate_pct", 0.0, 25.0)
 		return runPriceVolatilityAnalysis(ctx, ticker, lookback, rfPtr)
+
+	case "get_valuation_analysis":
+		ticker := normalizeTicker(strArg(args, "ticker"))
+		if ticker == "" {
+			return jsonError("missing required parameter: ticker")
+		}
+		peers := strSliceArg(args, "peers")
+		for i, p := range peers {
+			peers[i] = normalizeTicker(p)
+		}
+		rfPtr := optFloatArg(args, "risk_free_rate_pct", 0.0, 25.0)
+		extraDebtPtr := optFloatArg(args, "extra_net_debt", -1e13, 1e13)
+		out, err := runQuantPython(ctx, quantRequest{
+			Action:          "valuation",
+			Ticker:          ticker,
+			Peers:           peers,
+			RiskFreeRatePct: rfPtr,
+			ExtraNetDebt:    extraDebtPtr,
+		})
+		if err != nil {
+			return jsonError(fmt.Sprintf("%v (ensure quant/.venv is set up per README)", err))
+		}
+		return out
+
+	case "get_options_iv":
+		ticker := normalizeTicker(strArg(args, "ticker"))
+		if ticker == "" {
+			return jsonError("missing required parameter: ticker")
+		}
+		garchPtr := optFloatArg(args, "garch_vol_pct", 0.0, 500.0)
+		out, err := runQuantPython(ctx, quantRequest{
+			Action:      "options_iv",
+			Ticker:      ticker,
+			GarchVolPct: garchPtr,
+		})
+		if err != nil {
+			return jsonError(fmt.Sprintf("%v (ensure quant/.venv is set up per README)", err))
+		}
+		return out
 
 	case "get_short_interest":
 		if c == nil {

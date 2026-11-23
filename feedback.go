@@ -37,13 +37,21 @@ type RubricResult struct {
 // EvidenceLedger holds tool-grounded numeric anchors and concise tool summaries
 // collected during the agent's research loop for verification during critique.
 type EvidenceLedger struct {
-	LatestPrice      float64  `json:"latest_price,omitempty"`
-	AnnualizedVolPct float64  `json:"annualized_vol_pct,omitempty"`
-	MarketCap        float64  `json:"market_cap,omitempty"`
-	BenchmarkTicker  string   `json:"benchmark_ticker,omitempty"`
-	BenchmarkPrice   float64  `json:"benchmark_price,omitempty"`
-	RelatedTickers   []string `json:"related_tickers,omitempty"`
-	Entries          []string `json:"entries,omitempty"`
+	LatestPrice              float64  `json:"latest_price,omitempty"`
+	AnnualizedVolPct         float64  `json:"annualized_vol_pct,omitempty"`
+	MarketCap                float64  `json:"market_cap,omitempty"`
+	BenchmarkTicker          string   `json:"benchmark_ticker,omitempty"`
+	BenchmarkPrice           float64  `json:"benchmark_price,omitempty"`
+	WACCPct                  *float64 `json:"wacc_pct,omitempty"`
+	ReverseDCFImpliedCAGRPct *float64 `json:"reverse_dcf_implied_cagr_pct,omitempty"`
+	DCFBaseValue             *float64 `json:"dcf_base_value,omitempty"`
+	ATMIVPct                 *float64 `json:"atm_iv_pct,omitempty"`
+	IVToGarchRatio           *float64 `json:"iv_to_garch_ratio,omitempty"`
+	IVRegime                 string   `json:"iv_regime,omitempty"`
+	ImpliedMovePct           *float64 `json:"implied_move_pct,omitempty"`
+	PutCallSkewPct           *float64 `json:"put_call_skew_pct,omitempty"`
+	RelatedTickers           []string `json:"related_tickers,omitempty"`
+	Entries                  []string `json:"entries,omitempty"`
 }
 
 // CritiqueResult holds the LLM Reflexion critique and distilled procedural lessons.
@@ -512,6 +520,24 @@ func buildCritiquePromptWithEvidence(ticker, draftReport string, rubric RubricRe
 		if ledger.MarketCap > 0 {
 			fmt.Fprintf(&sb, "- Market Cap: $%.0f\n", ledger.MarketCap)
 		}
+		if ledger.WACCPct != nil {
+			fmt.Fprintf(&sb, "- WACC: %.2f%%\n", *ledger.WACCPct)
+		}
+		if ledger.DCFBaseValue != nil {
+			fmt.Fprintf(&sb, "- DCF Base Value: $%.2f\n", *ledger.DCFBaseValue)
+		}
+		if ledger.ReverseDCFImpliedCAGRPct != nil {
+			fmt.Fprintf(&sb, "- Reverse-DCF Implied 5Y FCF CAGR: %.2f%%\n", *ledger.ReverseDCFImpliedCAGRPct)
+		}
+		if ledger.ATMIVPct != nil {
+			fmt.Fprintf(&sb, "- Options ATM IV: %.2f%% (IV/GARCH: %v, Regime: %s, Skew: %v%%, Implied Move: ±%v%%)\n",
+				*ledger.ATMIVPct,
+				formatOptFloat(ledger.IVToGarchRatio),
+				ledger.IVRegime,
+				formatOptFloat(ledger.PutCallSkewPct),
+				formatOptFloat(ledger.ImpliedMovePct),
+			)
+		}
 		for _, entry := range ledger.Entries {
 			fmt.Fprintf(&sb, "- %s\n", entry)
 		}
@@ -771,6 +797,13 @@ func parseDollarFloat(s string) float64 {
 		return 0
 	}
 	return v
+}
+
+func formatOptFloat(v *float64) string {
+	if v == nil {
+		return "n/a"
+	}
+	return fmt.Sprintf("%.2f", *v)
 }
 
 func capitalizeWord(s string) string {
