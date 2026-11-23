@@ -272,7 +272,7 @@ func TestEvidenceCollector_CapturesPriceVolMarketCapAndIgnoresPeers(t *testing.T
 	for _, entry := range snap.Entries {
 		if strings.Contains(entry, "get_options_iv(NBIS)") &&
 			strings.Contains(entry, "strat=cash_secured_put_or_wide_collar") &&
-			strings.Contains(entry, "collar=$120.00P/$150.00C exp=2026-12-18 ($3.40 - $3.30 = $0.10 mid_to_mid)") {
+			strings.Contains(entry, "collar=$120.00P/$150.00C exp=2026-12-18 (mid_to_mid: $3.40 mid - $3.30 mid = $0.10)") {
 			foundCollar = true
 		}
 		if strings.Contains(entry, "get_valuation_analysis(NBIS)") &&
@@ -1151,12 +1151,20 @@ func TestEvidenceCollector_GOOGLDistortionsCapexWideCollarAndBetaLabels(t *testi
 		"normalized_capex_dcf_base": 189.60,
 		"two_stage_capex_dcf_base": 189.60,
 		"two_stage_capex_assumptions": "Y1-2 elevated Capex tapering to 18% by Y5",
+		"last_q_capex": 51360000000.0,
+		"qoq_capex_growth_pct": 14.3,
+		"quarterly_non_op_gaps": [
+			{"period": "Q3", "operating_income": 32000000000.0, "pretax_income": 23300000000.0, "non_op_gap": -8700000000.0},
+			{"period": "Q2", "operating_income": 30000000000.0, "pretax_income": 128000000000.0, "non_op_gap": 98000000000.0}
+		],
 		"liquidity_composition_warning": true,
 		"cash_and_equivalents": 24000000000.0,
 		"short_term_investments": 76000000000.0,
 		"st_investments_pct_of_cash": 76.0,
 		"pure_cash_net_debt": 5000000000.0,
 		"ttm_stock_issuance": 62000000000.0,
+		"ttm_common_issuance": 42900000000.0,
+		"ttm_preferred_issuance": 19100000000.0,
 		"ttm_stock_repurchase": 12000000000.0,
 		"net_equity_issuance": 50000000000.0,
 		"ttm_debt_issuance": 15000000000.0,
@@ -1183,8 +1191,8 @@ func TestEvidenceCollector_GOOGLDistortionsCapexWideCollarAndBetaLabels(t *testi
 		"put_call_skew_pct": 2.40,
 		"skew_direction": "put_skewed",
 		"implied_move_pct": 4.80,
-		"suggested_collar": {"expiry": "2026-12-18", "put_strike": 160.00, "call_strike": 190.00, "put_price_used": 6.03, "call_price_used": 5.63, "pricing_basis": "mid_to_mid", "net_cost": 0.40},
-		"suggested_wide_collar": {"expiry": "2026-12-18", "put_strike": 160.00, "call_strike": 205.00, "put_price_used": 6.03, "call_price_used": 2.40, "pricing_basis": "mid_to_mid", "net_cost": 3.63, "upside_cap_pct": 16.81}
+		"suggested_collar": {"expiry": "2026-12-18", "put_strike": 160.00, "call_strike": 190.00, "put_price_used": 6.03, "call_price_used": 5.63, "put_ask": 6.20, "call_bid": 5.50, "pricing_basis": "mid_to_mid", "net_cost": 0.40, "natural_net_cost": 0.70},
+		"suggested_wide_collar": {"expiry": "2026-12-18", "put_strike": 160.00, "call_strike": 205.00, "put_price_used": 6.03, "call_price_used": 2.40, "put_ask": 6.20, "call_bid": 2.30, "pricing_basis": "mid_to_mid", "net_cost": 3.63, "natural_net_cost": 3.90, "upside_cap_pct": 16.81}
 	}`)
 
 	snap := ec.snapshot()
@@ -1199,8 +1207,10 @@ func TestEvidenceCollector_GOOGLDistortionsCapexWideCollarAndBetaLabels(t *testi
 		"rf_10y_treasury=4.45%",
 		"earnings_distortion=TRUE (GAAP TTM net income exceeds 125% of operating income due to non-operating gains)",
 		"capex_cycle=TRUE (capex/rev=18.75%, two_stage_capex_dcf_base=$189.60; Y1-2 elevated Capex tapering to 18% by Y5)",
+		"last_q_capex=$51.36B (+14.3% QoQ)",
+		"non_op_swings: Q3:-$8.70B, Q2:+$98.00B",
 		"liquidity_split: cash_equiv=$24.00B vs st_inv=$76.00B (76.00% of cash); pure_cash_net_debt=$5.00B",
-		"equity_issuance: issued=$62.00B, repurchased=$12.00B, net_dilution=$50.00B, debt_issued=$15.00B [ACTIVE_DILUTION]",
+		"equity_issuance: issued=$62.00B (common=$42.90B, pref=$19.10B), repurchased=$12.00B, net_dilution=$50.00B, debt_issued=$15.00B [ACTIVE_DILUTION]",
 		"peer_rows: META(ev_ebitda=16.40x, fwd_pe=22.10, pe=25.30, gm=81.2%, om=41.5%); MSFT(ev_ebitda=20.00x, fwd_pe=26.90, pe=31.00, gm=69.5%, om=44.6%)",
 	} {
 		if !strings.Contains(snap.Entries[1], want) {
@@ -1209,8 +1219,8 @@ func TestEvidenceCollector_GOOGLDistortionsCapexWideCollarAndBetaLabels(t *testi
 	}
 	for _, want := range []string{
 		"prefer_wide_collar=true",
-		"collar=$160.00P/$190.00C exp=2026-12-18 ($6.03 - $5.63 = $0.40 mid_to_mid)",
-		"wide_collar=$160.00P/$205.00C ($6.03 - $2.40 = $3.63 mid_to_mid) cap=+16.81%",
+		"collar=$160.00P/$190.00C exp=2026-12-18 (mid_to_mid: $6.03 mid - $5.63 mid = $0.40) [natural: $6.20 ask - $5.50 bid = $0.70]",
+		"wide_collar=$160.00P/$205.00C (mid_to_mid: $6.03 mid - $2.40 mid = $3.63) cap=+16.81% [natural: $6.20 ask - $2.30 bid = $3.90]",
 	} {
 		if !strings.Contains(snap.Entries[2], want) {
 			t.Errorf("expected %q in options entry, got: %s", want, snap.Entries[2])

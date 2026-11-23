@@ -392,6 +392,18 @@ def _sum_ttm_row(df: pd.DataFrame | None, row_names: list[str], max_quarters: in
     return None
 
 
+def _sum_q_cols(df: pd.DataFrame, row_names: list[str], q_cols: list[Any]) -> float | None:
+    for name in row_names:
+        if name not in df.index:
+            continue
+        series = pd.to_numeric(df.loc[name, q_cols], errors="coerce").dropna()
+        if len(series) > 0:
+            vals = [float(v) for v in series.tolist() if math.isfinite(float(v))]
+            if vals:
+                return float(sum(vals))
+    return None
+
+
 def compute_ttm_fcf_from_cashflow(cf_df: pd.DataFrame | None) -> dict[str, float | None]:
     """Compute GAAP TTM FCF (OCF - |CapEx|) and SBC-adjusted FCF using per-row 4Q non-NaN slicing."""
     if cf_df is None or cf_df.empty:
@@ -401,6 +413,10 @@ def compute_ttm_fcf_from_cashflow(cf_df: pd.DataFrame | None) -> dict[str, float
             "ttm_sbc": None,
             "ttm_operating_cashflow": None,
             "ttm_capex": None,
+            "last_q_capex": None,
+            "qoq_capex_growth_pct": None,
+            "ttm_common_issuance": None,
+            "ttm_preferred_issuance": None,
             "ttm_stock_issuance": None,
             "ttm_stock_repurchase": None,
             "ttm_debt_issuance": None,
@@ -417,20 +433,37 @@ def compute_ttm_fcf_from_cashflow(cf_df: pd.DataFrame | None) -> dict[str, float
     ttm_sbc = abs(raw_sbc) if raw_sbc is not None else None
     sbc_adj = (gaap_fcf - ttm_sbc) if (gaap_fcf is not None and ttm_sbc is not None) else None
 
-    stock_issuance = _sum_ttm_row(cf_df, ["Issuance Of Capital Stock"])
-    if stock_issuance is None:
-        comm_iss = _sum_ttm_row(cf_df, ["Common Stock Issuance"])
-        pref_iss = _sum_ttm_row(cf_df, ["Preferred Stock Issuance"])
-        if comm_iss is not None or pref_iss is not None:
-            stock_issuance = (comm_iss or 0.0) + (pref_iss or 0.0)
-        else:
-            net_comm = _sum_ttm_row(cf_df, ["Net Common Stock Issuance"])
-            if net_comm is not None:
-                stock_issuance = max(0.0, net_comm)
+    q_cols = sorted(list(cf_df.columns), key=lambda c: str(c), reverse=True)[:4]
+    last_q_capex: float | None = None
+    qoq_capex_growth_pct: float | None = None
+    for cname in ("Capital Expenditure", "Purchase Of PPE"):
+        if cname in cf_df.index:
+            c_series = pd.to_numeric(cf_df.loc[cname, q_cols], errors="coerce").dropna()
+            c_vals = [abs(float(v)) for v in c_series.tolist() if math.isfinite(float(v))]
+            if c_vals:
+                last_q_capex = c_vals[0]
+                if len(c_vals) >= 2 and c_vals[1] > 0.0:
+                    qoq_capex_growth_pct = round_opt((c_vals[0] - c_vals[1]) / c_vals[1] * 100.0, 2)
+                break
 
-    raw_repurch = _sum_ttm_row(cf_df, ["Repurchase Of Capital Stock"])
+    ttm_common_issuance = _sum_q_cols(cf_df, ["Common Stock Issuance", "Proceeds From Issuance Of Common Stock"], q_cols)
+    ttm_preferred_issuance = _sum_q_cols(cf_df, ["Preferred Stock Issuance", "Issuance Of Preferred Stock"], q_cols)
+    ttm_capital_stock_issuance = _sum_q_cols(cf_df, ["Issuance Of Capital Stock"], q_cols)
+
+    if (
+        ttm_common_issuance is not None
+        or ttm_preferred_issuance is not None
+        or ttm_capital_stock_issuance is not None
+    ):
+        combined_cp = (ttm_common_issuance or 0.0) + (ttm_preferred_issuance or 0.0)
+        stock_issuance: float | None = max(ttm_capital_stock_issuance or 0.0, combined_cp)
+    else:
+        net_comm = _sum_q_cols(cf_df, ["Net Common Stock Issuance"], q_cols)
+        stock_issuance = max(0.0, net_comm) if net_comm is not None else None
+
+    raw_repurch = _sum_q_cols(cf_df, ["Repurchase Of Capital Stock"], q_cols)
     stock_repurchase = abs(raw_repurch) if raw_repurch is not None else None
-    debt_issuance = _sum_ttm_row(cf_df, ["Issuance Of Debt", "Long Term Debt Issuance"])
+    debt_issuance = _sum_q_cols(cf_df, ["Issuance Of Debt", "Long Term Debt Issuance"], q_cols)
 
     return {
         "gaap_ttm_fcf": gaap_fcf,
@@ -438,10 +471,42 @@ def compute_ttm_fcf_from_cashflow(cf_df: pd.DataFrame | None) -> dict[str, float
         "ttm_sbc": ttm_sbc,
         "ttm_operating_cashflow": ocf,
         "ttm_capex": abs(capex) if capex is not None else None,
+        "last_q_capex": last_q_capex,
+        "qoq_capex_growth_pct": qoq_capex_growth_pct,
+        "ttm_common_issuance": ttm_common_issuance,
+        "ttm_preferred_issuance": ttm_preferred_issuance,
         "ttm_stock_issuance": stock_issuance,
         "ttm_stock_repurchase": stock_repurchase,
         "ttm_debt_issuance": debt_issuance,
     }
+
+
+def extract_quarterly_non_op_gaps(inc_df: pd.DataFrame | None, fx_rate: float = 1.0) -> list[dict[str, Any]]:
+    """Return quarters where |pretax_income - operating_income| > 15% of |operating_income|."""
+    if inc_df is None or inc_df.empty:
+        return []
+    q_cols = sorted(list(inc_df.columns), key=lambda c: str(c), reverse=True)[:4]
+    op_name = next((n for n in ("Operating Income", "EBIT") if n in inc_df.index), None)
+    pretax_name = "Pretax Income" if "Pretax Income" in inc_df.index else None
+    if not op_name or not pretax_name:
+        return []
+    out: list[dict[str, Any]] = []
+    for col in q_cols:
+        op_raw = pd.to_numeric(inc_df.loc[op_name, col], errors="coerce")
+        pt_raw = pd.to_numeric(inc_df.loc[pretax_name, col], errors="coerce")
+        if pd.notna(op_raw) and pd.notna(pt_raw):
+            op_v = float(op_raw) * fx_rate
+            pt_v = float(pt_raw) * fx_rate
+            if math.isfinite(op_v) and math.isfinite(pt_v):
+                gap = pt_v - op_v
+                if abs(gap) > 0.15 * abs(op_v):
+                    out.append({
+                        "period": str(col)[:10],
+                        "operating_income": round_opt(op_v, 0),
+                        "pretax_income": round_opt(pt_v, 0),
+                        "non_op_gap": round_opt(gap, 0),
+                    })
+    return out
 
 
 def compute_ttm_margins_from_income(inc_df: pd.DataFrame | None) -> dict[str, float | None]:
@@ -868,7 +933,9 @@ def compute_valuation(
         else None
     )
 
-    inc_margins = compute_ttm_margins_from_income(getattr(t_obj, "quarterly_income_stmt", None))
+    q_inc_df = getattr(t_obj, "quarterly_income_stmt", None)
+    inc_margins = compute_ttm_margins_from_income(q_inc_df)
+    quarterly_non_op_gaps = extract_quarterly_non_op_gaps(q_inc_df, fx_rate=fx_rate)
     for k in (
         "gaap_ttm_revenue",
         "gaap_ttm_gross_profit",
@@ -887,15 +954,22 @@ def compute_valuation(
         "ttm_sbc",
         "ttm_operating_cashflow",
         "ttm_capex",
+        "last_q_capex",
+        "ttm_common_issuance",
+        "ttm_preferred_issuance",
         "ttm_stock_issuance",
         "ttm_stock_repurchase",
         "ttm_debt_issuance",
     ):
         cf_ttm[k] = _scale(cf_ttm[k])
 
+    ttm_common_issuance = cf_ttm.get("ttm_common_issuance")
+    ttm_preferred_issuance = cf_ttm.get("ttm_preferred_issuance")
     ttm_stock_issuance = cf_ttm.get("ttm_stock_issuance")
     ttm_stock_repurchase = cf_ttm.get("ttm_stock_repurchase")
     ttm_debt_issuance = cf_ttm.get("ttm_debt_issuance")
+    last_q_capex = cf_ttm.get("last_q_capex")
+    qoq_capex_growth_pct = cf_ttm.get("qoq_capex_growth_pct")
     net_equity_issuance: float | None = None
     if ttm_stock_issuance is not None or ttm_stock_repurchase is not None:
         net_equity_issuance = round((ttm_stock_issuance or 0.0) - (ttm_stock_repurchase or 0.0), 2)
@@ -1173,11 +1247,16 @@ def compute_valuation(
         "fcff_ttm": round_opt(fcff_ttm, 0),
         "sbc_adjusted_fcf": round_opt(cf_ttm["sbc_adjusted_fcf"], 0),
         "ttm_sbc": round_opt(cf_ttm["ttm_sbc"], 0),
+        "ttm_common_issuance": round_opt(ttm_common_issuance, 0),
+        "ttm_preferred_issuance": round_opt(ttm_preferred_issuance, 0),
         "ttm_stock_issuance": round_opt(ttm_stock_issuance, 0),
         "ttm_stock_repurchase": round_opt(ttm_stock_repurchase, 0),
         "net_equity_issuance": round_opt(net_equity_issuance, 0),
         "ttm_debt_issuance": round_opt(ttm_debt_issuance, 0),
         "active_equity_dilution_flag": active_equity_dilution_flag,
+        "last_q_capex": round_opt(last_q_capex, 0),
+        "qoq_capex_growth_pct": qoq_capex_growth_pct,
+        "quarterly_non_op_gaps": quarterly_non_op_gaps if quarterly_non_op_gaps else None,
         "ttm_interest_expense": round_opt(ttm_interest, 0),
         "yf_info_fcf": round_opt(yf_info_fcf, 0),
         "p_fcf_gaap": round_opt(p_fcf_gaap, 2),

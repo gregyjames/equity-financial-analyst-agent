@@ -1487,6 +1487,95 @@ def test_googl_r3_active_dilution_coupled_two_stage_dcf_and_peer_forward_pe(monk
     assert pm["aligned_peer_medians"]["forward_pe"] == 27.0
 
 
+def test_googl_r4_common_plus_preferred_issuance_capex_floor_two_sided_non_op_and_wide_collar_mid(monkeypatch):
+    import pandas as pd
+    import valuation
+    from options import analyze_option_chain_df
+
+    # 1. Common Stock Issuance + Preferred Stock Issuance across 3 quarters vs Issuance Of Capital Stock in only 1 quarter,
+    #    plus accelerating Capex (last_q_capex=50B, prev=40B -> +25% QoQ) and two-sided non-op swings (Q3 -8B, Q2 +30B).
+    class _FakeGOOGLR4:
+        quarterly_income_stmt = pd.DataFrame(
+            {
+                "2026-09-30": [100e9, 30e9, 22e9, 18e9],   # gap = -8B (-26.7% of OpInc)
+                "2026-06-30": [100e9, 30e9, 60e9, 50e9],   # gap = +30B (+100% of OpInc)
+                "2026-03-31": [100e9, 30e9, 31e9, 25e9],   # gap = +1B (< 15%, omitted)
+                "2025-12-31": [100e9, 30e9, 30e9, 24e9],   # gap = 0
+            },
+            index=["Total Revenue", "Operating Income", "Pretax Income", "Net Income"],
+        )
+        quarterly_cashflow = pd.DataFrame(
+            {
+                "2026-09-30": [45e9, -50e9, 12.37e9, 12.37e9, 0.0, -2e9],
+                "2026-06-30": [42e9, -40e9, float("nan"), 15.0e9, 19.1e9, -2e9],
+                "2026-03-31": [40e9, -35e9, float("nan"), 15.53e9, 0.0, -2e9],
+                "2025-12-31": [38e9, -30e9, float("nan"), 0.0, 0.0, -2e9],
+            },
+            index=[
+                "Operating Cash Flow",
+                "Capital Expenditure",
+                "Issuance Of Capital Stock",
+                "Common Stock Issuance",
+                "Preferred Stock Issuance",
+                "Repurchase Of Capital Stock",
+            ],
+        )
+        quarterly_balance_sheet = pd.DataFrame(
+            {"2026-09-30": [40e9, 100e9]},
+            index=["Total Debt", "Cash And Cash Equivalents"],
+        )
+        info = {
+            "shortName": "Alphabet Inc.",
+            "sector": "Communication Services",
+            "currentPrice": 200.0,
+            "marketCap": 2400e9,
+            "totalDebt": 40e9,
+            "totalCash": 100e9,
+            "sharesOutstanding": 12e9,
+            "beta": 1.05,
+        }
+
+    monkeypatch.setattr(valuation, "get_yf_ticker", lambda _s: _FakeGOOGLR4())
+    res = valuation.compute_valuation("GOOGL_R4", peers=[], risk_free_rate_pct=4.5)
+
+    # Common (42.90B) + Preferred (19.10B) = 62.00B > 12.37B 1-quarter Issuance Of Capital Stock
+    assert res["ttm_common_issuance"] == 42.9e9
+    assert res["ttm_preferred_issuance"] == 19.1e9
+    assert res["ttm_stock_issuance"] == 62.0e9
+    assert res["net_equity_issuance"] == 54.0e9
+    assert res["active_equity_dilution_flag"] is True
+
+    # Capex run-rate floor
+    assert res["last_q_capex"] == 50e9
+    assert res["qoq_capex_growth_pct"] == 25.0
+
+    # Two-sided quarterly non-op swings (Q3 negative + Q2 positive)
+    gaps = res["quarterly_non_op_gaps"]
+    assert len(gaps) == 2
+    assert gaps[0]["period"] == "2026-09-30" and gaps[0]["non_op_gap"] == -8e9
+    assert gaps[1]["period"] == "2026-06-30" and gaps[1]["non_op_gap"] == 30e9
+
+    # 2. Wide collar strictly uses call_mid (NOT call_bid) for call_price_used and mid_to_mid net_cost
+    calls = pd.DataFrame([
+        {"strike": 100.0, "impliedVolatility": 0.30, "bid": 3.80, "ask": 4.20, "openInterest": 500},
+        {"strike": 106.0, "impliedVolatility": 0.31, "bid": 2.30, "ask": 2.50, "openInterest": 400},  # mid = 2.40
+        {"strike": 115.0, "impliedVolatility": 0.32, "bid": 1.10, "ask": 1.30, "openInterest": 300},  # mid = 1.20 != bid 1.10
+    ])
+    puts = pd.DataFrame([
+        {"strike": 90.0, "impliedVolatility": 0.33, "bid": 5.95, "ask": 6.11, "openInterest": 400},  # mid = 6.03
+        {"strike": 100.0, "impliedVolatility": 0.30, "bid": 3.50, "ask": 3.90, "openInterest": 500},
+    ])
+    opt = analyze_option_chain_df(calls, puts, spot=100.0, expiry="2026-12-18", dte=28, garch_vol_pct=30.0)
+    swc = opt["suggested_wide_collar"]
+    assert swc["put_mid"] == 6.03
+    assert swc["call_mid"] == 1.20
+    assert swc["call_bid"] == 1.10
+    assert swc["call_price_used"] == 1.20
+    assert swc["pricing_basis"] == "mid_to_mid"
+    assert swc["net_cost"] == round(6.03 - 1.20, 2)
+    assert swc["natural_net_cost"] == round(6.11 - 1.10, 2)
+
+
 def test_serve_ndjson_persistent_worker_and_error_recovery():
     bars, _ = _make_synthetic_bars(60)
     proc = subprocess.Popen(

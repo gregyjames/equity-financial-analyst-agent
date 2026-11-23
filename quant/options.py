@@ -191,7 +191,8 @@ def analyze_option_chain_df(
                 raw_bid = wide_row.get("bid")
                 w_bid = float(raw_bid) if (raw_bid is not None and math.isfinite(float(raw_bid)) and float(raw_bid) > 0.0) else None
                 w_mid = _mid_price(wide_row)
-                w_call_used = round_opt(w_mid if w_mid is not None else w_bid, 2)
+                w_call_mid = round_opt(w_mid, 2)
+                w_call_used = w_call_mid if w_call_mid is not None else round_opt(w_bid, 2)
                 p_used = suggested_collar.get("put_price_used") or suggested_collar.get("put_mid")
                 w_net_cost = round(float(p_used) - float(w_call_used), 2) if (p_used is not None and w_call_used is not None) else None
                 w_put_ask = suggested_collar.get("put_ask")
@@ -205,6 +206,7 @@ def analyze_option_chain_df(
                     "put_price_used": p_used,
                     "wide_call_strike": round_opt(w_strike, 2),
                     "wide_call_bid": round_opt(w_bid if w_bid is not None else w_mid, 2),
+                    "call_mid": w_call_mid,
                     "call_price_used": w_call_used,
                     "pricing_basis": "mid_to_mid" if w_net_cost is not None else None,
                     "net_cost": w_net_cost,
