@@ -480,8 +480,8 @@ func prefetchEarningsGuidanceBrief(ctx context.Context, client *genai.Client, ro
 	return brief
 }
 
-func prefetchEarningsGuidanceBriefWithErr(ctx context.Context, client *genai.Client, router *ModelRouter, ticker string) (string, error) {
-	if client == nil || strings.TrimSpace(ticker) == "" {
+func runGroundedSearchBrief(ctx context.Context, client *genai.Client, router *ModelRouter, systemInstruction, prompt string) (string, error) {
+	if client == nil {
 		return "", nil
 	}
 	fastModel := "gemini-2.5-flash"
@@ -489,16 +489,8 @@ func prefetchEarningsGuidanceBriefWithErr(ctx context.Context, client *genai.Cli
 		fastModel = router.For(TierFast)
 	}
 
-	briefCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	briefCtx, cancel := context.WithTimeout(ctx, 75*time.Second)
 	defer cancel()
-
-	systemInstruction := "You are a senior institutional equity research analyst. Your job is to search Google and return a concise, factual, grounded financial brief covering recent earnings guidance, segment performance, capital offerings, and supply chain context."
-	prompt := fmt.Sprintf(`Search and provide a concise, factual institutional equity research brief for %s covering strictly:
-1. Live CFO Guidance & Margin Headwinds: Latest quarterly earnings call / release management guidance for full-year and next-year Capex, revenue, margin outlook, and any near-term segment margin headwinds (e.g. third-party lease/depreciation drag).
-2. Verbatim Latest-Quarter Segment Table: List ALL operating segments PLUS Corporate / Alphabet-level Unallocated operating loss, with exact dollar revenue, YoY growth %%, segment operating income, operating margin %%, and RPO/backlog — explicitly verifying that sum(segment operating income) + unallocated == consolidated operating income.
-3. Capital Structure & Realized Equity/Preferred Offerings (MANDATORY DEDICATED SEARCH — NO DOUBLE-COUNTING): Run a dedicated search for ALL realized equity and preferred stock offerings over the last 12 months (including prior-quarter follow-on/secondary offerings and private placements, not just the latest quarter!). Strictly separate: (a) Announced Multi-Tranche Package Total (label clearly as package headline ONLY — do NOT sum with tranches), (b) Every Realized Closed Non-ATM Common Stock Offering (public follow-on + private placements, with exact dates and dollar amounts), (c) Realized ATM Sales to Date vs. Remaining Unsold ATM Authorization (never count unsold ATM as dilution), (d) Realized Preferred/Mandatory-Convertible Stock Offerings (with exact dates and dollar amounts), and (e) Major YTD debt issuances.
-4. Any recent major supply-chain/analyst reports — explicitly distinguishing single-vendor order shifts from company-wide total Capex cuts.
-State verified numbers and dates directly without introductory fluff.`, ticker)
 
 	input := ix.NewInteractionsInput(prompt)
 	tools := []ix.Tool{
@@ -513,7 +505,7 @@ State verified numbers and dates directly without introductory fluff.`, ticker)
 			Tools:             tools,
 			GenerationConfig: &ix.GenerationConfig{
 				ThinkingLevel:   ix.ThinkingLevel("low").ToPointer(),
-				MaxOutputTokens: genai.Ptr(3072),
+				MaxOutputTokens: genai.Ptr(2048),
 			},
 		}),
 	})
@@ -533,6 +525,34 @@ State verified numbers and dates directly without introductory fluff.`, ticker)
 		return "", fmt.Errorf("empty text output (status=%v, errors=%s)", inter.Status, formatInteractionErrors(inter.Errors))
 	}
 	return strings.TrimSpace(*text), nil
+}
+
+func prefetchEarningsGuidanceBriefWithErr(ctx context.Context, client *genai.Client, router *ModelRouter, ticker string) (string, error) {
+	if client == nil || strings.TrimSpace(ticker) == "" {
+		return "", nil
+	}
+	systemInstruction := "You are a senior institutional equity research analyst. Search Google and return a concise, factual, grounded brief covering live management guidance, latest-quarter segment results, and supply-chain context."
+	prompt := fmt.Sprintf(`Search and provide a concise, factual brief for %s covering strictly:
+1. Live CFO Guidance & Margin Headwinds: Latest quarterly earnings call / release management guidance for full-year and next-year Capex, revenue, margin outlook, and any near-term segment margin headwinds (e.g. third-party lease/depreciation drag).
+2. Verbatim Latest-Quarter Segment Table: List ALL operating segments PLUS Corporate / Unallocated operating loss, with exact dollar revenue, YoY growth %%, segment operating income, operating margin %%, and RPO/backlog — explicitly verifying that sum(segment operating income) + unallocated == consolidated operating income.
+3. Any recent major supply-chain/analyst reports — explicitly distinguishing single-vendor order shifts from company-wide total Capex cuts.
+State verified numbers and dates directly without introductory fluff.`, ticker)
+	return runGroundedSearchBrief(ctx, client, router, systemInstruction, prompt)
+}
+
+func prefetchCapitalStructureBriefWithErr(ctx context.Context, client *genai.Client, router *ModelRouter, ticker string) (string, error) {
+	if client == nil || strings.TrimSpace(ticker) == "" {
+		return "", nil
+	}
+	systemInstruction := "You are a senior institutional capital-markets research analyst. Search Google and return a concise, factual, grounded brief listing all realized equity, preferred, and debt offerings over the last 12 months."
+	prompt := fmt.Sprintf(`Search and provide a concise, factual capital-markets brief for %s over the last 12 months covering strictly:
+1. Announced Multi-Tranche Package Total (if any — label clearly as headline package ONLY; do NOT sum with constituent tranches).
+2. Every Realized Closed Non-ATM Common Stock Offering (public follow-on + private placements, with exact dates and dollar amounts).
+3. Realized ATM Common Stock Sales to Date vs. Remaining Unsold ATM Authorization (never count unsold ATM as realized dilution).
+4. Realized Preferred / Mandatory-Convertible Stock Offerings (with exact dates and dollar amounts).
+5. Major YTD Senior Note / Debt Issuances (exact dates, currencies, and dollar amounts).
+State verified numbers and dates directly without introductory fluff.`, ticker)
+	return runGroundedSearchBrief(ctx, client, router, systemInstruction, prompt)
 }
 
 type prefetchSpec struct {
@@ -557,10 +577,10 @@ func (a *Agent) prefetchCoreData(ctx context.Context, normTicker string, evidenc
 
 	outputs := make([]string, len(specs))
 	var wg sync.WaitGroup
-	var guidanceBrief string
+	var guidanceBrief, capitalBrief string
 	var guidanceWg sync.WaitGroup
 	if a.prefetchFn == nil && a.cfg.Client != nil {
-		guidanceWg.Add(1)
+		guidanceWg.Add(2)
 		go func() {
 			defer guidanceWg.Done()
 			gStart := time.Now()
@@ -577,6 +597,24 @@ func (a *Agent) prefetchCoreData(ctx context.Context, normTicker string, evidenc
 			}
 			if strings.TrimSpace(guidanceBrief) != "" && evidence != nil {
 				evidence.record("guidance_brief", map[string]any{"ticker": normTicker}, guidanceBrief)
+			}
+		}()
+		go func() {
+			defer guidanceWg.Done()
+			cStart := time.Now()
+			var cErr error
+			capitalBrief, cErr = prefetchCapitalStructureBriefWithErr(ctx, a.cfg.Client, a.router, normTicker)
+			if a.cfg.Verbose {
+				if cErr != nil {
+					fmt.Fprintf(os.Stderr, "[prefetch] capital_structure_brief(%s) ERROR after %s: %v\n",
+						normTicker, time.Since(cStart).Round(time.Millisecond), cErr)
+				} else {
+					fmt.Fprintf(os.Stderr, "[prefetch] capital_structure_brief(%s) -> %d bytes (%s)\n",
+						normTicker, len(capitalBrief), time.Since(cStart).Round(time.Millisecond))
+				}
+			}
+			if strings.TrimSpace(capitalBrief) != "" && evidence != nil {
+				evidence.record("capital_structure_brief", map[string]any{"ticker": normTicker}, capitalBrief)
 			}
 		}()
 	}
@@ -746,6 +784,9 @@ func (a *Agent) prefetchCoreData(ctx context.Context, normTicker string, evidenc
 	}
 	if strings.TrimSpace(guidanceBrief) != "" {
 		fmt.Fprintf(&sb, "- **earnings_guidance_brief**: %s\n", strings.TrimSpace(guidanceBrief))
+	}
+	if strings.TrimSpace(capitalBrief) != "" {
+		fmt.Fprintf(&sb, "- **capital_structure_brief**: %s\n", strings.TrimSpace(capitalBrief))
 	}
 	if a.cfg.Verbose {
 		fmt.Fprintf(os.Stderr, "[prefetch] completed %d core tools in %s (%d bytes)\n",
@@ -1192,7 +1233,7 @@ func (e *evidenceCollector) record(toolName string, args map[string]any, output 
 				}
 			}
 		}
-	case "guidance_brief":
+	case "guidance_brief", "capital_structure_brief":
 		if matchesTarget {
 			lines := strings.Split(strings.TrimSpace(output), "\n")
 			var compactLines []string
@@ -1205,7 +1246,7 @@ func (e *evidenceCollector) record(toolName string, args map[string]any, output 
 					break
 				}
 			}
-			e.ledger.Entries = append(e.ledger.Entries, fmt.Sprintf("guidance_brief: %s", strings.Join(compactLines, " | ")))
+			e.ledger.Entries = append(e.ledger.Entries, fmt.Sprintf("%s: %s", toolName, strings.Join(compactLines, " | ")))
 		}
 	case "get_related_tickers":
 		if matchesTarget {

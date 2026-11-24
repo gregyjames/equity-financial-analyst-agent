@@ -1835,6 +1835,50 @@ def test_iter4_bs_iv_solver_overrides_corrupted_after_hours_yahoo_iv():
     assert opt["skew_direction"] == "put_skewed"
 
 
+def test_iter7_get_ticker_info_retries_degraded_and_never_caches_empty(monkeypatch):
+    import data
+
+    data._CACHE.clear()
+    calls = {"count": 0}
+    sleeps: list[float] = []
+
+    class _FlakyTicker:
+        def __init__(self, _sym: str):
+            calls["count"] += 1
+            if calls["count"] == 1:
+                self.info = {}  # degraded/empty on 1st attempt
+            elif calls["count"] == 2:
+                self.info = {"regularMarketPrice": 280.0, "marketCap": 3.4e12}  # valid on 2nd
+
+    monkeypatch.setattr(data.yf, "Ticker", _FlakyTicker)
+    monkeypatch.setattr(data.time, "sleep", lambda d: sleeps.append(d))
+
+    info1 = data.get_ticker_info("RETRY_TEST")
+    assert calls["count"] == 2
+    assert sleeps == [0.5]
+    assert info1["marketCap"] == 3.4e12
+
+    # Subsequent call hits cache without invoking yf.Ticker again
+    info2 = data.get_ticker_info("RETRY_TEST")
+    assert calls["count"] == 2
+    assert info2["regularMarketPrice"] == 280.0
+
+    # If all 3 attempts fail/return degraded, empty dict is NOT cached
+    data._CACHE.clear()
+    fail_calls = {"count": 0}
+
+    class _AlwaysEmptyTicker:
+        def __init__(self, _sym: str):
+            fail_calls["count"] += 1
+            self.info = {"shortName": "Degraded No Price"}  # lacks marketCap & price
+
+    monkeypatch.setattr(data.yf, "Ticker", _AlwaysEmptyTicker)
+    res_empty = data.get_ticker_info("FAIL_TEST")
+    assert fail_calls["count"] == 3
+    assert res_empty == {"shortName": "Degraded No Price"}
+    assert ("yf_info", "FAIL_TEST") not in data._CACHE
+
+
 def test_serve_ndjson_persistent_worker_and_error_recovery():
     bars, _ = _make_synthetic_bars(60)
     proc = subprocess.Popen(

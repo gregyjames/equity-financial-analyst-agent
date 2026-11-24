@@ -34,14 +34,63 @@ def ttl_cache_set(key: tuple[Any, ...], value: Any, ttl: float = DEFAULT_CACHE_T
     _CACHE[key] = (time.monotonic() + ttl, value)
 
 
-def get_yf_ticker(ticker: str) -> yf.Ticker:
-    """Return a cached yfinance.Ticker instance for ticker."""
+def _is_valid_ticker_info(raw: Any) -> bool:
+    """Return True if raw info dict has at least marketCap or a market price."""
+    return isinstance(raw, dict) and (
+        raw.get("marketCap") is not None
+        or raw.get("regularMarketPrice") is not None
+        or raw.get("currentPrice") is not None
+    )
+
+
+def get_ticker_info(ticker: str) -> dict[str, Any]:
+    """Fetch yfinance Ticker.info with 2 retries (0.5s, 1.5s) on empty/degraded responses; never caches empty dicts."""
+    norm = ticker.strip().upper()
+    cache_key = ("yf_info", norm)
+    hit, cached = ttl_cache_get(cache_key)
+    if hit and isinstance(cached, dict):
+        return dict(cached)
+
+    last_dict: dict[str, Any] = {}
+    for delay in (0.0, 0.5, 1.5):
+        if delay > 0.0:
+            time.sleep(delay)
+        try:
+            raw = yf.Ticker(norm).info
+            if _is_valid_ticker_info(raw):
+                info = dict(raw)
+                ttl_cache_set(cache_key, info)
+                return info
+            if isinstance(raw, dict):
+                last_dict = dict(raw)
+        except Exception:
+            continue
+    return last_dict
+
+
+class _ResilientTicker:
+    """Proxy around yf.Ticker that routes .info through get_ticker_info with retry/backoff."""
+
+    def __init__(self, norm: str, inner: yf.Ticker) -> None:
+        self._norm = norm
+        self._inner = inner
+
+    @property
+    def info(self) -> dict[str, Any]:
+        return get_ticker_info(self._norm)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
+
+
+def get_yf_ticker(ticker: str) -> Any:
+    """Return a cached resilient yfinance.Ticker proxy for ticker."""
     norm = ticker.strip().upper()
     key = ("yf_ticker", norm)
     hit, cached = ttl_cache_get(key)
     if hit:
         return cached
-    t = yf.Ticker(norm)
+    t = _ResilientTicker(norm, yf.Ticker(norm))
     ttl_cache_set(key, t)
     return t
 
