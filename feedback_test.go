@@ -94,6 +94,12 @@ Strong brand.
 		t.Fatalf("expected bold-colon Moat Rating format to pass rubric, got score=%d missing=%v", boldColonRes.Score, boldColonRes.MissingItems)
 	}
 
+	doubleBoldReport := strings.Replace(validSampleReport, "- Moat Rating: **Wide** | Moat Trend: **Stable**", "**Competitive Moat Rating:** **Wide** (**Moat Trend:** **Stable**)", 1)
+	doubleBoldRes := EvaluateReportRubric(doubleBoldReport)
+	if !doubleBoldRes.Passed || doubleBoldRes.Score != 100 {
+		t.Fatalf("expected double-bold Moat Rating format to pass rubric, got score=%d missing=%v", doubleBoldRes.Score, doubleBoldRes.MissingItems)
+	}
+
 	subHeadingReport := strings.Replace(validSampleReport, "## 4. Volatility Profile & Navigation Playbook", "## 4. Volatility Profile & Navigation Playbook\n\n### Quantitative Volatility Metrics", 1)
 	subHeadingReport = strings.Replace(subHeadingReport, "## 6. Actionable Decision Plan & Scenarios", "## 6. Actionable Decision Plan & Scenarios\n\n### 12-18 Month Scenario Matrix", 1)
 	subRes := EvaluateReportRubric(subHeadingReport)
