@@ -93,6 +93,13 @@ Strong brand.
 	if !boldColonRes.Passed || boldColonRes.Score != 100 {
 		t.Fatalf("expected bold-colon Moat Rating format to pass rubric, got score=%d missing=%v", boldColonRes.Score, boldColonRes.MissingItems)
 	}
+
+	subHeadingReport := strings.Replace(validSampleReport, "## 4. Volatility Profile & Navigation Playbook", "## 4. Volatility Profile & Navigation Playbook\n\n### Quantitative Volatility Metrics", 1)
+	subHeadingReport = strings.Replace(subHeadingReport, "## 6. Actionable Decision Plan & Scenarios", "## 6. Actionable Decision Plan & Scenarios\n\n### 12-18 Month Scenario Matrix", 1)
+	subRes := EvaluateReportRubric(subHeadingReport)
+	if !subRes.Passed || subRes.Score != 100 {
+		t.Fatalf("expected sections with immediate ### subheadings to pass rubric, got score=%d missing=%v", subRes.Score, subRes.MissingItems)
+	}
 }
 
 func TestExtractThesisSnapshot(t *testing.T) {

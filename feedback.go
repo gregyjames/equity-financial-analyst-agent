@@ -344,6 +344,7 @@ func EvaluateReportRubricWithEvidence(report string, ledger EvidenceLedger) Rubr
 }
 
 type mdSection struct {
+	level int
 	title string
 	body  string
 }
@@ -355,6 +356,7 @@ func parseMarkdownSections(report string) []mdSection {
 	}
 	sections := make([]mdSection, 0, len(locs))
 	for i, loc := range locs {
+		level := loc[3] - loc[2]
 		title := strings.TrimSpace(report[loc[4]:loc[5]])
 		bodyStart := loc[1]
 		bodyEnd := len(report)
@@ -362,7 +364,7 @@ func parseMarkdownSections(report string) []mdSection {
 			bodyEnd = locs[i+1][0]
 		}
 		body := strings.TrimSpace(report[bodyStart:bodyEnd])
-		sections = append(sections, mdSection{title: title, body: body})
+		sections = append(sections, mdSection{level: level, title: title, body: body})
 	}
 	return sections
 }
@@ -398,12 +400,16 @@ func extractTickerFromReport(report string) string {
 }
 
 func matchSection(spec rubricSectionSpec, sections []mdSection, lowerReport string) (found bool, nonEmpty bool) {
-	for _, sec := range sections {
+	for i, sec := range sections {
 		titleLower := strings.ToLower(sec.title)
 		for _, re := range spec.patterns {
 			if re.MatchString(titleLower) {
 				found = true
-				if len(strings.TrimSpace(sec.body)) >= 20 {
+				combinedLen := len(strings.TrimSpace(sec.body))
+				for j := i + 1; j < len(sections) && sections[j].level > sec.level && combinedLen < 20; j++ {
+					combinedLen += len(strings.TrimSpace(sections[j].body))
+				}
+				if combinedLen >= 20 {
 					return true, true
 				}
 			}
