@@ -354,10 +354,8 @@ func toolDeclarations() []ix.Tool {
 			},
 		}),
 		ix.NewTool(ix.Function{
-			Name:             genai.Ptr("get_valuation_analysis"),
-			ShortDescription: genai.Ptr("WACC, Bear/Base/Bull DCF matrix, Reverse-DCF implied FCF CAGR, and peer multiples."),
-			DeferLoading:     genai.Ptr(true),
-			Description:      genai.Ptr("Compute institutional valuation analysis for a stock ticker: CAPM WACC, 5-year Bear/Base/Bull DCF sensitivity matrix, Reverse-DCF implied 5-year FCF CAGR (via Brent root-finding), and relative peer valuation multiples vs peer medians."),
+			Name:        genai.Ptr("get_valuation_analysis"),
+			Description: genai.Ptr("Compute institutional valuation analysis for a stock ticker: CAPM WACC, 5-year Bear/Base/Bull DCF sensitivity matrix, Reverse-DCF implied 5-year FCF CAGR (via Brent root-finding), and relative peer valuation multiples vs peer medians."),
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{

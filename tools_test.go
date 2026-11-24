@@ -66,8 +66,8 @@ func TestToolDeclarations(t *testing.T) {
 	if !hasToolSearch {
 		t.Fatal("expected ToolSearch tool in toolDeclarations")
 	}
-	if eagerCount != 7 || deferredCount != 15 {
-		t.Fatalf("expected 7 eager and 15 deferred tools, got eager=%d deferred=%d", eagerCount, deferredCount)
+	if eagerCount != 8 || deferredCount != 14 {
+		t.Fatalf("expected 8 eager and 14 deferred tools, got eager=%d deferred=%d", eagerCount, deferredCount)
 	}
 
 	for _, name := range expected {
