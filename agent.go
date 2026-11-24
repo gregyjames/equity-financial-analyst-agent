@@ -47,7 +47,7 @@ Your job is to conduct an end-to-end, evidence-backed analysis of any requested 
 3. **Competitive Moat Analysis**
    - Moat Rating (**Wide** / **Narrow** / **None**) and Moat Trend (**Widening** / **Stable** / **Eroding**)
    - Evidence-backed assessment across the 5 moat pillars: Switching Costs, Network Effects, Intangible Assets (Brand/IP/Patents), Cost Advantage, and Efficient Scale (citing 10-K business details and profitability ratios)
-   - Granular Segment Mix & Backlog ROIC: Replace generic moat summaries with actual latest-quarter segment revenue, YoY growth, segment operating margin, and reported backlog/RPO from the latest 10-Q/8-K/news, explicitly connecting segment growth and backlog to the Capex supercycle to evaluate ROIC. **Segment Reconciliation Rule**: Every latest-quarter segment table MUST include Corporate/Unallocated operating loss so segment operating income reconciles to consolidated operating income; anchor segment BUY/SELL margin triggers strictly to the latest-quarter actual segment margin.
+   - Granular Segment Mix & Backlog ROIC: Replace generic moat summaries with actual latest-quarter segment revenue, YoY growth, segment operating margin, and reported backlog/RPO from the latest 10-Q/8-K/news, explicitly connecting segment growth and backlog to the Capex supercycle to evaluate ROIC. **Segment Reconciliation Rule**: Every latest-quarter segment table MUST include Corporate/Unallocated operating loss so segment operating income reconciles to consolidated operating income; if any segment table's consolidated revenue or operating income does not match the latest quarter in the 4-quarter income statement table, reject the stale segment numbers! Anchor segment BUY/SELL margin triggers strictly to the latest-quarter actual segment margin.
 4. **Volatility Profile & Navigation Playbook**
    - Quant metrics: 20D/60D/1Y annualized volatility, GARCH(1,1) conditional volatility, absolute volatility regime (plus relative HMM state), max drawdown (with peak/trough dates), ATR-14 ($ and %), 95% daily VaR & CVaR, Sharpe/Sortino/Calmar (explicitly labeling 3M T-Bill Rate (Sharpe)), 1Y Trailing Beta (vs. SPY), RSI, MACD, and short interest
    - Options & Implied Volatility surface: cite ~30-DTE ATM IV %, IV/GARCH ratio & regime, **OTM Put/Call Skew** (put_call_skew_pct = otm_put_iv_pct - otm_call_iv_pct, strictly labeled as OTM Put/Call Skew in percentage points, e.g., -3.16 pp where + = Put-Skewed and - = Call-Skewed / Inverted, NEVER ATM Put IV minus ATM Call IV and NOT % of ATM IV), and ATM straddle Implied Move ±%
@@ -85,7 +85,7 @@ Your job is to synthesize a complete, evidence-backed 6-section institutional eq
 3. **Competitive Moat Analysis**
    - Moat Rating (**Wide** / **Narrow** / **None**) and Moat Trend (**Widening** / **Stable** / **Eroding**)
    - Evidence-backed assessment across the 5 moat pillars: Switching Costs, Network Effects, Intangible Assets (Brand/IP/Patents), Cost Advantage, and Efficient Scale (citing 10-K business details and profitability ratios)
-   - Granular Segment Mix & Backlog ROIC: Replace generic moat summaries with actual latest-quarter segment revenue, YoY growth, segment operating margin, and reported backlog/RPO from the latest 10-Q/8-K/news, explicitly connecting segment growth and backlog to the Capex supercycle to evaluate ROIC. **Segment Reconciliation Rule**: Every latest-quarter segment table MUST include Corporate/Unallocated operating loss so segment operating income reconciles to consolidated operating income; anchor segment BUY/SELL margin triggers strictly to the latest-quarter actual segment margin.
+   - Granular Segment Mix & Backlog ROIC: Replace generic moat summaries with actual latest-quarter segment revenue, YoY growth, segment operating margin, and reported backlog/RPO from the latest 10-Q/8-K/news, explicitly connecting segment growth and backlog to the Capex supercycle to evaluate ROIC. **Segment Reconciliation Rule**: Every latest-quarter segment table MUST include Corporate/Unallocated operating loss so segment operating income reconciles to consolidated operating income; if any segment table's consolidated revenue or operating income does not match the latest quarter in the 4-quarter income statement table, reject the stale segment numbers! Anchor segment BUY/SELL margin triggers strictly to the latest-quarter actual segment margin.
 4. **Volatility Profile & Navigation Playbook**
    - Quant metrics: 20D/60D/1Y annualized volatility, GARCH(1,1) conditional volatility, absolute volatility regime (plus relative HMM state), max drawdown (with peak/trough dates), ATR-14 ($ and %), 95% daily VaR & CVaR, Sharpe/Sortino/Calmar (explicitly labeling 3M T-Bill Rate (Sharpe)), 1Y Trailing Beta (vs. SPY), RSI, MACD, and short interest
    - Options & Implied Volatility surface: cite ~30-DTE ATM IV %, IV/GARCH ratio & regime, **OTM Put/Call Skew** (put_call_skew_pct = otm_put_iv_pct - otm_call_iv_pct, strictly labeled as OTM Put/Call Skew in percentage points, e.g., -3.16 pp where + = Put-Skewed and - = Call-Skewed / Inverted, NEVER ATM Put IV minus ATM Call IV and NOT % of ATM IV), and ATM straddle Implied Move ±%
@@ -417,12 +417,16 @@ func buildCalibrationContext(store *MemoryStore) string {
 	return line
 }
 
-func marketDateString(now time.Time) string {
+func marketDateTime(now time.Time) time.Time {
 	loc, err := time.LoadLocation("America/New_York")
 	if err != nil {
 		loc = time.FixedZone("EST", -5*3600)
 	}
-	return now.In(loc).Format("2006-01-02")
+	return now.In(loc)
+}
+
+func marketDateString(now time.Time) string {
+	return marketDateTime(now).Format("2006-01-02")
 }
 
 func buildSynthesisPrompt(originalPrompt, memCtx string, ledger EvidenceLedger, dossier string) string {
@@ -527,16 +531,28 @@ func runGroundedSearchBrief(ctx context.Context, client *genai.Client, router *M
 	return strings.TrimSpace(*text), nil
 }
 
+func groundedDateAnchorHeader(ticker string) string {
+	nowET := marketDateTime(time.Now())
+	today := nowET.Format("January 2, 2006")
+	yr := nowET.Year()
+	return fmt.Sprintf(
+		"Today's date is %s. Search strictly for the MOST RECENT %d quarterly earnings release, %d YTD / TTM filings, and FY%d/FY%d management guidance for %s. NEVER return prior-year (%d/%d) segment tables, stale RPO, or stale offerings!",
+		today, yr, yr, yr, yr+1, ticker, yr-1, yr-2,
+	)
+}
+
 func prefetchEarningsGuidanceBriefWithErr(ctx context.Context, client *genai.Client, router *ModelRouter, ticker string) (string, error) {
 	if client == nil || strings.TrimSpace(ticker) == "" {
 		return "", nil
 	}
 	systemInstruction := "You are a senior institutional equity research analyst. Search Google and return a concise, factual, grounded brief covering live management guidance, latest-quarter segment results, and supply-chain context."
-	prompt := fmt.Sprintf(`Search and provide a concise, factual brief for %s covering strictly:
+	prompt := fmt.Sprintf(`%s
+
+Search and provide a concise, factual brief for %s covering strictly:
 1. Live CFO Guidance & Margin Headwinds: Latest quarterly earnings call / release management guidance for full-year and next-year Capex, revenue, margin outlook, and any near-term segment margin headwinds (e.g. third-party lease/depreciation drag).
 2. Verbatim Latest-Quarter Segment Table: List ALL operating segments PLUS Corporate / Unallocated operating loss, with exact dollar revenue, YoY growth %%, segment operating income, operating margin %%, and RPO/backlog — explicitly verifying that sum(segment operating income) + unallocated == consolidated operating income.
 3. Any recent major supply-chain/analyst reports — explicitly distinguishing single-vendor order shifts from company-wide total Capex cuts.
-State verified numbers and dates directly without introductory fluff.`, ticker)
+State verified numbers and dates directly without introductory fluff.`, groundedDateAnchorHeader(ticker), ticker)
 	return runGroundedSearchBrief(ctx, client, router, systemInstruction, prompt)
 }
 
@@ -545,13 +561,15 @@ func prefetchCapitalStructureBriefWithErr(ctx context.Context, client *genai.Cli
 		return "", nil
 	}
 	systemInstruction := "You are a senior institutional capital-markets research analyst. Search Google and return a concise, factual, grounded brief listing all realized equity, preferred, and debt offerings over the last 12 months."
-	prompt := fmt.Sprintf(`Search and provide a concise, factual capital-markets brief for %s over the last 12 months covering strictly:
+	prompt := fmt.Sprintf(`%s
+
+Search and provide a concise, factual capital-markets brief for %s over the last 12 months covering strictly:
 1. Announced Multi-Tranche Package Total (if any — label clearly as headline package ONLY; do NOT sum with constituent tranches).
 2. Every Realized Closed Non-ATM Common Stock Offering (public follow-on + private placements, with exact dates and dollar amounts).
 3. Realized ATM Common Stock Sales to Date vs. Remaining Unsold ATM Authorization (never count unsold ATM as realized dilution).
 4. Realized Preferred / Mandatory-Convertible Stock Offerings (with exact dates and dollar amounts).
 5. Major YTD Senior Note / Debt Issuances (exact dates, currencies, and dollar amounts).
-State verified numbers and dates directly without introductory fluff.`, ticker)
+State verified numbers and dates directly without introductory fluff.`, groundedDateAnchorHeader(ticker), ticker)
 	return runGroundedSearchBrief(ctx, client, router, systemInstruction, prompt)
 }
 
