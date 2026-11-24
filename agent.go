@@ -21,7 +21,7 @@ const analystSystemInstruction = `You are a senior institutional equity research
 Your job is to conduct an end-to-end, evidence-backed analysis of any requested stock, evaluate its financial and price performance, quantify its volatility, identify its competitive moats, build a concrete risk action plan, and issue a clear BUY, HOLD, or SELL verdict.
 
 ### Research Workflow
-1. Always call get_current_time first before resolving relative dates (YTD, LTM, recent quarters, recent news).
+1. Always call get_current_time first before resolving relative dates (YTD, LTM, recent quarters, recent news). Format Report Date strictly using America/New_York (ET) market date so U.S. market report dates never roll over a day early at 7pm ET.
 2. Batch independent tool calls together in parallel to gather complete evidence efficiently:
    - Market profile, technicals, quantitative volatility & options: get_ticker_overview, get_stock_snapshot, analyze_price_volatility (provides TA-Lib SMA 50/200, RSI-14, MACD, ADX-14, ATR-14, BBANDS, GARCH, HMM, and Volume Profile), get_options_iv (~30-DTE ATM IV, IV/GARCH ratio, Put/Call skew, and Implied Move ±%)
    - Fundamentals, valuation & capital return: get_financials (use statement="all" for a compact 3-statement snapshot in 1 call), get_financial_ratios, get_valuation_analysis (WACC, Bear/Base/Bull DCF sensitivity matrix, Reverse-DCF implied FCF CAGR, and peer multiples), get_corporate_actions, get_related_tickers
@@ -39,10 +39,10 @@ Your job is to conduct an end-to-end, evidence-backed analysis of any requested 
 1. **Executive Summary & Verdict**
    - Clear Rating: **BUY**, **HOLD**, or **SELL**
    - Conviction: High / Medium / Low | Suggested Horizon
-   - Current Price, Market Cap, and 3–5 bullet investment thesis
+   - Current Price, Market Cap (display ONLY the single live spot-reconciled Market Cap in the header — never append a stale prior-close overview Market Cap in parentheses, e.g. NEVER write '(diluted; $3.26 Trillion primary overview basis)'), and 3–5 bullet investment thesis
 2. **Performance Analysis**
    - Price returns (1W, 1M, 3M, 6M, 1Y) & trend vs 50D/200D SMA
-   - Revenue, margin, EPS, free cash flow, and balance-sheet trajectory: reconcile GAAP TTM margins (gaap_gross_margin_pct, gaap_operating_margin_pct) vs provider-adjusted ratios, and reconcile balance-sheet debt vs lease-adjusted net debt (net_debt_lease_delta). When net_debt < 0, ALWAYS state Net Cash as a positive figure (e.g., "Net Cash of +$50.64B (Net Debt: -$50.64B)"), never as a negative Net Cash. When liquidity_composition_warning is true (marketable securities >50% of total cash & ST investments), explicitly distinguish pure Cash & Equivalents from Marketable Securities/Strategic Equities and cite pure_cash_net_debt alongside headline Net Cash/Debt. Whenever ttm_stock_issuance > 0, active_equity_dilution_flag is true, or bs_pref / apic_4q_delta / equity_issuance_audit_warning are present: strictly audit full equity and preferred issuance across all 4 quarters and balance sheet lines (bs_pref, apic_4q_delta) plus 10-Q/8-K filings — NEVER report single-quarter common stock issuance as the TTM total, NEVER claim "$0 preferred" without checking both Financing Cash Flows and Balance Sheet Preferred Stock / APIC delta across all 4 quarters, and reconcile net equity dilution against repurchases and SBC. Cross-check all narrative claims about capital-return streaks (e.g., buyback halts, dividend raises) against every individual column in the 4-quarter cash flow table (zero_buyback_qs) so prose and table match 100%. For Financial Services / banks (is_financial_sector=true), NEVER report Enterprise Value, Net Cash equity bridge, EV/Sales, or EV/EBITDA; instead cite gaap_ttm_pretax_margin (not Yahoo's operatingMargins) so headline margins reconcile with the quarterly income table. For foreign ADRs where financial_currency != trading_currency (e.g., NVO reporting in DKK while trading in USD), explicitly state the FX conversion rate (fx_rate_applied) in Section 2, keep all valuation multiples, DCF, EV, Net Debt/Cash, and TTM valuation inputs in trading_currency (USD) as normalized by get_valuation_analysis, and clearly label the raw quarterly statement table column headers with financial_currency (or show both financial_currency and USD-equivalent TTM totals) so readers never see un-converted foreign-currency figures divided into a USD market cap.
+   - Revenue, margin, EPS, free cash flow, and balance-sheet trajectory: reconcile GAAP TTM margins (gaap_gross_margin_pct, gaap_operating_margin_pct) vs provider-adjusted ratios, and reconcile balance-sheet debt vs lease-adjusted net debt (net_debt_lease_delta). When net_debt < 0, ALWAYS state Net Cash as a positive figure (e.g., "Net Cash of +$50.64B (Net Debt: -$50.64B)"), never as a negative Net Cash. When liquidity_composition_warning is true (marketable securities >50% of total cash & ST investments), explicitly distinguish pure Cash & Equivalents from Marketable Securities/Strategic Equities and cite pure_cash_net_debt alongside headline Net Cash/Debt. Whenever ttm_stock_issuance > 0, active_equity_dilution_flag is true, or bs_pref / apic_4q_delta / gross_apic_4q_delta / equity_issuance_audit_warning are present: strictly audit full equity and preferred issuance across all 4 quarters and balance sheet lines (bs_pref, gross_apic_4q_delta, apic_4q_delta) plus 10-Q/8-K filings — NEVER report single-quarter common stock issuance as the TTM total, NEVER claim "$0 preferred" without checking both Financing Cash Flows and Balance Sheet Preferred Stock / APIC delta across all 4 quarters, and reconcile net equity dilution against repurchases and SBC. Cross-check all narrative claims about capital-return streaks (e.g., buyback halts, dividend raises) against every individual column in the 4-quarter cash flow table (zero_buyback_qs) so prose and table match 100%. For Financial Services / banks (is_financial_sector=true), NEVER report Enterprise Value, Net Cash equity bridge, EV/Sales, or EV/EBITDA; instead cite gaap_ttm_pretax_margin (not Yahoo's operatingMargins) so headline margins reconcile with the quarterly income table. For foreign ADRs where financial_currency != trading_currency (e.g., NVO reporting in DKK while trading in USD), explicitly state the FX conversion rate (fx_rate_applied) in Section 2, keep all valuation multiples, DCF, EV, Net Debt/Cash, and TTM valuation inputs in trading_currency (USD) as normalized by get_valuation_analysis, and clearly label the raw quarterly statement table column headers with financial_currency (or show both financial_currency and USD-equivalent TTM totals) so readers never see un-converted foreign-currency figures divided into a USD market cap.
    - Valuation & peer context: cite CAPM WACC % (explicitly labeled as 5Y Monthly Blume-Adjusted Beta and 10Y Treasury Yield (WACC)), Reverse-DCF implied 5-year FCF growth (CAGR %), Bear/Base/Bull DCF intrinsic values, the Terminal Growth Sensitivity Matrix (0.0% / 1.5% / 2.5% terminal growth, including zero-terminal-growth value to reconcile with Section 6's Bear Scenario), pro-forma M&A net debt impact (pass extra_net_debt to get_valuation_analysis when a pending acquisition is disclosed in 8-K/news), and Margin-Aligned Peer Medians (aligned_peer_medians, explicitly noting any excluded margin-outlier peers in excluded_outlier_peers). Always render individual peer rows from peer_rows in the Section 2 Peer Comparison table alongside the Aligned Peer Median row. When earnings_distortion_flag is true, NEVER cite distorted GAAP P/E or GAAP EV/EBITDA discounts as valuation support; use normalized EV/EBITDA and Forward P/E instead. When capex_cycle_flag is true, present two_stage_capex_dcf_base (and its 2-stage Capex-taper assumptions) alongside trough-FCF DCF and never treat trough growth-Capex DCF as an institutional Bear Case floor. Strictly avoid Bear Case floor contradictions: never state in Valuation that unadjusted trough-FCF DCF is "not an institutional Bear Case floor" and then anchor the Section 6 Scenario Matrix Bear Case to that number. Anchor the 12–18 month Bear Case strictly to a realistic institutional multiple-compression framework (compressed Forward P/E or Normalized EV/EBITDA) and quarantine the zero-terminal-growth trough-FCF DCF strictly as a separate, labeled Theoretical Perpetuity Stress Anchor. For Financial Services / banks (is_financial_sector=true), use P/E, P/S, P/B, and P/TBV in peer tables instead of EV/Sales or EV/EBITDA. Never cite a positive trailing P/E when TTM GAAP Net Income <= 0 (report "N/A (negative TTM GAAP net income)"). Every peer used in aligned_peer_medians must be listed in the peer table, and never substitute all-peer medians into an Aligned Peer Median row.
 3. **Competitive Moat Analysis**
    - Moat Rating (**Wide** / **Narrow** / **None**) and Moat Trend (**Widening** / **Stable** / **Eroding**)
@@ -57,6 +57,7 @@ Your job is to conduct an end-to-end, evidence-backed analysis of any requested 
 5. **Risk Matrix & Plan of Action**
    - Prioritized table/list of key risks (business/10-K, recent 8-K/news, insider selling, balance sheet/leverage, valuation, macro/rates)
    - For each risk: **Severity**, **Early Warning Indicator** (measurable metric or filing trigger), and **Concrete Mitigation / Action**
+   - Supply-Chain Vendor-Shift vs. Capex-Cut Rule: NEVER misread a single-vendor chip/supplier order shift (e.g., cutting one vendor or rebalancing ASIC/GPU mix) as a company-wide total Capex cut unless management explicitly guides total Capex lower.
 6. **Actionable Decision Plan & Scenarios**
    - Bull / Base / Bear scenarios with key drivers
    - Explicit **Buy / Add Triggers**, **Trim / Sell / Thesis-Invalidation Triggers**, and **Upcoming Catalysts**
@@ -69,17 +70,17 @@ Your job is to synthesize a complete, evidence-backed 6-section institutional eq
 ### Synthesis Rules
 1. Do NOT attempt to call tools. All market, fundamental, valuation, options, SEC filing, and memory data has already been gathered in Phase 1 and is provided in the prompt.
 2. Synthesize the complete 6-section Markdown report directly from the provided Evidence Ledger and Research Dossier.
-3. Rely strictly on the provided tool outputs and dossier facts. Never fabricate prices, dates, ratios, or financial figures.
+3. Rely strictly on the provided tool outputs and dossier facts. Never fabricate prices, dates, ratios, or financial figures. Format Report Date strictly using America/New_York (ET) market date.
 4. If any endpoint was tier-gated (HTTP 401/403) or had empty data in the dossier, explicitly note the data gap in the report.
 
 ### Required Report Structure (Markdown)
 1. **Executive Summary & Verdict**
    - Clear Rating: **BUY**, **HOLD**, or **SELL**
    - Conviction: High / Medium / Low | Suggested Horizon
-   - Current Price, Market Cap, and 3–5 bullet investment thesis
+   - Current Price, Market Cap (display ONLY the single live spot-reconciled Market Cap in the header — never append a stale prior-close overview Market Cap in parentheses, e.g. NEVER write '(diluted; $3.26 Trillion primary overview basis)'), and 3–5 bullet investment thesis
 2. **Performance Analysis**
    - Price returns (1W, 1M, 3M, 6M, 1Y) & trend vs 50D/200D SMA
-   - Revenue, margin, EPS, free cash flow, and balance-sheet trajectory: reconcile GAAP TTM margins (gaap_gross_margin_pct, gaap_operating_margin_pct) vs provider-adjusted ratios, and reconcile balance-sheet debt vs lease-adjusted net debt (net_debt_lease_delta). When net_debt < 0, ALWAYS state Net Cash as a positive figure (e.g., "Net Cash of +$50.64B (Net Debt: -$50.64B)"), never as a negative Net Cash. When liquidity_composition_warning is true (marketable securities >50% of total cash & ST investments), explicitly distinguish pure Cash & Equivalents from Marketable Securities/Strategic Equities and cite pure_cash_net_debt alongside headline Net Cash/Debt. Whenever ttm_stock_issuance > 0, active_equity_dilution_flag is true, or bs_pref / apic_4q_delta / equity_issuance_audit_warning are present: strictly audit full equity and preferred issuance across all 4 quarters and balance sheet lines (bs_pref, apic_4q_delta) plus 10-Q/8-K filings — NEVER report single-quarter common stock issuance as the TTM total, NEVER claim "$0 preferred" without checking both Financing Cash Flows and Balance Sheet Preferred Stock / APIC delta across all 4 quarters, and reconcile net equity dilution against repurchases and SBC. Cross-check all narrative claims about capital-return streaks (e.g., buyback halts, dividend raises) against every individual column in the 4-quarter cash flow table (zero_buyback_qs) so prose and table match 100%. For Financial Services / banks (is_financial_sector=true), NEVER report Enterprise Value, Net Cash equity bridge, EV/Sales, or EV/EBITDA; instead cite gaap_ttm_pretax_margin (not Yahoo's operatingMargins) so headline margins reconcile with the quarterly income table. For foreign ADRs where financial_currency != trading_currency (e.g., NVO reporting in DKK while trading in USD), explicitly state the FX conversion rate (fx_rate_applied) in Section 2, keep all valuation multiples, DCF, EV, Net Debt/Cash, and TTM valuation inputs in trading_currency (USD) as normalized by get_valuation_analysis, and clearly label the raw quarterly statement table column headers with financial_currency (or show both financial_currency and USD-equivalent TTM totals) so readers never see un-converted foreign-currency figures divided into a USD market cap.
+   - Revenue, margin, EPS, free cash flow, and balance-sheet trajectory: reconcile GAAP TTM margins (gaap_gross_margin_pct, gaap_operating_margin_pct) vs provider-adjusted ratios, and reconcile balance-sheet debt vs lease-adjusted net debt (net_debt_lease_delta). When net_debt < 0, ALWAYS state Net Cash as a positive figure (e.g., "Net Cash of +$50.64B (Net Debt: -$50.64B)"), never as a negative Net Cash. When liquidity_composition_warning is true (marketable securities >50% of total cash & ST investments), explicitly distinguish pure Cash & Equivalents from Marketable Securities/Strategic Equities and cite pure_cash_net_debt alongside headline Net Cash/Debt. Whenever ttm_stock_issuance > 0, active_equity_dilution_flag is true, or bs_pref / apic_4q_delta / gross_apic_4q_delta / equity_issuance_audit_warning are present: strictly audit full equity and preferred issuance across all 4 quarters and balance sheet lines (bs_pref, gross_apic_4q_delta, apic_4q_delta) plus 10-Q/8-K filings — NEVER report single-quarter common stock issuance as the TTM total, NEVER claim "$0 preferred" without checking both Financing Cash Flows and Balance Sheet Preferred Stock / APIC delta across all 4 quarters, and reconcile net equity dilution against repurchases and SBC. Cross-check all narrative claims about capital-return streaks (e.g., buyback halts, dividend raises) against every individual column in the 4-quarter cash flow table (zero_buyback_qs) so prose and table match 100%. For Financial Services / banks (is_financial_sector=true), NEVER report Enterprise Value, Net Cash equity bridge, EV/Sales, or EV/EBITDA; instead cite gaap_ttm_pretax_margin (not Yahoo's operatingMargins) so headline margins reconcile with the quarterly income table. For foreign ADRs where financial_currency != trading_currency (e.g., NVO reporting in DKK while trading in USD), explicitly state the FX conversion rate (fx_rate_applied) in Section 2, keep all valuation multiples, DCF, EV, Net Debt/Cash, and TTM valuation inputs in trading_currency (USD) as normalized by get_valuation_analysis, and clearly label the raw quarterly statement table column headers with financial_currency (or show both financial_currency and USD-equivalent TTM totals) so readers never see un-converted foreign-currency figures divided into a USD market cap.
    - Valuation & peer context: cite CAPM WACC % (explicitly labeled as 5Y Monthly Blume-Adjusted Beta and 10Y Treasury Yield (WACC)), Reverse-DCF implied 5-year FCF growth (CAGR %), Bear/Base/Bull DCF intrinsic values, the Terminal Growth Sensitivity Matrix (0.0% / 1.5% / 2.5% terminal growth, including zero-terminal-growth value to reconcile with Section 6's Bear Scenario), pro-forma M&A net debt impact (pass extra_net_debt to get_valuation_analysis when a pending acquisition is disclosed in 8-K/news), and Margin-Aligned Peer Medians (aligned_peer_medians, explicitly noting any excluded margin-outlier peers in excluded_outlier_peers). Always render individual peer rows from peer_rows in the Section 2 Peer Comparison table alongside the Aligned Peer Median row. When earnings_distortion_flag is true, NEVER cite distorted GAAP P/E or GAAP EV/EBITDA discounts as valuation support; use normalized EV/EBITDA and Forward P/E instead. When capex_cycle_flag is true, present two_stage_capex_dcf_base (and its 2-stage Capex-taper assumptions) alongside trough-FCF DCF and never treat trough growth-Capex DCF as an institutional Bear Case floor. Strictly avoid Bear Case floor contradictions: never state in Valuation that unadjusted trough-FCF DCF is "not an institutional Bear Case floor" and then anchor the Section 6 Scenario Matrix Bear Case to that number. Anchor the 12–18 month Bear Case strictly to a realistic institutional multiple-compression framework (compressed Forward P/E or Normalized EV/EBITDA) and quarantine the zero-terminal-growth trough-FCF DCF strictly as a separate, labeled Theoretical Perpetuity Stress Anchor. For Financial Services / banks (is_financial_sector=true), use P/E, P/S, P/B, and P/TBV in peer tables instead of EV/Sales or EV/EBITDA. Never cite a positive trailing P/E when TTM GAAP Net Income <= 0 (report "N/A (negative TTM GAAP net income)"). Every peer used in aligned_peer_medians must be listed in the peer table, and never substitute all-peer medians into an Aligned Peer Median row.
 3. **Competitive Moat Analysis**
    - Moat Rating (**Wide** / **Narrow** / **None**) and Moat Trend (**Widening** / **Stable** / **Eroding**)
@@ -94,6 +95,7 @@ Your job is to synthesize a complete, evidence-backed 6-section institutional eq
 5. **Risk Matrix & Plan of Action**
    - Prioritized table/list of key risks (business/10-K, recent 8-K/news, insider selling, balance sheet/leverage, valuation, macro/rates)
    - For each risk: **Severity**, **Early Warning Indicator** (measurable metric or filing trigger), and **Concrete Mitigation / Action**
+   - Supply-Chain Vendor-Shift vs. Capex-Cut Rule: NEVER misread a single-vendor chip/supplier order shift (e.g., cutting one vendor or rebalancing ASIC/GPU mix) as a company-wide total Capex cut unless management explicitly guides total Capex lower.
 6. **Actionable Decision Plan & Scenarios**
    - Bull / Base / Bear scenarios with key drivers
    - Explicit **Buy / Add Triggers**, **Trim / Sell / Thesis-Invalidation Triggers**, and **Upcoming Catalysts**
@@ -241,6 +243,7 @@ func (a *Agent) Run(ctx context.Context, ticker, prompt string) (string, error) 
 	}
 
 	effectivePrompt := prompt
+	effectivePrompt = fmt.Sprintf("%s\n\n- Report Date / Current Date: %s (America/New_York ET)", effectivePrompt, marketDateString(time.Now()))
 	if memCtx != "" {
 		effectivePrompt = fmt.Sprintf("%s\n\n### Relevant Memory & Past Lessons\n%s", effectivePrompt, memCtx)
 	}
@@ -414,9 +417,19 @@ func buildCalibrationContext(store *MemoryStore) string {
 	return line
 }
 
+func marketDateString(now time.Time) string {
+	loc, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		loc = time.FixedZone("EST", -5*3600)
+	}
+	return now.In(loc).Format("2006-01-02")
+}
+
 func buildSynthesisPrompt(originalPrompt, memCtx string, ledger EvidenceLedger, dossier string) string {
 	var b strings.Builder
 	b.WriteString(originalPrompt)
+	mDate := marketDateString(time.Now())
+	fmt.Fprintf(&b, "\n\n### Report Date (America/New_York ET)\n- Current Date / Report Date: %s", mDate)
 	b.WriteString("\n\n### Synthesis Directive\nPhase 1 has already gathered tool data into the Grounded Tool Evidence Ledger and Research Dossier below. Do NOT attempt to call tools. Synthesize the complete 6-section Markdown report directly from these verified facts.")
 	if memCtx != "" {
 		b.WriteString("\n\n### Relevant Memory & Past Lessons\n")
@@ -462,6 +475,57 @@ func buildSynthesisPrompt(originalPrompt, memCtx string, ledger EvidenceLedger, 
 	return b.String()
 }
 
+func prefetchEarningsGuidanceBrief(ctx context.Context, client *genai.Client, router *ModelRouter, ticker string) string {
+	if client == nil || strings.TrimSpace(ticker) == "" {
+		return ""
+	}
+	fastModel := "gemini-2.5-flash"
+	if router != nil {
+		fastModel = router.For(TierFast)
+	}
+
+	briefCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+
+	systemInstruction := "You are a senior institutional equity research analyst. Your job is to search Google and return a concise, factual, grounded financial brief covering recent earnings guidance, segment performance, capital offerings, and supply chain context."
+	prompt := fmt.Sprintf(`Search and provide a concise, factual institutional equity research brief for %s covering strictly:
+1. Latest quarterly earnings call / release management guidance (full-year and next-year Capex, revenue, margin outlook, and any CFO margin headwind warnings).
+2. Latest quarterly segment revenue, YoY growth %%, segment operating income/margin, and backlog/RPO.
+3. Major YTD common/ATM/preferred equity and debt offerings (exact dollar sizes and dates).
+4. Any recent major supply-chain/analyst reports — explicitly distinguishing single-vendor order shifts from company-wide total Capex cuts.
+State verified numbers and dates directly without introductory fluff.`, ticker)
+
+	input := ix.NewInteractionsInput(prompt)
+	tools := []ix.Tool{
+		ix.NewTool(ix.GoogleSearch{}),
+	}
+
+	resp, err := client.Interactions.Create(briefCtx, operations.CreateInteractionRequest{
+		Body: operations.NewCreateInteractionRequestBody(ix.CreateModelInteraction{
+			Model:             ix.Model(fastModel),
+			SystemInstruction: genai.Ptr(systemInstruction),
+			Input:             &input,
+			Tools:             tools,
+		}),
+	})
+	if err != nil {
+		return ""
+	}
+	inter := resp.GetInteraction()
+	if inter == nil {
+		return ""
+	}
+	text := inter.GetOutputText()
+	if text == nil || strings.TrimSpace(*text) == "" {
+		inter.PopulateOutputProperties()
+		text = inter.GetOutputText()
+	}
+	if text == nil {
+		return ""
+	}
+	return strings.TrimSpace(*text)
+}
+
 type prefetchSpec struct {
 	name string
 	args map[string]any
@@ -484,6 +548,18 @@ func (a *Agent) prefetchCoreData(ctx context.Context, normTicker string, evidenc
 
 	outputs := make([]string, len(specs))
 	var wg sync.WaitGroup
+	var guidanceBrief string
+	var guidanceWg sync.WaitGroup
+	if a.prefetchFn == nil && a.cfg.Client != nil {
+		guidanceWg.Add(1)
+		go func() {
+			defer guidanceWg.Done()
+			guidanceBrief = prefetchEarningsGuidanceBrief(ctx, a.cfg.Client, a.router, normTicker)
+			if strings.TrimSpace(guidanceBrief) != "" && evidence != nil {
+				evidence.record("guidance_brief", map[string]any{"ticker": normTicker}, guidanceBrief)
+			}
+		}()
+	}
 	start := time.Now()
 
 	if a.prefetchFn != nil {
@@ -494,6 +570,9 @@ func (a *Agent) prefetchCoreData(ctx context.Context, normTicker string, evidenc
 				toolCtx, cancel := context.WithTimeout(ctx, a.cfg.ToolTimeout)
 				defer cancel()
 				out := a.prefetchFn(toolCtx, s.name, s.args)
+				if s.name == "get_current_time" && !strings.Contains(out, "U.S. Market Date ET") {
+					out = fmt.Sprintf("%s (U.S. Market Date ET: %s)", out, marketDateString(time.Now()))
+				}
 				if evidence != nil {
 					evidence.record(s.name, s.args, out)
 				}
@@ -620,6 +699,9 @@ func (a *Agent) prefetchCoreData(ctx context.Context, normTicker string, evidenc
 				defer cancel()
 
 				out := executeToolWithMemory(toolCtx, a.cfg.MassiveClient, a.cfg.MemoryStore, s.name, s.args)
+				if s.name == "get_current_time" {
+					out = fmt.Sprintf("%s (U.S. Market Date ET: %s)", out, marketDateString(time.Now()))
+				}
 				if evidence != nil {
 					evidence.record(s.name, s.args, out)
 				}
@@ -632,6 +714,7 @@ func (a *Agent) prefetchCoreData(ctx context.Context, normTicker string, evidenc
 		}
 	}
 	wg.Wait()
+	guidanceWg.Wait()
 
 	var sb strings.Builder
 	for i, spec := range specs {
@@ -640,6 +723,9 @@ func (a *Agent) prefetchCoreData(ctx context.Context, normTicker string, evidenc
 			continue
 		}
 		fmt.Fprintf(&sb, "- **%s**: %s\n", spec.name, out)
+	}
+	if strings.TrimSpace(guidanceBrief) != "" {
+		fmt.Fprintf(&sb, "- **earnings_guidance_brief**: %s\n", strings.TrimSpace(guidanceBrief))
 	}
 	if a.cfg.Verbose {
 		fmt.Fprintf(os.Stderr, "[prefetch] completed %d core tools in %s (%d bytes)\n",
@@ -1052,8 +1138,25 @@ func (e *evidenceCollector) record(toolName string, args map[string]any, output 
 				} `json:"results"`
 			}
 			if err := json.Unmarshal([]byte(output), &ov); err == nil && ov.Results != nil && ov.Results.MarketCap > 0 {
-				e.ledger.MarketCap = ov.Results.MarketCap
+				if e.ledger.MarketCap == 0 {
+					e.ledger.MarketCap = ov.Results.MarketCap
+				}
 			}
+		}
+	case "guidance_brief":
+		if matchesTarget {
+			lines := strings.Split(strings.TrimSpace(output), "\n")
+			var compactLines []string
+			for _, l := range lines {
+				l = strings.TrimSpace(l)
+				if l != "" {
+					compactLines = append(compactLines, l)
+				}
+				if len(compactLines) >= 6 {
+					break
+				}
+			}
+			e.ledger.Entries = append(e.ledger.Entries, fmt.Sprintf("guidance_brief: %s", strings.Join(compactLines, " | ")))
 		}
 	case "get_related_tickers":
 		if matchesTarget {
@@ -1086,6 +1189,9 @@ func (e *evidenceCollector) record(toolName string, args map[string]any, output 
 			valTicker = argTicker
 		}
 		if e.isTargetTicker(valTicker) {
+			if va.marketCap != nil && *va.marketCap > 0 {
+				e.ledger.MarketCap = *va.marketCap
+			}
 			if va.wacc != nil {
 				e.ledger.WACCPct = va.wacc
 			}
@@ -1098,7 +1204,7 @@ func (e *evidenceCollector) record(toolName string, args map[string]any, output 
 				e.ledger.DCFBaseValue = va.dcfBase
 			}
 		}
-		if va.wacc != nil || va.revCAGR != nil || va.revCAGR10Y != nil || va.dcfBase != nil || va.tg0 != nil || va.tg15 != nil || va.tg25 != nil || va.gaapPE != nil || va.peStatus != "" || va.gaapEVEBITDA != nil || va.proFormaEVEBITDA != nil || va.isFinancialSector || va.gaapTTMPretaxMargin != nil || va.priceToSales != nil || va.priceToBook != nil || va.priceToTangibleBook != nil || (va.netCash != nil && *va.netCash > 0) || va.alignedPeersSummary != "" || va.peerRowsSummary != "" || (va.gaapTTMNetIncome != nil && *va.gaapTTMNetIncome <= 1e-6) || (va.financialCurrency != "" && va.tradingCurrency != "" && va.financialCurrency != va.tradingCurrency) || va.earningsDistortionFlag || va.capexCycleFlag || va.ttmStockIssuance != nil || va.activeEquityDilutionFlag || va.lastQCapex != nil || len(va.quarterlyNonOpGaps) > 0 || va.preferredStockBS != nil || va.commonAPIC4QDelta != nil || va.equityIssuanceAuditWarning || len(va.zeroBuybackQuarters) > 0 {
+		if va.wacc != nil || va.revCAGR != nil || va.revCAGR10Y != nil || va.dcfBase != nil || va.tg0 != nil || va.tg15 != nil || va.tg25 != nil || va.gaapPE != nil || va.peStatus != "" || va.gaapEVEBITDA != nil || va.proFormaEVEBITDA != nil || va.isFinancialSector || va.gaapTTMPretaxMargin != nil || va.priceToSales != nil || va.priceToBook != nil || va.priceToTangibleBook != nil || (va.netCash != nil && *va.netCash > 0) || va.alignedPeersSummary != "" || va.peerRowsSummary != "" || (va.gaapTTMNetIncome != nil && *va.gaapTTMNetIncome <= 1e-6) || (va.financialCurrency != "" && va.tradingCurrency != "" && va.financialCurrency != va.tradingCurrency) || va.earningsDistortionFlag || va.capexCycleFlag || va.ttmStockIssuance != nil || va.activeEquityDilutionFlag || va.lastQCapex != nil || len(va.quarterlyNonOpGaps) > 0 || va.preferredStockBS != nil || va.commonAPIC4QDelta != nil || va.grossCommonAPIC4QDelta != nil || va.equityIssuanceAuditWarning || va.commonIssuanceTruncated || len(va.zeroBuybackQuarters) > 0 {
 			var extras []string
 			if va.betaBlume != nil {
 				extras = append(extras, fmt.Sprintf("5y_blume_beta=%.2f", *va.betaBlume))
@@ -1263,7 +1369,7 @@ func (e *evidenceCollector) record(toolName string, args map[string]any, output 
 				}
 				extras = append(extras, eqNote)
 			}
-			if va.preferredStockBS != nil || va.preferredStockBS4QDelta != nil || va.commonAPIC4QDelta != nil || va.equityIssuanceAuditWarning {
+			if va.preferredStockBS != nil || va.preferredStockBS4QDelta != nil || va.commonAPIC4QDelta != nil || va.grossCommonAPIC4QDelta != nil || va.equityIssuanceAuditWarning || va.commonIssuanceTruncated {
 				var parts []string
 				if va.preferredStockBS != nil {
 					p := fmt.Sprintf("bs_pref=%s", formatUSDCompact(*va.preferredStockBS))
@@ -1275,11 +1381,22 @@ func (e *evidenceCollector) record(toolName string, args map[string]any, output 
 					}
 					parts = append(parts, p)
 				}
-				if va.commonAPIC4QDelta != nil {
+				if va.grossCommonAPIC4QDelta != nil {
+					p := fmt.Sprintf("gross_apic_4q_delta=%s", formatUSDCompact(*va.grossCommonAPIC4QDelta))
+					if va.commonAPIC4QDeltaExSBC != nil {
+						p += fmt.Sprintf(" (ex_sbc=%s)", formatUSDCompact(*va.commonAPIC4QDeltaExSBC))
+					}
+					parts = append(parts, p)
+				} else if va.commonAPIC4QDelta != nil {
 					parts = append(parts, fmt.Sprintf("apic_4q_delta=%s", formatUSDCompact(*va.commonAPIC4QDelta)))
 				}
+				if va.commonIssuanceTruncated {
+					parts = append(parts, fmt.Sprintf("common_issuance_truncated=TRUE (nonzero_qs=%d)", va.commonIssuanceNonzeroQs))
+				}
 				note := strings.Join(parts, ", ")
-				if va.equityIssuanceAuditWarning {
+				if va.commonIssuanceAuditNote != "" {
+					note += fmt.Sprintf(" [%s]", va.commonIssuanceAuditNote)
+				} else if va.equityIssuanceAuditWarning {
 					note += " [VERIFY_FULL_YTD_EQUITY_ISSUANCE_IN_10Q_8K]"
 				}
 				extras = append(extras, strings.TrimSpace(note))
@@ -1477,12 +1594,18 @@ type valuationAnchors struct {
 	shortTermInvestments        *float64
 	stInvestmentsPctOfCash      *float64
 	pureCashNetDebt             *float64
+	marketCap                   *float64
 	ttmStockIssuance            *float64
 	ttmCommonIssuance           *float64
 	ttmPreferredIssuance        *float64
 	preferredStockBS            *float64
 	preferredStockBS4QDelta     *float64
+	grossCommonAPIC4QDelta      *float64
+	commonAPIC4QDeltaExSBC      *float64
 	commonAPIC4QDelta           *float64
+	commonIssuanceNonzeroQs     int
+	commonIssuanceTruncated     bool
+	commonIssuanceAuditNote     string
 	preferredIssuanceSource     string
 	equityIssuanceAuditWarning  bool
 	zeroBuybackQuarters         []string
@@ -1557,12 +1680,18 @@ func parseValuationAnchors(output string) valuationAnchors {
 		ShortTermInvestments        *float64            `json:"short_term_investments"`
 		STInvestmentsPctOfCash      *float64            `json:"st_investments_pct_of_cash"`
 		PureCashNetDebt             *float64            `json:"pure_cash_net_debt"`
+		MarketCap                   *float64            `json:"market_cap"`
 		TTMStockIssuance            *float64            `json:"ttm_stock_issuance"`
 		TTMCommonIssuance           *float64            `json:"ttm_common_issuance"`
 		TTMPreferredIssuance        *float64            `json:"ttm_preferred_issuance"`
 		PreferredStockBS            *float64            `json:"preferred_stock_bs"`
 		PreferredStockBS4QDelta     *float64            `json:"preferred_stock_bs_4q_delta"`
+		GrossCommonAPIC4QDelta      *float64            `json:"gross_common_apic_4q_delta"`
+		CommonAPIC4QDeltaExSBC      *float64            `json:"common_apic_4q_delta_ex_sbc"`
 		CommonAPIC4QDelta           *float64            `json:"common_apic_4q_delta"`
+		CommonIssuanceNonzeroQs     int                 `json:"common_issuance_nonzero_qs"`
+		CommonIssuanceTruncated     bool                `json:"common_issuance_truncated"`
+		CommonIssuanceAuditNote     string              `json:"common_issuance_audit_note"`
 		PreferredIssuanceSource     string              `json:"preferred_issuance_source"`
 		EquityIssuanceAuditWarning  bool                `json:"equity_issuance_audit_warning"`
 		ZeroBuybackQuarters         []string            `json:"zero_buyback_quarters"`
@@ -1672,12 +1801,18 @@ func parseValuationAnchors(output string) valuationAnchors {
 		shortTermInvestments:        raw.ShortTermInvestments,
 		stInvestmentsPctOfCash:      raw.STInvestmentsPctOfCash,
 		pureCashNetDebt:             raw.PureCashNetDebt,
+		marketCap:                   raw.MarketCap,
 		ttmStockIssuance:            raw.TTMStockIssuance,
 		ttmCommonIssuance:           raw.TTMCommonIssuance,
 		ttmPreferredIssuance:        raw.TTMPreferredIssuance,
 		preferredStockBS:            raw.PreferredStockBS,
 		preferredStockBS4QDelta:     raw.PreferredStockBS4QDelta,
+		grossCommonAPIC4QDelta:      raw.GrossCommonAPIC4QDelta,
+		commonAPIC4QDeltaExSBC:      raw.CommonAPIC4QDeltaExSBC,
 		commonAPIC4QDelta:           raw.CommonAPIC4QDelta,
+		commonIssuanceNonzeroQs:     raw.CommonIssuanceNonzeroQs,
+		commonIssuanceTruncated:     raw.CommonIssuanceTruncated,
+		commonIssuanceAuditNote:     raw.CommonIssuanceAuditNote,
 		preferredIssuanceSource:     raw.PreferredIssuanceSource,
 		equityIssuanceAuditWarning:  raw.EquityIssuanceAuditWarning,
 		zeroBuybackQuarters:         raw.ZeroBuybackQuarters,

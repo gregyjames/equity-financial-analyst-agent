@@ -1235,3 +1235,62 @@ func TestEvidenceCollector_GOOGLDistortionsCapexWideCollarAndBetaLabels(t *testi
 		}
 	}
 }
+
+func TestMarketDateString_EasternTime(t *testing.T) {
+	// 2026-11-24T01:30:00Z is 2026-11-23 20:30:00 EST in America/New_York
+	utcTime, err := time.Parse(time.RFC3339, "2026-11-24T01:30:00Z")
+	if err != nil {
+		t.Fatalf("time.Parse error: %v", err)
+	}
+	got := marketDateString(utcTime)
+	want := "2026-11-23"
+	if got != want {
+		t.Errorf("marketDateString(%v) = %q, want %q", utcTime, got, want)
+	}
+}
+
+func TestEvidenceCollector_GrossAPICDeltaAndCommonIssuanceTruncation(t *testing.T) {
+	ec := &evidenceCollector{targetTicker: "GOOGL"}
+	ec.record("get_ticker_overview", map[string]any{"ticker": "GOOGL"}, `{
+		"results": {
+			"market_cap": 3260000000000.0
+		}
+	}`)
+	ec.record("get_valuation_analysis", map[string]any{"ticker": "GOOGL"}, `{
+		"ticker": "GOOGL",
+		"market_cap": 3470000000000.0,
+		"ttm_stock_issuance": 12370000000.0,
+		"ttm_common_issuance": 12370000000.0,
+		"preferred_stock_bs": 18020000000.0,
+		"preferred_stock_bs_4q_delta": 18020000000.0,
+		"preferred_issuance_source": "balance_sheet_4q_delta",
+		"gross_common_apic_4q_delta": 53940000000.0,
+		"common_apic_4q_delta_ex_sbc": 23530000000.0,
+		"common_apic_4q_delta": 23530000000.0,
+		"common_issuance_nonzero_qs": 1,
+		"common_issuance_truncated": true,
+		"common_issuance_audit_note": "Cash flow feed captured only 1 quarter(s) of common issuance ($12.37B) while balance sheet Common+APIC expanded +$53.94B gross (+$23.53B ex-SBC); cumulative YTD common/ATM offerings should be cross-checked in SEC filings",
+		"equity_issuance_audit_warning": true,
+		"zero_buyback_quarters": ["2026-09-30", "2026-06-30", "2026-03-31"]
+	}`)
+
+	snap := ec.snapshot()
+	if snap.MarketCap != 3470000000000.0 {
+		t.Errorf("expected live valuation market_cap 3470000000000, got %.0f", snap.MarketCap)
+	}
+	if len(snap.Entries) != 2 {
+		t.Fatalf("expected 2 evidence entries, got %d", len(snap.Entries))
+	}
+	entry := snap.Entries[1]
+	for _, want := range []string{
+		"bs_pref=$18.02B (+$18.02B 4Q) [src=balance_sheet_4q_delta]",
+		"gross_apic_4q_delta=$53.94B (ex_sbc=$23.53B)",
+		"common_issuance_truncated=TRUE (nonzero_qs=1)",
+		"[Cash flow feed captured only 1 quarter(s) of common issuance ($12.37B) while balance sheet Common+APIC expanded +$53.94B gross (+$23.53B ex-SBC); cumulative YTD common/ATM offerings should be cross-checked in SEC filings]",
+		"zero_buyback_qs=[2026-09-30, 2026-06-30, 2026-03-31]",
+	} {
+		if !strings.Contains(entry, want) {
+			t.Errorf("expected %q in entry, got: %s", want, entry)
+		}
+	}
+}

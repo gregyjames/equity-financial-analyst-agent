@@ -450,6 +450,16 @@ def compute_ttm_fcf_from_cashflow(cf_df: pd.DataFrame | None) -> dict[str, float
     ttm_preferred_issuance = _sum_q_cols(cf_df, ["Preferred Stock Issuance", "Issuance Of Preferred Stock"], q_cols)
     ttm_capital_stock_issuance = _sum_q_cols(cf_df, ["Issuance Of Capital Stock"], q_cols)
 
+    # Count non-zero quarters of common stock issuance across the 4 quarterly cash-flow columns
+    common_issuance_nonzero_qs = 0
+    for col in q_cols:
+        for cname in ("Common Stock Issuance", "Proceeds From Issuance Of Common Stock", "Issuance Of Capital Stock"):
+            if cname in cf_df.index:
+                val = pd.to_numeric(cf_df.loc[cname, col], errors="coerce")
+                if pd.notna(val) and abs(float(val)) > 1e-6:
+                    common_issuance_nonzero_qs += 1
+                    break
+
     if (
         ttm_common_issuance is not None
         or ttm_preferred_issuance is not None
@@ -485,6 +495,7 @@ def compute_ttm_fcf_from_cashflow(cf_df: pd.DataFrame | None) -> dict[str, float
         "ttm_common_issuance": ttm_common_issuance,
         "ttm_preferred_issuance": ttm_preferred_issuance,
         "ttm_capital_stock_issuance": ttm_capital_stock_issuance,
+        "common_issuance_nonzero_qs": common_issuance_nonzero_qs,
         "ttm_stock_issuance": stock_issuance,
         "ttm_stock_repurchase": stock_repurchase,
         "ttm_debt_issuance": debt_issuance,
@@ -1025,15 +1036,17 @@ def compute_valuation(
     qoq_capex_growth_pct = cf_ttm.get("qoq_capex_growth_pct")
     net_equity_issuance: float | None = None
     ttm_capital_stock_issuance = cf_ttm.get("ttm_capital_stock_issuance")
+    common_issuance_nonzero_qs = cf_ttm.get("common_issuance_nonzero_qs") or 0
     zero_buyback_quarters = cf_ttm.get("zero_buyback_quarters") or []
 
     bs_sig = extract_bs_equity_issuance_signals(bs_df)
     preferred_stock_bs = _scale(bs_sig["preferred_stock_bs"])
     preferred_stock_bs_4q_delta = _scale(bs_sig["preferred_stock_bs_4q_delta"])
-    apic_gross = _scale(bs_sig["common_apic_4q_delta_gross"])
-    common_apic_4q_delta: float | None = None
-    if apic_gross is not None:
-        common_apic_4q_delta = max(0.0, apic_gross - float(cf_ttm["ttm_sbc"] or 0.0))
+    gross_common_apic_4q_delta = _scale(bs_sig["common_apic_4q_delta_gross"])
+    common_apic_4q_delta_ex_sbc: float | None = None
+    if gross_common_apic_4q_delta is not None:
+        common_apic_4q_delta_ex_sbc = max(0.0, gross_common_apic_4q_delta - float(cf_ttm["ttm_sbc"] or 0.0))
+    common_apic_4q_delta = common_apic_4q_delta_ex_sbc
 
     preferred_issuance_source: str | None = None
     if (
@@ -1052,8 +1065,30 @@ def compute_valuation(
         else:
             ttm_stock_issuance = float(ttm_preferred_issuance)
 
+    # Detect if cash-flow common stock issuance is truncated (e.g. only 1 quarter captured despite large BS APIC increase)
+    t_comm = float(ttm_common_issuance or 0.0)
+    common_issuance_truncated = bool(
+        common_issuance_nonzero_qs <= 1
+        and (
+            (common_apic_4q_delta_ex_sbc is not None and common_apic_4q_delta_ex_sbc > max(t_comm, 1.0))
+            or (gross_common_apic_4q_delta is not None and gross_common_apic_4q_delta > 1.5 * max(t_comm, 1.0))
+        )
+    )
+
+    common_issuance_audit_note: str | None = None
+    if common_issuance_truncated:
+        gross_str = f"${gross_common_apic_4q_delta/1e9:.2f}B" if gross_common_apic_4q_delta else "N/A"
+        ex_sbc_str = f"${common_apic_4q_delta_ex_sbc/1e9:.2f}B" if common_apic_4q_delta_ex_sbc else "N/A"
+        comm_str = f"${t_comm/1e9:.2f}B"
+        common_issuance_audit_note = (
+            f"Cash flow feed captured only {common_issuance_nonzero_qs} quarter(s) of common issuance ({comm_str}) "
+            f"while balance sheet Common+APIC expanded +{gross_str} gross (+{ex_sbc_str} ex-SBC); "
+            f"cumulative YTD common/ATM offerings should be cross-checked in SEC filings"
+        )
+
     equity_issuance_audit_warning = bool(
-        (common_apic_4q_delta is not None and common_apic_4q_delta > 1.5 * max(float(ttm_common_issuance or 0.0), 1.0))
+        common_issuance_truncated
+        or (common_apic_4q_delta is not None and common_apic_4q_delta > 1.5 * max(t_comm, 1.0))
         or (
             preferred_stock_bs is not None
             and preferred_stock_bs > 0.0
@@ -1347,7 +1382,12 @@ def compute_valuation(
         "preferred_issuance_source": preferred_issuance_source,
         "preferred_stock_bs": round_opt(preferred_stock_bs, 0) if (preferred_stock_bs or 0.0) > 0.0 else None,
         "preferred_stock_bs_4q_delta": round_opt(preferred_stock_bs_4q_delta, 0) if (preferred_stock_bs_4q_delta or 0.0) > 0.0 else None,
+        "gross_common_apic_4q_delta": round_opt(gross_common_apic_4q_delta, 0) if (gross_common_apic_4q_delta or 0.0) > 0.0 else None,
+        "common_apic_4q_delta_ex_sbc": round_opt(common_apic_4q_delta_ex_sbc, 0) if (common_apic_4q_delta_ex_sbc or 0.0) > 0.0 else None,
         "common_apic_4q_delta": round_opt(common_apic_4q_delta, 0) if (common_apic_4q_delta or 0.0) > 0.0 else None,
+        "common_issuance_nonzero_qs": common_issuance_nonzero_qs,
+        "common_issuance_truncated": True if common_issuance_truncated else None,
+        "common_issuance_audit_note": common_issuance_audit_note,
         "equity_issuance_audit_warning": True if equity_issuance_audit_warning else None,
         "zero_buyback_quarters": zero_buyback_quarters if zero_buyback_quarters else None,
         "last_q_capex": round_opt(last_q_capex, 0),

@@ -1642,6 +1642,70 @@ def test_googl_r5_bs_preferred_apic_audit_and_zero_buyback_quarters(monkeypatch)
     assert res["zero_buyback_quarters"] == ["2026-09-30", "2026-06-30", "2026-03-31"]
 
 
+def test_googl_r6_gross_apic_delta_and_common_issuance_truncation(monkeypatch):
+    import pandas as pd
+    import valuation
+
+    # Cashflow has 1 quarter of common stock issuance (12.37B), 0 in others (nonzero_qs = 1).
+    # Balance sheet has Common + APIC jumping from 100B to 153.94B (+53.94B gross).
+    # SBC is 10B -> ex_sbc APIC delta is 43.94B.
+    # Because common_issuance_nonzero_qs <= 1 and 43.94B > 12.37B, common_issuance_truncated must be True.
+    class _FakeGOOGLR6:
+        quarterly_income_stmt = pd.DataFrame(
+            {"2026-09-30": [100e9, 30e9, 30e9, 25e9]},
+            index=["Total Revenue", "Gross Profit", "Operating Income", "Net Income"],
+        )
+        quarterly_cashflow = pd.DataFrame(
+            {
+                "2026-09-30": [40e9, -35e9, 2.5e9, 12.37e9, 0.0, -5e9],
+                "2026-06-30": [40e9, -35e9, 2.5e9, 0.0, 0.0, -5e9],
+                "2026-03-31": [40e9, -35e9, 2.5e9, 0.0, 0.0, -5e9],
+                "2025-12-31": [40e9, -35e9, 2.5e9, 0.0, 0.0, -5e9],
+            },
+            index=[
+                "Operating Cash Flow",
+                "Capital Expenditure",
+                "Stock Based Compensation",
+                "Common Stock Issuance",
+                "Preferred Stock Issuance",
+                "Repurchase Of Capital Stock",
+            ],
+        )
+        quarterly_balance_sheet = pd.DataFrame(
+            {
+                "2026-09-30": [40e9, 100e9, 0.0, 153.94e9],
+                "2026-06-30": [40e9, 100e9, 0.0, 130.00e9],
+                "2026-03-31": [40e9, 100e9, 0.0, 115.00e9],
+                "2025-12-31": [40e9, 100e9, 0.0, 100.00e9],
+            },
+            index=["Total Debt", "Cash And Cash Equivalents", "Preferred Stock", "Additional Paid In Capital"],
+        )
+        info = {
+            "shortName": "Alphabet Inc.",
+            "sector": "Communication Services",
+            "currentPrice": 200.0,
+            "marketCap": 2400e9,
+            "totalDebt": 40e9,
+            "totalCash": 100e9,
+            "sharesOutstanding": 12e9,
+            "beta": 1.05,
+        }
+
+    monkeypatch.setattr(valuation, "get_yf_ticker", lambda _s: _FakeGOOGLR6())
+    res = valuation.compute_valuation("GOOGL_R6", peers=[], risk_free_rate_pct=4.5)
+
+    assert res["gross_common_apic_4q_delta"] == 53.94e9
+    # TTM SBC = 4 * 2.5B = 10B -> ex_sbc delta = 53.94B - 10B = 43.94B
+    assert res["common_apic_4q_delta_ex_sbc"] == 43.94e9
+    assert res["common_apic_4q_delta"] == 43.94e9
+    assert res["common_issuance_nonzero_qs"] == 1
+    assert res["common_issuance_truncated"] is True
+    assert res["equity_issuance_audit_warning"] is True
+    assert "common_issuance_audit_note" in res
+    assert "1 quarter(s)" in res["common_issuance_audit_note"]
+    assert "+$53.94B gross" in res["common_issuance_audit_note"]
+
+
 def test_serve_ndjson_persistent_worker_and_error_recovery():
     bars, _ = _make_synthetic_bars(60)
     proc = subprocess.Popen(
