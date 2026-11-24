@@ -93,7 +93,7 @@ def fetch_yf_ohlcv(ticker: str, lookback_days: int) -> pd.DataFrame:
         return cached.copy()
 
     end_dt = datetime.now(timezone.utc).date() + timedelta(days=1)
-    start_dt = end_dt - timedelta(days=max(lookback_days, 30))
+    start_dt = end_dt - timedelta(days=max(lookback_days, 30) + 20)
     hist = get_yf_ticker(norm).history(
         start=start_dt.isoformat(),
         end=end_dt.isoformat(),

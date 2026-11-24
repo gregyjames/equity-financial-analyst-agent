@@ -1706,6 +1706,34 @@ def test_googl_r6_gross_apic_delta_and_common_issuance_truncation(monkeypatch):
     assert "+$53.94B gross" in res["common_issuance_audit_note"]
 
 
+def test_fetch_yf_ohlcv_pads_lookback_by_20_days(monkeypatch):
+    from datetime import date
+    import pandas as pd
+    import data
+
+    data._CACHE.clear()
+    captured: dict[str, str] = {}
+
+    class _FakeOHLCVTicker:
+        def history(self, start: str, end: str, interval: str = "1d", auto_adjust: bool = True):
+            captured["start"] = start
+            captured["end"] = end
+            return pd.DataFrame({
+                "Date": pd.to_datetime(["2026-11-20", "2026-11-23"]),
+                "Open": [100.0, 101.0],
+                "High": [102.0, 103.0],
+                "Low": [99.0, 100.0],
+                "Close": [101.0, 102.0],
+                "Volume": [1000.0, 1100.0],
+            })
+
+    monkeypatch.setattr(data, "get_yf_ticker", lambda _s: _FakeOHLCVTicker())
+    df = data.fetch_yf_ohlcv("PAD_TEST", 365)
+    assert len(df) == 2
+    delta_days = (date.fromisoformat(captured["end"]) - date.fromisoformat(captured["start"])).days
+    assert delta_days >= 385
+
+
 def test_serve_ndjson_persistent_worker_and_error_recovery():
     bars, _ = _make_synthetic_bars(60)
     proc = subprocess.Popen(

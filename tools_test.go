@@ -82,8 +82,15 @@ func TestExecuteTool(t *testing.T) {
 
 	t.Run("get_current_time", func(t *testing.T) {
 		out := executeTool(ctx, nil, "get_current_time", nil)
-		if _, err := time.Parse(time.RFC3339, out); err != nil {
-			t.Fatalf("expected RFC3339 timestamp, got %q: %v", out, err)
+		if !strings.Contains(out, "(America/New_York)") {
+			t.Fatalf("expected America/New_York timezone in %q", out)
+		}
+		parts := strings.SplitN(out, " | UTC: ", 2)
+		if len(parts) != 2 {
+			t.Fatalf("expected ' | UTC: ' separator in %q", out)
+		}
+		if _, err := time.Parse(time.RFC3339, parts[1]); err != nil {
+			t.Fatalf("expected RFC3339 UTC timestamp in %q: %v", out, err)
 		}
 	})
 

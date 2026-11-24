@@ -476,15 +476,20 @@ func buildSynthesisPrompt(originalPrompt, memCtx string, ledger EvidenceLedger, 
 }
 
 func prefetchEarningsGuidanceBrief(ctx context.Context, client *genai.Client, router *ModelRouter, ticker string) string {
+	brief, _ := prefetchEarningsGuidanceBriefWithErr(ctx, client, router, ticker)
+	return brief
+}
+
+func prefetchEarningsGuidanceBriefWithErr(ctx context.Context, client *genai.Client, router *ModelRouter, ticker string) (string, error) {
 	if client == nil || strings.TrimSpace(ticker) == "" {
-		return ""
+		return "", nil
 	}
 	fastModel := "gemini-2.5-flash"
 	if router != nil {
 		fastModel = router.For(TierFast)
 	}
 
-	briefCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	briefCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 
 	systemInstruction := "You are a senior institutional equity research analyst. Your job is to search Google and return a concise, factual, grounded financial brief covering recent earnings guidance, segment performance, capital offerings, and supply chain context."
@@ -506,24 +511,28 @@ State verified numbers and dates directly without introductory fluff.`, ticker)
 			SystemInstruction: genai.Ptr(systemInstruction),
 			Input:             &input,
 			Tools:             tools,
+			GenerationConfig: &ix.GenerationConfig{
+				ThinkingLevel:   ix.ThinkingLevel("low").ToPointer(),
+				MaxOutputTokens: genai.Ptr(2048),
+			},
 		}),
 	})
 	if err != nil {
-		return ""
+		return "", err
 	}
 	inter := resp.GetInteraction()
 	if inter == nil {
-		return ""
+		return "", fmt.Errorf("empty interaction response")
 	}
 	text := inter.GetOutputText()
 	if text == nil || strings.TrimSpace(*text) == "" {
 		inter.PopulateOutputProperties()
 		text = inter.GetOutputText()
 	}
-	if text == nil {
-		return ""
+	if text == nil || strings.TrimSpace(*text) == "" {
+		return "", fmt.Errorf("empty text output (status=%v, errors=%s)", inter.Status, formatInteractionErrors(inter.Errors))
 	}
-	return strings.TrimSpace(*text)
+	return strings.TrimSpace(*text), nil
 }
 
 type prefetchSpec struct {
@@ -554,7 +563,18 @@ func (a *Agent) prefetchCoreData(ctx context.Context, normTicker string, evidenc
 		guidanceWg.Add(1)
 		go func() {
 			defer guidanceWg.Done()
-			guidanceBrief = prefetchEarningsGuidanceBrief(ctx, a.cfg.Client, a.router, normTicker)
+			gStart := time.Now()
+			var gErr error
+			guidanceBrief, gErr = prefetchEarningsGuidanceBriefWithErr(ctx, a.cfg.Client, a.router, normTicker)
+			if a.cfg.Verbose {
+				if gErr != nil {
+					fmt.Fprintf(os.Stderr, "[prefetch] earnings_guidance_brief(%s) ERROR after %s: %v\n",
+						normTicker, time.Since(gStart).Round(time.Millisecond), gErr)
+				} else {
+					fmt.Fprintf(os.Stderr, "[prefetch] earnings_guidance_brief(%s) -> %d bytes (%s)\n",
+						normTicker, len(guidanceBrief), time.Since(gStart).Round(time.Millisecond))
+				}
+			}
 			if strings.TrimSpace(guidanceBrief) != "" && evidence != nil {
 				evidence.record("guidance_brief", map[string]any{"ticker": normTicker}, guidanceBrief)
 			}

@@ -536,7 +536,12 @@ func executeTool(ctx context.Context, c *rest.Client, name string, args map[stri
 
 func executeToolWithMemory(ctx context.Context, c *rest.Client, store *MemoryStore, name string, args map[string]any) string {
 	if name == "get_current_time" {
-		return time.Now().UTC().Format(time.RFC3339)
+		now := time.Now()
+		loc, err := time.LoadLocation("America/New_York")
+		if err != nil {
+			loc = time.FixedZone("EST", -5*3600)
+		}
+		return fmt.Sprintf("%s | UTC: %s", now.In(loc).Format("2006-01-02 15:04 MST (America/New_York)"), now.UTC().Format(time.RFC3339))
 	}
 
 	switch name {

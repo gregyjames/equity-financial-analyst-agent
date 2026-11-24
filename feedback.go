@@ -171,7 +171,7 @@ var (
 	reExplicitSector   = regexp.MustCompile(`(?im)(?:sector|industry)\*{0,2}\s*[:\-]\*{0,2}\s*\*{0,2}([^\n|*]+)\*{0,2}`)
 	reDollarAmount     = regexp.MustCompile(`\$([0-9,]+(?:\.[0-9]+)?)(?:\s*([KMBTkmbt])\b)?`)
 	reHeadingTicker    = regexp.MustCompile(`\(([A-Z]{1,5})\)`)
-	reMoatRatingCheck  = regexp.MustCompile(`(?i)(?:moat(?:\s+rating)?\*{0,2}\s*[:\-]?\s*\*{0,2}(?:wide|narrow|none)\*{0,2}|\*{2}(?:wide|narrow|none)\*{2}\s*moat)`)
+	reMoatRatingCheck  = regexp.MustCompile(`(?i)(?:moat(?:\s+rating)?\s*\*{0,2}\s*[:\-]?\s*\*{0,2}\s*(?:wide|narrow|none)\*{0,2}|\*{2}(?:wide|narrow|none)\*{2}\s*moat)`)
 	reVolatilityCheck  = regexp.MustCompile(`(?i)\b(?:atr(?:-?14)?|var\b|drawdown|annualized\s+vol(?:atility)?|volatility\s+regime)\b`)
 	reScenarioBull     = regexp.MustCompile(`(?i)\bbull\b`)
 	reScenarioBase     = regexp.MustCompile(`(?i)\bbase\b`)

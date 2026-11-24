@@ -87,6 +87,12 @@ Strong brand.
 	if !strings.Contains(joined, "Volatility Profile") {
 		t.Fatalf("expected missing Volatility Profile in missing items, got: %v", failRes.MissingItems)
 	}
+
+	boldColonReport := strings.Replace(validSampleReport, "- Moat Rating: **Wide** | Moat Trend: **Stable**", "**Moat Rating:** Wide | **Moat Trend:** Stable", 1)
+	boldColonRes := EvaluateReportRubric(boldColonReport)
+	if !boldColonRes.Passed || boldColonRes.Score != 100 {
+		t.Fatalf("expected bold-colon Moat Rating format to pass rubric, got score=%d missing=%v", boldColonRes.Score, boldColonRes.MissingItems)
+	}
 }
 
 func TestExtractThesisSnapshot(t *testing.T) {
