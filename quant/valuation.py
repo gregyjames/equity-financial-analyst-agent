@@ -684,9 +684,14 @@ def _extract_peer_row(
     else:
         p_s_val = info.get("priceToSalesTrailing12Months")
 
-    p_b_val = info.get("priceToBook")
-    if p_b_val is None and mcap and float(mcap) > 0 and equity_override and float(equity_override) > 0:
+    if mcap and float(mcap) > 0 and equity_override and float(equity_override) > 0:
         p_b_val = float(mcap) / float(equity_override)
+    else:
+        raw_pb = info.get("priceToBook")
+        if fx_rate != 1.0 and raw_pb is not None and math.isfinite(float(raw_pb)) and float(raw_pb) > 500.0:
+            p_b_val = None
+        else:
+            p_b_val = raw_pb
 
     p_tbv_val = (
         (float(mcap) / float(tbv_override))

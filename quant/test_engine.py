@@ -1021,9 +1021,9 @@ def test_jpm_bank_mode_pretax_margin_and_otm_skew_definition(monkeypatch):
     # Revenue = 174,000; Pretax = 69,000 -> 39.66%
     assert res["gaap_ttm_pretax_income"] == 69_000.0
     assert abs(res["gaap_ttm_pretax_margin"] - (69_000.0 / 174_000.0 * 100.0)) < 0.05
-    # P/S = 696,000 / 174,000 = 4.00; P/B = 2.18; P/TBV = 696,000 / 280,000 = 2.49
+    # P/S = 696,000 / 174,000 = 4.00; P/B = round(696k / 320k, 2) = 2.17; P/TBV = 696,000 / 280,000 = 2.49
     assert res["price_to_sales"] == 4.0
-    assert res["price_to_book"] == 2.18
+    assert res["price_to_book"] == 2.17
     assert abs(res["price_to_tangible_book"] - 2.49) <= 0.01
     assert res["peer_multiples"]["aligned_peer_medians"]["price_to_book"] == 1.8
 
@@ -1877,6 +1877,43 @@ def test_iter7_get_ticker_info_retries_degraded_and_never_caches_empty(monkeypat
     assert fail_calls["count"] == 3
     assert res_empty == {"shortName": "Degraded No Price"}
     assert ("yf_info", "FAIL_TEST") not in data._CACHE
+
+
+def test_asml_pb_prioritizes_fx_normalized_equity_over_yahoo_pb(monkeypatch):
+    import pandas as pd
+    import valuation
+
+    class _FakeASML:
+        quarterly_income_stmt = pd.DataFrame(
+            {"2026-09-30": [10e9, 5e9, 4e9, 3.5e9, 4.5e9]},
+            index=["Total Revenue", "Gross Profit", "Operating Income", "Net Income", "EBITDA"],
+        )
+        quarterly_cashflow = pd.DataFrame(
+            {"2026-09-30": [5e9, -0.5e9]},
+            index=["Operating Cash Flow", "Capital Expenditure"],
+        )
+        # Equity in EUR = 20.9758e9 * 1.0965 = 23.0e9 USD -> P/B = 515e9 / 23.0e9 = 22.39x
+        quarterly_balance_sheet = pd.DataFrame(
+            {"2026-09-30": [4e9, 14e9, 20.9758321933e9]},
+            index=["Total Debt", "Cash And Cash Equivalents", "Stockholders Equity"],
+        )
+        info = {
+            "financialCurrency": "EUR",
+            "currency": "USD",
+            "_fx_rate_override": 1.0965,
+            "currentPrice": 1336.06,
+            "marketCap": 515e9,
+            "priceToBook": 1147.21,  # Corrupted 50x Yahoo P/B
+            "totalDebt": 4e9,
+            "totalCash": 14e9,
+            "sharesOutstanding": 385e6,
+            "beta": 1.2,
+        }
+
+    monkeypatch.setattr(valuation, "get_yf_ticker", lambda _s: _FakeASML())
+    res = valuation.compute_valuation("ASML_TEST", peers=[], risk_free_rate_pct=4.5)
+    assert abs(res["price_to_book"] - 22.39) < 0.05
+    assert abs(res["peer_multiples"]["target"]["price_to_book"] - 22.39) < 0.05
 
 
 def test_serve_ndjson_persistent_worker_and_error_recovery():
