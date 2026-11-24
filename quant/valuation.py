@@ -937,6 +937,7 @@ def compute_valuation(
     beta: float | None = None,
     beta_r2: float | None = None,
     extra_net_debt: float = 0.0,
+    forward_capex_pct: float | None = None,
 ) -> dict[str, Any]:
     """Orchestrate WACC, Bear/Base/Bull DCF, Reverse-DCF, and Peer Multiples (300s TTL cache)."""
     norm = ticker.strip().upper()
@@ -952,6 +953,7 @@ def compute_valuation(
         round_opt(beta, 2),
         round_opt(beta_r2, 3),
         round_opt(extra_net_debt, 0),
+        round_opt(forward_capex_pct, 4),
     )
     hit, cached = ttl_cache_get(cache_key)
     if hit:
@@ -1080,10 +1082,14 @@ def compute_valuation(
         gross_str = f"${gross_common_apic_4q_delta/1e9:.2f}B" if gross_common_apic_4q_delta else "N/A"
         ex_sbc_str = f"${common_apic_4q_delta_ex_sbc/1e9:.2f}B" if common_apic_4q_delta_ex_sbc else "N/A"
         comm_str = f"${t_comm/1e9:.2f}B"
+        pref_str = f"${float(ttm_preferred_issuance or 0.0)/1e9:.2f}B"
+        sub_str = f"${(t_comm + float(ttm_preferred_issuance or 0.0))/1e9:.2f}B"
         common_issuance_audit_note = (
-            f"Cash flow feed captured only {common_issuance_nonzero_qs} quarter(s) of common issuance ({comm_str}) "
-            f"while balance sheet Common+APIC expanded +{gross_str} gross (+{ex_sbc_str} ex-SBC); "
-            f"cumulative YTD common/ATM offerings should be cross-checked in SEC filings"
+            f"AUTOMATED CASH-FLOW FEED IS INCOMPLETE (captured only {common_issuance_nonzero_qs}Q common={comm_str} "
+            f"+ BS preferred delta={pref_str} = {sub_str} partial subtotal). "
+            f"Balance Sheet Common+APIC jumped +{gross_str} gross (+{ex_sbc_str} ex-SBC), which is NET of RSU tax withholdings "
+            f"and share retirements — so gross common issuance is typically HIGHER than the ex-SBC APIC delta. "
+            f"Reconcile and SUM all documented YTD common/ATM/private-placement + preferred tranches from filings rather than citing the partial subtotal as total TTM issuance."
         )
 
     equity_issuance_audit_warning = bool(
@@ -1307,11 +1313,26 @@ def compute_valuation(
         if ttm_ocf is not None and fcff_ttm is not None and shares and float(shares) > 0.0:
             ocf_margin = float(ttm_ocf) / float(gaap_ttm_rev)
             curr_capex_pct = float(ttm_capex) / float(gaap_ttm_rev)
-            steady_capex_pct = min(curr_capex_pct, 0.18)
-            y2_capex_pct = (curr_capex_pct + steady_capex_pct) / 2.0
             base_growth = fcf_growth_pct / 100.0
             g1 = min(base_growth, 0.16) if float(gaap_ttm_rev) >= 100e9 else min(base_growth, 0.20)
-            taper_ratio = steady_capex_pct / curr_capex_pct if curr_capex_pct > 0.0 else 1.0
+
+            run_rate_capex_pct = (
+                min((float(last_q_capex) * 4.0) / float(gaap_ttm_rev), 0.45)
+                if (last_q_capex is not None and float(last_q_capex) * 4.0 > float(ttm_capex))
+                else curr_capex_pct
+            )
+            if (
+                forward_capex_pct is not None
+                and math.isfinite(float(forward_capex_pct))
+                and 0.05 <= float(forward_capex_pct) <= 0.65
+            ):
+                y1_capex_pct = float(forward_capex_pct)
+            else:
+                y1_capex_pct = min(max(curr_capex_pct, run_rate_capex_pct / (1.0 + g1)), 0.45)
+
+            steady_capex_pct = min(y1_capex_pct, 0.20)
+            y2_capex_pct = max(y1_capex_pct * 0.92, steady_capex_pct)
+            taper_ratio = steady_capex_pct / y1_capex_pct if y1_capex_pct > 0.0 else 1.0
             g2 = max(0.06, min(g1 * taper_ratio, 0.12))
             tg = 0.025
             w = max(tg + 0.0025, wacc_pct / 100.0)
@@ -1320,13 +1341,16 @@ def compute_valuation(
             rev_t = float(gaap_ttm_rev)
             pv_fcff = 0.0
             fcff_y5 = float(fcff_ttm)
+            y1_implied_capex = float(ttm_capex)
             for yr in range(1, 6):
                 if yr <= 2:
                     rev_t *= 1.0 + g1
-                    c_pct = curr_capex_pct if yr == 1 else y2_capex_pct
+                    c_pct = y1_capex_pct if yr == 1 else y2_capex_pct
+                    if yr == 1:
+                        y1_implied_capex = rev_t * c_pct
                 else:
                     rev_t *= 1.0 + g2
-                    c_pct = min(curr_capex_pct, y2_capex_pct - (y2_capex_pct - steady_capex_pct) * ((yr - 2) / 3.0))
+                    c_pct = min(y1_capex_pct, y2_capex_pct - (y2_capex_pct - steady_capex_pct) * ((yr - 2) / 3.0))
                 fcff_y = rev_t * (ocf_margin - c_pct) + interest_at
                 pv_fcff += fcff_y / ((1.0 + w) ** yr)
                 if yr == 5:
@@ -1339,8 +1363,9 @@ def compute_valuation(
                 normalized_capex_dcf_base = two_stage_capex_dcf_base
                 normalized_mid_cycle_fcff = fcff_y5
                 two_stage_capex_assumptions = (
-                    f"Y1-2 elevated Capex ({curr_capex_pct*100:.1f}%->{y2_capex_pct*100:.1f}% rev, g1={g1*100:.1f}% rev growth); "
-                    f"Y3-5 taper to {steady_capex_pct*100:.1f}% rev (g2={g2*100:.1f}% rev growth); 2.5% terminal growth"
+                    f"Y1 Capex={y1_capex_pct*100:.1f}% rev (${y1_implied_capex/1e9:.1f}B), "
+                    f"Y2={y2_capex_pct*100:.1f}% rev (g1={g1*100:.1f}% rev growth); "
+                    f"Y3-5 smooth taper to Y5={steady_capex_pct*100:.1f}% rev (g2={g2*100:.1f}% rev growth); 2.5% terminal growth"
                 )
 
     peer_info = fetch_peer_multiples(
@@ -1387,6 +1412,7 @@ def compute_valuation(
         "common_apic_4q_delta": round_opt(common_apic_4q_delta, 0) if (common_apic_4q_delta or 0.0) > 0.0 else None,
         "common_issuance_nonzero_qs": common_issuance_nonzero_qs,
         "common_issuance_truncated": True if common_issuance_truncated else None,
+        "issuance_feed_incomplete": True if common_issuance_truncated else None,
         "common_issuance_audit_note": common_issuance_audit_note,
         "equity_issuance_audit_warning": True if equity_issuance_audit_warning else None,
         "zero_buyback_quarters": zero_buyback_quarters if zero_buyback_quarters else None,

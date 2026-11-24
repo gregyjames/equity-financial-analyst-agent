@@ -1251,6 +1251,21 @@ func TestMarketDateString_EasternTime(t *testing.T) {
 
 func TestEvidenceCollector_GrossAPICDeltaAndCommonIssuanceTruncation(t *testing.T) {
 	ec := &evidenceCollector{targetTicker: "GOOGL"}
+	ec.record("analyze_price_volatility", map[string]any{"ticker": "GOOGL"}, `{
+		"ticker": "GOOGL",
+		"latest_close": 282.10,
+		"annualized_vol_20d_pct": 61.35,
+		"max_drawdown_pct": -30.88,
+		"volatility_regime": "high",
+		"trend_signal": "bearish_below_50_200",
+		"returns_pct": {
+			"one_week_pct": -2.10,
+			"one_month_pct": -8.50,
+			"three_month_pct": -15.20,
+			"six_month_pct": -22.40,
+			"one_year_pct": 4.10
+		}
+	}`)
 	ec.record("get_ticker_overview", map[string]any{"ticker": "GOOGL"}, `{
 		"results": {
 			"market_cap": 3260000000000.0
@@ -1259,8 +1274,11 @@ func TestEvidenceCollector_GrossAPICDeltaAndCommonIssuanceTruncation(t *testing.
 	ec.record("get_valuation_analysis", map[string]any{"ticker": "GOOGL"}, `{
 		"ticker": "GOOGL",
 		"market_cap": 3470000000000.0,
-		"ttm_stock_issuance": 12370000000.0,
+		"ttm_stock_issuance": 30390000000.0,
 		"ttm_common_issuance": 12370000000.0,
+		"ttm_preferred_issuance": 18020000000.0,
+		"ttm_stock_repurchase": 5500000000.0,
+		"net_equity_issuance": 24890000000.0,
 		"preferred_stock_bs": 18020000000.0,
 		"preferred_stock_bs_4q_delta": 18020000000.0,
 		"preferred_issuance_source": "balance_sheet_4q_delta",
@@ -1269,6 +1287,7 @@ func TestEvidenceCollector_GrossAPICDeltaAndCommonIssuanceTruncation(t *testing.
 		"common_apic_4q_delta": 23530000000.0,
 		"common_issuance_nonzero_qs": 1,
 		"common_issuance_truncated": true,
+		"issuance_feed_incomplete": true,
 		"common_issuance_audit_note": "Cash flow feed captured only 1 quarter(s) of common issuance ($12.37B) while balance sheet Common+APIC expanded +$53.94B gross (+$23.53B ex-SBC); cumulative YTD common/ATM offerings should be cross-checked in SEC filings",
 		"equity_issuance_audit_warning": true,
 		"zero_buyback_quarters": ["2026-09-30", "2026-06-30", "2026-03-31"]
@@ -1278,11 +1297,15 @@ func TestEvidenceCollector_GrossAPICDeltaAndCommonIssuanceTruncation(t *testing.
 	if snap.MarketCap != 3470000000000.0 {
 		t.Errorf("expected live valuation market_cap 3470000000000, got %.0f", snap.MarketCap)
 	}
-	if len(snap.Entries) != 2 {
-		t.Fatalf("expected 2 evidence entries, got %d", len(snap.Entries))
+	if len(snap.Entries) != 3 {
+		t.Fatalf("expected 3 evidence entries, got %d", len(snap.Entries))
 	}
-	entry := snap.Entries[1]
+	if !strings.Contains(snap.Entries[0], "returns_pct=[1w=-2.10%, 1m=-8.50%, 3m=-15.20%, 6m=-22.40%, 1y=4.10%]") {
+		t.Errorf("expected returns_pct in volatility entry, got: %s", snap.Entries[0])
+	}
+	entry := snap.Entries[2]
 	for _, want := range []string{
+		"equity_issuance: PARTIAL_CF_SUBTOTAL=$30.39B (common=$12.37B, pref=$18.02B), repurchased=$5.50B, net_dilution=$24.89B, debt_issued=$0 [ISSUANCE_FEED_INCOMPLETE]",
 		"bs_pref=$18.02B (+$18.02B 4Q) [src=balance_sheet_4q_delta]",
 		"gross_apic_4q_delta=$53.94B (ex_sbc=$23.53B)",
 		"common_issuance_truncated=TRUE (nonzero_qs=1)",

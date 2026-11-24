@@ -8,8 +8,73 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+from scipy.optimize import brentq
+from scipy.stats import norm
 
 from data import get_yf_ticker, round_opt, ttl_cache_get, ttl_cache_set
+
+
+def _bs_implied_vol(
+    price: float,
+    spot: float,
+    strike: float,
+    t_years: float,
+    rf: float,
+    is_call: bool,
+) -> float | None:
+    """Solve Black-Scholes implied volatility (decimal) from option mid price via brentq."""
+    if (
+        price <= 0.0
+        or spot <= 0.0
+        or strike <= 0.0
+        or t_years <= 0.0
+        or not (math.isfinite(price) and math.isfinite(spot) and math.isfinite(strike) and math.isfinite(t_years))
+    ):
+        return None
+    disc = math.exp(-rf * t_years)
+    intrinsic = max(0.0, spot - strike * disc) if is_call else max(0.0, strike * disc - spot)
+    if price <= intrinsic + 1e-4:
+        return None
+    sqrt_t = math.sqrt(t_years)
+
+    def _bs_err(sigma: float) -> float:
+        d1 = (math.log(spot / strike) + (rf + 0.5 * sigma * sigma) * t_years) / (sigma * sqrt_t)
+        d2 = d1 - sigma * sqrt_t
+        if is_call:
+            model = spot * float(norm.cdf(d1)) - strike * disc * float(norm.cdf(d2))
+        else:
+            model = strike * disc * float(norm.cdf(-d2)) - spot * float(norm.cdf(-d1))
+        return model - price
+
+    try:
+        f_lo = _bs_err(0.01)
+        f_hi = _bs_err(5.0)
+        if f_lo * f_hi > 0.0:
+            return None
+        iv = float(brentq(_bs_err, 0.01, 5.0, xtol=1e-5, maxiter=100))
+        return iv if math.isfinite(iv) and 0.01 <= iv <= 5.0 else None
+    except Exception:
+        return None
+
+
+def _resolve_contract_iv(
+    row: pd.Series,
+    spot: float,
+    t_years: float,
+    rf: float,
+    is_call: bool,
+) -> float | None:
+    """Resolve contract IV (decimal), overriding corrupted/after-hours Yahoo IVs via Black-Scholes mid price."""
+    yf_raw = row.get("impliedVolatility")
+    yf_iv = float(yf_raw) if (yf_raw is not None and pd.notna(yf_raw) and math.isfinite(float(yf_raw))) else None
+    mid = _mid_price(row)
+    bs_iv = _bs_implied_vol(mid, spot, float(row["strike"]), t_years, rf, is_call) if mid is not None else None
+
+    if yf_iv is None or yf_iv < 0.05 or yf_iv > 5.0:
+        return bs_iv
+    if bs_iv is not None and bs_iv > 0.0 and abs(bs_iv - yf_iv) / bs_iv > 0.35:
+        return bs_iv
+    return yf_iv
 
 
 def _mid_price(row: pd.Series) -> float | None:
@@ -41,22 +106,48 @@ def analyze_option_chain_df(
     def _clean(df: pd.DataFrame) -> pd.DataFrame:
         c = df.copy()
         c["strike"] = pd.to_numeric(c["strike"], errors="coerce")
-        c["impliedVolatility"] = pd.to_numeric(c["impliedVolatility"], errors="coerce")
-        c = c.dropna(subset=["strike", "impliedVolatility"])
-        return c[(c["strike"] > 0.0) & (c["impliedVolatility"] > 0.0)].reset_index(drop=True)
+        if "impliedVolatility" in c.columns:
+            c["impliedVolatility"] = pd.to_numeric(c["impliedVolatility"], errors="coerce")
+        else:
+            c["impliedVolatility"] = float("nan")
+        c = c.dropna(subset=["strike"])
+        has_iv = c["impliedVolatility"].notna() & (c["impliedVolatility"] > 0.0)
+        has_bid = (
+            (pd.to_numeric(c["bid"], errors="coerce").fillna(0.0) > 0.0)
+            if "bid" in c.columns
+            else pd.Series(False, index=c.index)
+        )
+        has_last = (
+            (pd.to_numeric(c["lastPrice"], errors="coerce").fillna(0.0) > 0.0)
+            if "lastPrice" in c.columns
+            else pd.Series(False, index=c.index)
+        )
+        return c[(c["strike"] > 0.0) & (has_iv | has_bid | has_last)].reset_index(drop=True)
 
     calls = _clean(calls_df)
     puts = _clean(puts_df)
     if calls.empty or puts.empty:
         return {"available": False, "reason": "no_valid_iv_quotes"}
 
+    t_years = max(float(dte), 1.0) / 365.0
+    rf_dec = 0.045
+
     atm_call_idx = int((calls["strike"] - spot).abs().idxmin())
     atm_put_idx = int((puts["strike"] - spot).abs().idxmin())
     atm_call_row = calls.loc[atm_call_idx]
     atm_put_row = puts.loc[atm_put_idx]
 
-    atm_call_iv_pct = float(atm_call_row["impliedVolatility"]) * 100.0
-    atm_put_iv_pct = float(atm_put_row["impliedVolatility"]) * 100.0
+    atm_call_iv_dec = _resolve_contract_iv(atm_call_row, spot, t_years, rf_dec, True)
+    atm_put_iv_dec = _resolve_contract_iv(atm_put_row, spot, t_years, rf_dec, False)
+    if atm_call_iv_dec is None and atm_put_iv_dec is None:
+        return {"available": False, "reason": "no_valid_iv_quotes"}
+    if atm_call_iv_dec is None:
+        atm_call_iv_dec = atm_put_iv_dec
+    if atm_put_iv_dec is None:
+        atm_put_iv_dec = atm_call_iv_dec
+
+    atm_call_iv_pct = float(atm_call_iv_dec) * 100.0
+    atm_put_iv_pct = float(atm_put_iv_dec) * 100.0
     atm_iv_pct = (atm_call_iv_pct + atm_put_iv_pct) / 2.0
 
     iv_to_garch: float | None = None
@@ -84,9 +175,12 @@ def analyze_option_chain_df(
     if not otm_puts.empty and not otm_calls.empty:
         put_target_idx = int((otm_puts["strike"] - 0.925 * spot).abs().idxmin())
         call_target_idx = int((otm_calls["strike"] - 1.075 * spot).abs().idxmin())
-        otm_put_iv = float(otm_puts.loc[put_target_idx, "impliedVolatility"]) * 100.0
-        otm_call_iv = float(otm_calls.loc[call_target_idx, "impliedVolatility"]) * 100.0
-        skew_pct = otm_put_iv - otm_call_iv
+        p_iv = _resolve_contract_iv(otm_puts.loc[put_target_idx], spot, t_years, rf_dec, False)
+        c_iv = _resolve_contract_iv(otm_calls.loc[call_target_idx], spot, t_years, rf_dec, True)
+        if p_iv is not None and c_iv is not None:
+            otm_put_iv = float(p_iv) * 100.0
+            otm_call_iv = float(c_iv) * 100.0
+            skew_pct = otm_put_iv - otm_call_iv
 
     # Implied move from ATM straddle mid-price.
     call_mid = _mid_price(atm_call_row)

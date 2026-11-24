@@ -378,6 +378,10 @@ func toolDeclarations() []ix.Tool {
 						"type":        "number",
 						"description": "Optional pro-forma incremental net debt in USD (e.g. 2300000000 for a $2.3B cash/debt acquisition disclosed in 8-K/news) to include in DCF and Reverse-DCF enterprise-to-equity bridge.",
 					},
+					"forward_capex_pct": map[string]any{
+						"type":        "number",
+						"description": "Optional forward Year-1 Capex-to-revenue ratio (e.g. 0.40 for 40%) for the two-stage Capex-cycle DCF when live management Capex guidance is materially above trailing TTM Capex intensity.",
+					},
 				},
 				"required": []string{"ticker"},
 			},
@@ -873,12 +877,14 @@ func executeToolWithMemory(ctx context.Context, c *rest.Client, store *MemorySto
 		}
 		rfPtr := optFloatArg(args, "risk_free_rate_pct", 0.0, 25.0)
 		extraDebtPtr := optFloatArg(args, "extra_net_debt", -1e13, 1e13)
+		forwardCapexPtr := optFloatArg(args, "forward_capex_pct", 0.05, 0.65)
 		out, err := runQuantPython(ctx, quantRequest{
 			Action:          "valuation",
 			Ticker:          ticker,
 			Peers:           peers,
 			RiskFreeRatePct: rfPtr,
 			ExtraNetDebt:    extraDebtPtr,
+			ForwardCapexPct: forwardCapexPtr,
 		})
 		if err != nil {
 			return jsonError(fmt.Sprintf("%v (ensure quant/.venv is set up per README)", err))

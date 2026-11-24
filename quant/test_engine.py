@@ -1360,7 +1360,8 @@ def test_googl_r2_website_preferred_filter_two_stage_capex_liquidity_split_and_c
     # 2. 2-Stage Capex-taper DCF realistic & much lower than instant Year-1 12%-Capex jump
     assert res["capex_cycle_flag"] is True
     assert res["two_stage_capex_dcf_base"] == res["normalized_capex_dcf_base"]
-    assert "Y1-2 elevated Capex" in res["two_stage_capex_assumptions"]
+    assert "Y1 Capex=" in res["two_stage_capex_assumptions"]
+    assert "Y3-5 smooth taper" in res["two_stage_capex_assumptions"]
     # Old Year-1 12% jump would give ~92k FCFF -> much higher than 2-stage taper; verify realistic range
     old_instant_jump_fcff = 140_000.0 - 0.12 * 400_000.0 + 400.0 * 0.79
     old_instant_ps = valuation._dcf_per_share(old_instant_jump_fcff, 12_000.0, -60_000.0, res["wacc"]["wacc_pct"], 12.0)
@@ -1477,7 +1478,7 @@ def test_googl_r3_active_dilution_coupled_two_stage_dcf_and_peer_forward_pe(monk
 
     # 2. Coupled growth-Capex deceleration in 2-stage DCF
     assert "g1=16.0%" in res["two_stage_capex_assumptions"]
-    assert "g2=8.2%" in res["two_stage_capex_assumptions"]
+    assert "g2=9.1%" in res["two_stage_capex_assumptions"]
     assert res["two_stage_capex_dcf_base"] > res["dcf"]["dcf_base_value"]
 
     # 3. forward_pe on peer rows & medians
@@ -1701,9 +1702,11 @@ def test_googl_r6_gross_apic_delta_and_common_issuance_truncation(monkeypatch):
     assert res["common_issuance_nonzero_qs"] == 1
     assert res["common_issuance_truncated"] is True
     assert res["equity_issuance_audit_warning"] is True
+    assert res["issuance_feed_incomplete"] is True
     assert "common_issuance_audit_note" in res
-    assert "1 quarter(s)" in res["common_issuance_audit_note"]
+    assert "1Q common=" in res["common_issuance_audit_note"]
     assert "+$53.94B gross" in res["common_issuance_audit_note"]
+    assert "NET of RSU tax withholdings" in res["common_issuance_audit_note"]
 
 
 def test_fetch_yf_ohlcv_pads_lookback_by_20_days(monkeypatch):
@@ -1732,6 +1735,102 @@ def test_fetch_yf_ohlcv_pads_lookback_by_20_days(monkeypatch):
     assert len(df) == 2
     delta_days = (date.fromisoformat(captured["end"]) - date.fromisoformat(captured["start"])).days
     assert delta_days >= 385
+
+
+def test_iter3_issuance_feed_incomplete_and_run_rate_forward_capex_dcf(monkeypatch):
+    import pandas as pd
+    import engine
+    import valuation
+
+    # TTM Rev = $400B, TTM OCF = $180B (45% margin), TTM CapEx = $135B (33.75% rev),
+    # but Q3 CapEx accelerated to $50B (annualized $200B = 50% of TTM rev -> capped 45% / (1+0.16) = 38.8% Y1!).
+    class _FakeIter3:
+        quarterly_income_stmt = pd.DataFrame(
+            {
+                "2026-09-30": [100e9, 60e9, 35e9, 30e9, 45e9, 0.2e9],
+                "2026-06-30": [100e9, 60e9, 35e9, 30e9, 45e9, 0.2e9],
+                "2026-03-31": [100e9, 60e9, 35e9, 30e9, 45e9, 0.2e9],
+                "2025-12-31": [100e9, 60e9, 35e9, 30e9, 45e9, 0.2e9],
+            },
+            index=["Total Revenue", "Gross Profit", "Operating Income", "Net Income", "EBITDA", "Interest Expense"],
+        )
+        quarterly_cashflow = pd.DataFrame(
+            {
+                "2026-09-30": [45e9, -50e9, 12.37e9, 0.0],
+                "2026-06-30": [45e9, -35e9, 0.0, 0.0],
+                "2026-03-31": [45e9, -25e9, 0.0, 0.0],
+                "2025-12-31": [45e9, -25e9, 0.0, 0.0],
+            },
+            index=["Operating Cash Flow", "Capital Expenditure", "Common Stock Issuance", "Repurchase Of Capital Stock"],
+        )
+        quarterly_balance_sheet = pd.DataFrame(
+            {
+                "2026-09-30": [40e9, 100e9, 150e9],
+                "2025-12-31": [40e9, 100e9, 100e9],
+            },
+            index=["Total Debt", "Cash And Cash Equivalents", "Additional Paid In Capital"],
+        )
+        info = {
+            "shortName": "Alphabet Inc.",
+            "sector": "Communication Services",
+            "currentPrice": 200.0,
+            "marketCap": 2400e9,
+            "totalDebt": 40e9,
+            "totalCash": 100e9,
+            "sharesOutstanding": 12e9,
+            "beta": 1.05,
+            "revenueGrowth": 0.16,
+            "grossMargins": 0.60,
+        }
+
+    monkeypatch.setattr(valuation, "get_yf_ticker", lambda _s: _FakeIter3())
+
+    # 1. Default uses annualized last_q_capex run-rate (~38.8% Y1, ~35.7% Y2, NOT 26%!)
+    res_rr = valuation.compute_valuation("ITER3_TEST", peers=[], risk_free_rate_pct=4.5)
+    assert res_rr["issuance_feed_incomplete"] is True
+    assert "NET of RSU tax withholdings" in res_rr["common_issuance_audit_note"]
+    assert "Y1 Capex=38.8% rev" in res_rr["two_stage_capex_assumptions"]
+    assert "Y2=35.7% rev" in res_rr["two_stage_capex_assumptions"]
+
+    # 2. Explicit forward_capex_pct=0.40 override via engine.handle_request
+    res_ovr = engine.handle_request({
+        "action": "valuation",
+        "ticker": "ITER3_TEST",
+        "peers": [],
+        "risk_free_rate_pct": 4.5,
+        "forward_capex_pct": 0.40,
+    })
+    assert "Y1 Capex=40.0% rev" in res_ovr["two_stage_capex_assumptions"]
+    assert "Y2=36.8% rev" in res_ovr["two_stage_capex_assumptions"]
+    assert res_ovr["two_stage_capex_dcf_base"] < res_rr["two_stage_capex_dcf_base"]
+
+
+def test_iter4_bs_iv_solver_overrides_corrupted_after_hours_yahoo_iv():
+    import pandas as pd
+    from options import analyze_option_chain_df
+
+    # Simulate after-hours Yahoo Finance option chain with corrupted impliedVolatility (0.0039 / 0.0625)
+    # alongside real mid prices at spot=282.10, 30 DTE (straddle = 12.10 + 12.13 = 24.23 -> +-8.59% -> ~38% BS IV!).
+    calls = pd.DataFrame([
+        {"strike": 282.5, "impliedVolatility": 0.0039, "bid": 11.90, "ask": 12.30, "openInterest": 1000},
+        {"strike": 302.5, "impliedVolatility": 0.0625, "bid": 4.20, "ask": 4.40, "openInterest": 800},
+        {"strike": 320.0, "impliedVolatility": 0.0625, "bid": 1.40, "ask": 1.56, "openInterest": 600},
+    ])
+    puts = pd.DataFrame([
+        {"strike": 255.0, "impliedVolatility": 0.0625, "bid": 3.25, "ask": 3.45, "openInterest": 900},
+        {"strike": 260.0, "impliedVolatility": 0.0625, "bid": 4.70, "ask": 4.90, "openInterest": 900},
+        {"strike": 282.5, "impliedVolatility": 0.0039, "bid": 11.93, "ask": 12.33, "openInterest": 1200},
+    ])
+    opt = analyze_option_chain_df(calls, puts, spot=282.10, expiry="2026-12-24", dte=30, garch_vol_pct=34.0)
+    assert opt["available"] is True
+    assert 35.0 <= opt["atm_iv_pct"] <= 42.0
+    assert opt["iv_to_garch_ratio"] > 1.0
+    assert opt["iv_regime"] != "cheap_options"
+    # OTM Put IV (K=260, mid=4.80) > OTM Call IV (K=302.5, mid=4.30) -> positive put skew (NOT 0.00 pp!)
+    assert opt["otm_put_iv_pct"] > 35.0
+    assert opt["otm_call_iv_pct"] > 30.0
+    assert opt["put_call_skew_pct"] > 0.5
+    assert opt["skew_direction"] == "put_skewed"
 
 
 def test_serve_ndjson_persistent_worker_and_error_recovery():

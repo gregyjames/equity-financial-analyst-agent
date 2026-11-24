@@ -64,6 +64,7 @@ def handle_full_quant_bundle(req: dict[str, Any]) -> dict[str, Any]:
         wacc_rf = None
     garch_val = vol_res.get("garch_vol_annualized_pct") if isinstance(vol_res, dict) else None
     peers = req.get("peers") if isinstance(req.get("peers"), list) else None
+    fwd_capex = float(req["forward_capex_pct"]) if req.get("forward_capex_pct") is not None else None
 
     return {
         "ticker": ticker,
@@ -77,6 +78,7 @@ def handle_full_quant_bundle(req: dict[str, Any]) -> dict[str, Any]:
             risk_free_rate_pct=wacc_rf,
             beta=beta_val,
             beta_r2=beta_r2,
+            forward_capex_pct=fwd_capex,
         ),
         "options_iv": _safe_call(compute_options_iv, ticker, garch_vol_pct=garch_val),
     }
@@ -99,7 +101,15 @@ def handle_request(req: dict[str, Any]) -> dict[str, Any]:
         rf = float(req["risk_free_rate_pct"]) if req.get("risk_free_rate_pct") is not None else None
         beta = float(req["beta"]) if req.get("beta") is not None else None
         extra_nd = float(req["extra_net_debt"]) if req.get("extra_net_debt") is not None else 0.0
-        return compute_valuation(ticker, peers=peers, risk_free_rate_pct=rf, beta=beta, extra_net_debt=extra_nd)
+        fwd_capex = float(req["forward_capex_pct"]) if req.get("forward_capex_pct") is not None else None
+        return compute_valuation(
+            ticker,
+            peers=peers,
+            risk_free_rate_pct=rf,
+            beta=beta,
+            extra_net_debt=extra_nd,
+            forward_capex_pct=fwd_capex,
+        )
     if action == "options_iv":
         ticker = str(req.get("ticker", "")).strip().upper()
         garch = float(req["garch_vol_pct"]) if req.get("garch_vol_pct") is not None else None

@@ -33,6 +33,7 @@ type quantRequest struct {
 	RiskFreeRatePct     *float64   `json:"risk_free_rate_pct,omitempty"`
 	WaccRiskFreeRatePct *float64   `json:"wacc_risk_free_rate_pct,omitempty"`
 	ExtraNetDebt        *float64   `json:"extra_net_debt,omitempty"`
+	ForwardCapexPct     *float64   `json:"forward_capex_pct,omitempty"`
 	GarchVolPct         *float64   `json:"garch_vol_pct,omitempty"`
 	Peers               []string   `json:"peers,omitempty"`
 	Bars                []priceBar `json:"bars,omitempty"`
