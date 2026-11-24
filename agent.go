@@ -1834,6 +1834,7 @@ func parseValuationAnchors(output string) valuationAnchors {
 				PriceToBook        *float64 `json:"price_to_book"`
 				GrossMarginPct     *float64 `json:"gross_margin_pct"`
 				OperatingMarginPct *float64 `json:"operating_margin_pct"`
+				ROEPct             *float64 `json:"roe_pct"`
 			} `json:"peers"`
 			PeerSource         string             `json:"peer_source"`
 			AlignedPeers       []string           `json:"aligned_peers"`
@@ -1992,6 +1993,9 @@ func parseValuationAnchors(output string) valuationAnchors {
 				}
 				if p.OperatingMarginPct != nil {
 					m = append(m, fmt.Sprintf("om=%.1f%%", *p.OperatingMarginPct))
+				}
+				if p.ROEPct != nil {
+					m = append(m, fmt.Sprintf("roe=%.1f%%", *p.ROEPct))
 				}
 				peerParts = append(peerParts, fmt.Sprintf("%s(%s)", p.Ticker, strings.Join(m, ", ")))
 			}
