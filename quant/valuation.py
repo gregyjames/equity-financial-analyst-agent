@@ -1383,6 +1383,9 @@ def compute_valuation(
         target_tbv_override=tbv,
     )
     target_row = peer_info.get("target", {})
+    if earnings_distortion_flag and isinstance(target_row, dict):
+        target_row["roe_distorted"] = True
+        peer_info["target"] = target_row
 
     out: dict[str, Any] = {
         "ticker": norm,
@@ -1441,6 +1444,7 @@ def compute_valuation(
         "yf_info_ev_ebitda": round_opt(yf_info_ev_ebitda, 2),
         "earnings_distortion_flag": earnings_distortion_flag,
         "earnings_distortion_reason": earnings_distortion_reason,
+        "roe_distorted": True if earnings_distortion_flag else None,
         "capex_cycle_flag": capex_cycle_flag,
         "ttm_capex": round_opt(ttm_capex, 2) if capex_cycle_flag else None,
         "capex_to_revenue_pct": capex_to_revenue_pct,

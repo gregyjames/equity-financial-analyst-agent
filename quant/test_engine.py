@@ -1245,6 +1245,8 @@ def test_googl_dedup_distortion_capex_pfcf_cap_and_wide_collar(monkeypatch):
 
     # Earnings distortion guard
     assert res["earnings_distortion_flag"] is True
+    assert res["roe_distorted"] is True
+    assert pm["target"]["roe_distorted"] is True
     assert "earnings_distortion_reason" in res
     assert res["gaap_ttm_ev_ebitda"] == 11.6
     assert pm["target"]["ev_to_ebitda"] == 18.5
