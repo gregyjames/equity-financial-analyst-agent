@@ -107,8 +107,8 @@ func TestValidateAndNormalizeReport_ValidAndAutoComputed(t *testing.T) {
 	if len(errs) != 0 {
 		t.Fatalf("expected 0 validation errors, got: %v", errs)
 	}
-	if r.Header.MarketCapUSD != mcap {
-		t.Fatalf("expected MarketCapUSD overwritten from ledger to %.2e, got %.2e", mcap, r.Header.MarketCapUSD)
+	if r.Header.MarketCapUSD != 3.47e12 {
+		t.Fatalf("expected MarketCapUSD kept at 3.47e12 when within 5%% of ledger, got %.2e", r.Header.MarketCapUSD)
 	}
 	if r.FinancialPerformance.TTMSummary.GAAPFCFConversionPct != 102.9 {
 		t.Fatalf("expected auto-computed GAAPFCFConversionPct=102.9, got %.1f", r.FinancialPerformance.TTMSummary.GAAPFCFConversionPct)
@@ -128,7 +128,7 @@ func TestValidateAndNormalizeReport_ValidAndAutoComputed(t *testing.T) {
 	if !rubric.Passed || rubric.Score != 100 {
 		t.Fatalf("rendered markdown failed rubric: score=%d missing=%v", rubric.Score, rubric.MissingItems)
 	}
-	for _, want := range []string{"$3.43T", "$96,302M", "-$9,702M"} {
+	for _, want := range []string{"$3.47T", "$96,302M", "-$9,702M"} {
 		if !strings.Contains(md, want) {
 			t.Errorf("expected formatted %q in rendered markdown", want)
 		}
@@ -141,6 +141,45 @@ func TestValidateAndNormalizeReport_ValidAndAutoComputed(t *testing.T) {
 	}
 	if !strings.Contains(md2, "1Y **—**") {
 		t.Errorf("expected zero Vol1YPct to render as —")
+	}
+}
+
+func TestValidateAndNormalizeReport_SchemaHardeningFixes(t *testing.T) {
+	r := sampleValidEquityReport()
+	// (a) Zero PutAsk / CallBid renders mid-only without $0.00 ask or $0.00 natural.
+	r.VolatilityAndOptions.RecommendedCollar.PutAsk = 0
+	r.VolatilityAndOptions.RecommendedCollar.CallBid = 0
+	// (b) CapEx guidance in Commitments is stripped.
+	r.FinancialPerformance.Commitments = CommitmentsBreakdown{
+		HeadlineTotalB: 200.0,
+		Components:     []NamedAmountB{{Name: "Implied Q4 CapEx", AmountB: 68.0}},
+	}
+	// (c) Duplicate Perpetuity Stress Anchor prefix and duplicate Net Cash LiquidityNote are cleaned.
+	r.FinancialPerformance.BalanceSheet.LiquidityNote = "Net Cash of +$50.00B; Pure-Cash Net Debt"
+	r.ActionPlan.PerpetuityStressAnchorNote = "Theoretical Perpetuity Stress Anchor (Quarantined): $113.72 at 0% TG."
+	// (d) Prose market cap mismatch ($3.20T vs $3.47T) triggers validation error.
+	r.ExecutiveSummary.ThesisBullets = []string{"At $3.20 Trillion market cap, valuation is stretched."}
+
+	price := 279.05
+	errs := ValidateAndNormalizeReport(r, EvidenceLedger{LatestPrice: price, MarketCap: 3.47e12})
+	if len(errs) == 0 || !strings.Contains(strings.Join(errs, "\n"), "prose market cap ($3.20T) diverges >1.5%") {
+		t.Fatalf("expected prose market cap divergence error, got: %v", errs)
+	}
+	if len(r.FinancialPerformance.Commitments.Components) != 0 {
+		t.Fatalf("expected CapEx guidance stripped from Commitments, got: %+v", r.FinancialPerformance.Commitments)
+	}
+	if r.VolatilityAndOptions.RecommendedCollar.NaturalNetCost != 0 {
+		t.Fatalf("expected NaturalNetCost=0 when PutAsk/CallBid=0, got %.2f", r.VolatilityAndOptions.RecommendedCollar.NaturalNetCost)
+	}
+
+	md := RenderReportMarkdown(r)
+	for _, banned := range []string{"$0.00 ask", "$0.00 bid", "$0.00 natural", "(Net Cash of +$50.00B", "Quarantined):* Theoretical Perpetuity"} {
+		if strings.Contains(md, banned) {
+			t.Errorf("unexpected %q in rendered markdown", banned)
+		}
+	}
+	if !strings.Contains(md, "*Theoretical Perpetuity Stress Anchor (Quarantined):* $113.72 at 0% TG.") {
+		t.Errorf("expected deduplicated perpetuity stress anchor footnote")
 	}
 }
 

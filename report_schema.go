@@ -3,6 +3,8 @@ package main
 import (
 	"fmt"
 	"math"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -333,6 +335,8 @@ var proseLeakBlocklist = []string{
 	"Net Cash of -$",
 }
 
+var reProseMarketCapTrillion = regexp.MustCompile(`(?i)\$([0-9]+(?:\.[0-9]+)?)\s*(?:trillion|t\b)`)
+
 // ValidateAndNormalizeReport deterministically populates computed fields and enforces
 // institutional arithmetic, options, DCF, ATM, and hygiene invariants.
 func ValidateAndNormalizeReport(r *EquityReport, ledger EvidenceLedger) []string {
@@ -343,7 +347,9 @@ func ValidateAndNormalizeReport(r *EquityReport, ledger EvidenceLedger) []string
 	// Deterministic injections and auto-computations.
 	r.Header.ReportDateET = marketDateString(time.Now())
 	if ledger.MarketCap > 0 {
-		r.Header.MarketCapUSD = ledger.MarketCap
+		if r.Header.MarketCapUSD <= 0 || math.Abs(r.Header.MarketCapUSD-ledger.MarketCap)/ledger.MarketCap > 0.05 {
+			r.Header.MarketCapUSD = ledger.MarketCap
+		}
 	}
 	if r.FinancialPerformance.TTMSummary.NetIncomeB > 0 {
 		ttm := &r.FinancialPerformance.TTMSummary
@@ -360,8 +366,19 @@ func ValidateAndNormalizeReport(r *EquityReport, ledger EvidenceLedger) []string
 	}
 	if c := r.VolatilityAndOptions.RecommendedCollar; c != nil {
 		c.MidNetCost = math.Round((c.PutMid-c.CallMid)*100) / 100
-		if c.PutAsk > 0 && c.CallBid >= 0 {
+		if c.PutAsk <= 0 || c.CallBid <= 0 {
+			c.NaturalNetCost = 0
+		} else {
 			c.NaturalNetCost = math.Round((c.PutAsk-c.CallBid)*100) / 100
+		}
+	}
+	// Strip CapEx guidance/budgets misclassified as Contractual Commitments.
+	for _, comp := range r.FinancialPerformance.Commitments.Components {
+		low := strings.ToLower(comp.Name)
+		if strings.Contains(low, "capex") || strings.Contains(low, "capital expenditure") ||
+			strings.Contains(low, "implied q4") || strings.Contains(low, "guidance") {
+			r.FinancialPerformance.Commitments = CommitmentsBreakdown{}
+			break
 		}
 	}
 	bs := &r.FinancialPerformance.BalanceSheet
@@ -379,6 +396,19 @@ func ValidateAndNormalizeReport(r *EquityReport, ledger EvidenceLedger) []string
 			errs = append(errs, fmt.Sprintf("header.current_price must be > 0 (expected ~$%.2f)", ledger.LatestPrice))
 		} else if math.Abs(r.Header.CurrentPrice-ledger.LatestPrice)/ledger.LatestPrice > 0.05 {
 			errs = append(errs, fmt.Sprintf("header.current_price ($%.2f) diverges >5%% from live spot ($%.2f)", r.Header.CurrentPrice, ledger.LatestPrice))
+		}
+	}
+
+	// 1b. Cross-check Header MarketCapUSD against prose Trillion/T mentions in ExecutiveSummary.
+	if r.Header.MarketCapUSD >= 5e11 {
+		prose := strings.Join(r.ExecutiveSummary.ThesisBullets, "\n")
+		for _, m := range reProseMarketCapTrillion.FindAllStringSubmatch(prose, -1) {
+			if valT, err := strconv.ParseFloat(m[1], 64); err == nil && valT > 0 {
+				proseUSD := valT * 1e12
+				if math.Abs(proseUSD-r.Header.MarketCapUSD)/r.Header.MarketCapUSD > 0.015 {
+					errs = append(errs, fmt.Sprintf("executive_summary prose market cap ($%.2fT) diverges >1.5%% from header.market_cap_usd ($%.2fT)", valT, r.Header.MarketCapUSD/1e12))
+				}
+			}
 		}
 	}
 
@@ -419,7 +449,7 @@ func ValidateAndNormalizeReport(r *EquityReport, ledger EvidenceLedger) []string
 		if c.CallBid > c.CallMid+1e-6 || (c.CallAsk > 0 && c.CallMid > c.CallAsk+1e-6) {
 			errs = append(errs, fmt.Sprintf("collar call quotes inverted: bid=%.2f mid=%.2f ask=%.2f", c.CallBid, c.CallMid, c.CallAsk))
 		}
-		if c.PutAsk > 0 && c.NaturalNetCost < c.MidNetCost-0.01 {
+		if c.PutAsk > 0 && c.CallBid > 0 && c.NaturalNetCost < c.MidNetCost-0.01 {
 			errs = append(errs, fmt.Sprintf("collar natural_net_cost ($%.2f) < mid_net_cost ($%.2f)", c.NaturalNetCost, c.MidNetCost))
 		}
 		if c.PutMid > 0 && (c.CallMid/c.PutMid < 0.25 || c.CallMid < 0.25) {
@@ -631,7 +661,7 @@ func RenderReportMarkdown(r *EquityReport) string {
 		if bs.PureCashNetDebtB != 0 {
 			fmt.Fprintf(&b, " | Pure-Cash Net Debt: **$%.2fB**", bs.PureCashNetDebtB)
 		}
-		if bs.LiquidityNote != "" {
+		if bs.LiquidityNote != "" && !strings.Contains(bs.LiquidityNote, "Net Cash") && !strings.Contains(bs.LiquidityNote, "Pure Cash") && !strings.Contains(bs.LiquidityNote, "Pure-Cash") {
 			fmt.Fprintf(&b, " (%s)", bs.LiquidityNote)
 		}
 		b.WriteString("\n")
@@ -797,14 +827,23 @@ func RenderReportMarkdown(r *EquityReport) string {
 		vo.ATMIVPct, vo.IVToGARCH, vo.IVRegime, vo.OTMPutCallSkewPP, vo.ImpliedMovePct)
 	fmt.Fprintf(&b, "* **Options Hedge Strategy:** %s", vo.StrategySummary)
 	if c := vo.RecommendedCollar; c != nil {
-		fmt.Fprintf(&b, " — **%s $%.2f Put ($%.2f mid / $%.2f ask) / $%.2f Call ($%.2f mid / $%.2f bid)** = **$%.2f mid-to-mid net debit ($%.2f natural)**.",
-			c.Expiry, c.PutStrike, c.PutMid, c.PutAsk, c.CallStrike, c.CallMid, c.CallBid, c.MidNetCost, c.NaturalNetCost)
+		if c.PutAsk <= 0 || c.CallBid <= 0 {
+			fmt.Fprintf(&b, " — **%s $%.2f Put ($%.2f mid) / $%.2f Call ($%.2f mid)** = **$%.2f mid-to-mid net debit**.",
+				c.Expiry, c.PutStrike, c.PutMid, c.CallStrike, c.CallMid, c.MidNetCost)
+		} else {
+			fmt.Fprintf(&b, " — **%s $%.2f Put ($%.2f mid / $%.2f ask) / $%.2f Call ($%.2f mid / $%.2f bid)** = **$%.2f mid-to-mid net debit ($%.2f natural)**.",
+				c.Expiry, c.PutStrike, c.PutMid, c.PutAsk, c.CallStrike, c.CallMid, c.CallBid, c.MidNetCost, c.NaturalNetCost)
+		}
 		if c.OCCAdjustmentNote != "" {
 			fmt.Fprintf(&b, " *OCC Adjustment Note:* %s", c.OCCAdjustmentNote)
 		}
 	} else if p := vo.OutrightPut; p != nil {
-		fmt.Fprintf(&b, " — **%s $%.2f Outright Protective Put ($%.2f bid / $%.2f mid / $%.2f ask)**.",
-			p.Expiry, p.Strike, p.Bid, p.Mid, p.Ask)
+		if p.Bid <= 0 || p.Ask <= 0 {
+			fmt.Fprintf(&b, " — **%s $%.2f Outright Protective Put ($%.2f mid)**.", p.Expiry, p.Strike, p.Mid)
+		} else {
+			fmt.Fprintf(&b, " — **%s $%.2f Outright Protective Put ($%.2f bid / $%.2f mid / $%.2f ask)**.",
+				p.Expiry, p.Strike, p.Bid, p.Mid, p.Ask)
+		}
 	}
 	b.WriteString("\n")
 	vpGuide := vo.VolumeProfile
@@ -833,7 +872,20 @@ func RenderReportMarkdown(r *EquityReport) string {
 	fmt.Fprintf(&b, "| **Base Case** | **%s** | %s | %s | %s |\n", ap.BaseScenario.TargetRange, ap.BaseScenario.ImpliedReturn, ap.BaseScenario.ValuationBasis, ap.BaseScenario.Drivers)
 	fmt.Fprintf(&b, "| **Bear Case** | **%s** | %s | %s | %s |\n\n", ap.BearScenario.TargetRange, ap.BearScenario.ImpliedReturn, ap.BearScenario.ValuationBasis, ap.BearScenario.Drivers)
 	if ap.PerpetuityStressAnchorNote != "" {
-		fmt.Fprintf(&b, "*Theoretical Perpetuity Stress Anchor:* %s\n\n", ap.PerpetuityStressAnchorNote)
+		note := strings.TrimSpace(ap.PerpetuityStressAnchorNote)
+		for {
+			trimmed := note
+			for _, prefix := range []string{"Theoretical Perpetuity Stress Anchor", "(Quarantined)", "Quarantined:", "Quarantined", ":", "-"} {
+				if len(trimmed) >= len(prefix) && strings.EqualFold(trimmed[:len(prefix)], prefix) {
+					trimmed = strings.TrimSpace(trimmed[len(prefix):])
+				}
+			}
+			if trimmed == note {
+				break
+			}
+			note = trimmed
+		}
+		fmt.Fprintf(&b, "*Theoretical Perpetuity Stress Anchor (Quarantined):* %s\n\n", note)
 	}
 	b.WriteString("### Buy / Add Triggers\n")
 	for _, t := range ap.BuyTriggers {
