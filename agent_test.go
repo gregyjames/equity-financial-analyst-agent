@@ -1180,6 +1180,8 @@ func TestEvidenceCollector_GOOGLDistortionsCapexWideCollarAndBetaLabels(t *testi
 		"active_equity_dilution_flag": true,
 		"wacc": {"wacc_pct": 9.10, "beta_blume": 1.07, "risk_free_pct": 4.45},
 		"yf_info_ev_sales": 12.18,
+		"gaap_fcf_to_ni_pct": 102.9,
+		"sbc_adj_fcf_to_ni_pct": 86.6,
 		"eps_feed_anomaly_flag": true,
 		"reconciled_ttm_eps": 4.66,
 		"eps_feed_anomaly_note": "Q3 EPS $2.70 vs implied $1.31",
@@ -1188,7 +1190,7 @@ func TestEvidenceCollector_GOOGLDistortionsCapexWideCollarAndBetaLabels(t *testi
 			"aligned_peers": ["META", "MSFT"],
 			"aligned_peer_medians": {"ev_to_ebitda": 18.20, "forward_pe": 24.50},
 			"peers": [
-				{"ticker": "META", "ev_to_ebitda": 16.40, "forward_pe": 22.10, "pe": 25.30, "gross_margin_pct": 81.2, "operating_margin_pct": 41.5},
+				{"ticker": "META", "ev_to_ebitda": 16.40, "forward_pe": 22.10, "pe": 25.30, "gross_margin_pct": 81.2, "operating_margin_pct": 41.5, "peer_earnings_distorted": true},
 				{"ticker": "MSFT", "ev_to_ebitda": 20.00, "forward_pe": 26.90, "pe": 31.00, "gross_margin_pct": 69.5, "operating_margin_pct": 44.6}
 			]
 		}
@@ -1223,6 +1225,8 @@ func TestEvidenceCollector_GOOGLDistortionsCapexWideCollarAndBetaLabels(t *testi
 		"capex_cycle=TRUE (capex/rev=18.75%, two_stage_capex_dcf_base=$189.60; Y1-2 elevated Capex tapering to 18% by Y5)",
 		"dcf_10y_fade_base=$245.10 (Y1-5 @ 10.0% FCF CAGR, Y6-10 linear fade to 2.5% TG)",
 		"yf_info_ev_sales=12.18x",
+		"fcf_conv: gaap=102.90%, sbc_adj=86.60%",
+		"peer_earnings_distorted=TRUE*",
 		"eps_feed_anomaly=TRUE (reconciled_ttm_eps=$4.66; Q3 EPS $2.70 vs implied $1.31)",
 		"last_q_capex=$51.36B (+14.3% QoQ)",
 		"non_op_swings: Q3:-$8.70B, Q2:+$98.00B",
@@ -1230,7 +1234,7 @@ func TestEvidenceCollector_GOOGLDistortionsCapexWideCollarAndBetaLabels(t *testi
 		"equity_issuance: issued=$62.00B (common=$42.90B, pref=$19.10B), repurchased=$12.00B, net_dilution=$50.00B, debt_issued=$15.00B [ACTIVE_DILUTION]",
 		"bs_pref=$18.02B (+$18.02B 4Q) [src=balance_sheet_4q_delta], apic_4q_delta=$42.90B [VERIFY_FULL_YTD_EQUITY_ISSUANCE_IN_10Q_8K]",
 		"zero_buyback_qs=[2026-09-30, 2026-06-30, 2026-03-31]",
-		"peer_rows: META(ev_ebitda=16.40x, fwd_pe=22.10, pe=25.30, gm=81.2%, om=41.5%); MSFT(ev_ebitda=20.00x, fwd_pe=26.90, pe=31.00, gm=69.5%, om=44.6%)",
+		"peer_rows: META(ev_ebitda=16.40x, fwd_pe=22.10, pe=25.30, gm=81.2%, om=41.5%, peer_earnings_distorted=TRUE*); MSFT(ev_ebitda=20.00x, fwd_pe=26.90, pe=31.00, gm=69.5%, om=44.6%)",
 	} {
 		if !strings.Contains(snap.Entries[1], want) {
 			t.Errorf("expected %q in valuation entry, got: %s", want, snap.Entries[1])

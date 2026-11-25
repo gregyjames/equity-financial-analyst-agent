@@ -331,13 +331,15 @@ COREWEAVE (CRWV) SUMMARY METRICS
 
 func TestCritiqueSystemInstruction_CoversSixPointAudit(t *testing.T) {
 	for _, want := range []string{
-		"Inline Component Sum Audit",
+		"Inline Component Sum & Ratio Audit",
 		"Cross-Table Multiple & TTM Window Reconciliation",
 		"Spot / TTM_EPS == Peer Table Trailing P/E",
 		"EV / TTM_Rev == Peer Table EV/Sales",
 		"Options Quote & Collar Sanity",
 		"bid <= mid <= ask",
 		"natural_net_cost >= mid_net_cost",
+		"fcf_conv",
+		"offsets <25% of the long put cost",
 		"Peer Relevance & Sub-Industry Coherence",
 		"Live Guidance & Trigger Calibration",
 		"Adversarial Risk & Conviction Discipline",

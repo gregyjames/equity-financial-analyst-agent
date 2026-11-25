@@ -1380,7 +1380,7 @@ def test_googl_r2_website_preferred_filter_two_stage_capex_liquidity_split_and_c
     calls = pd.DataFrame([
         {"strike": 100.0, "impliedVolatility": 0.30, "bid": 3.80, "ask": 4.20, "openInterest": 500},
         {"strike": 106.0, "impliedVolatility": 0.31, "bid": 2.35, "ask": 2.45, "openInterest": 400},
-        {"strike": 115.0, "impliedVolatility": 0.32, "bid": 1.15, "ask": 1.25, "openInterest": 300},
+        {"strike": 115.0, "impliedVolatility": 0.32, "bid": 1.55, "ask": 1.65, "openInterest": 300},
     ])
     puts = pd.DataFrame([
         {"strike": 90.0, "impliedVolatility": 0.33, "bid": 5.95, "ask": 6.11, "openInterest": 400},  # mid = 6.03
@@ -1391,8 +1391,8 @@ def test_googl_r2_website_preferred_filter_two_stage_capex_liquidity_split_and_c
     swc = opt["suggested_wide_collar"]
     assert sc["put_price_used"] == 6.03 and sc["call_price_used"] == 2.40 and sc["net_cost"] == 3.63
     assert sc["natural_net_cost"] == round(6.11 - 2.35, 2)
-    assert swc["put_price_used"] == 6.03 and swc["call_price_used"] == 1.20 and swc["net_cost"] == 4.83
-    assert swc["natural_net_cost"] == round(6.11 - 1.15, 2)
+    assert swc["put_price_used"] == 6.03 and swc["call_price_used"] == 1.60 and swc["net_cost"] == 4.43
+    assert swc["natural_net_cost"] == round(6.11 - 1.55, 2)
 
 
 def test_googl_r3_active_dilution_coupled_two_stage_dcf_and_peer_forward_pe(monkeypatch):
@@ -1562,7 +1562,7 @@ def test_googl_r4_common_plus_preferred_issuance_capex_floor_two_sided_non_op_an
     calls = pd.DataFrame([
         {"strike": 100.0, "impliedVolatility": 0.30, "bid": 3.80, "ask": 4.20, "openInterest": 500},
         {"strike": 106.0, "impliedVolatility": 0.31, "bid": 2.30, "ask": 2.50, "openInterest": 400},  # mid = 2.40
-        {"strike": 115.0, "impliedVolatility": 0.32, "bid": 1.10, "ask": 1.30, "openInterest": 300},  # mid = 1.20 != bid 1.10
+        {"strike": 115.0, "impliedVolatility": 0.32, "bid": 1.50, "ask": 1.70, "openInterest": 300},  # mid = 1.60 != bid 1.50
     ])
     puts = pd.DataFrame([
         {"strike": 90.0, "impliedVolatility": 0.33, "bid": 5.95, "ask": 6.11, "openInterest": 400},  # mid = 6.03
@@ -1571,12 +1571,12 @@ def test_googl_r4_common_plus_preferred_issuance_capex_floor_two_sided_non_op_an
     opt = analyze_option_chain_df(calls, puts, spot=100.0, expiry="2026-12-18", dte=28, garch_vol_pct=30.0)
     swc = opt["suggested_wide_collar"]
     assert swc["put_mid"] == 6.03
-    assert swc["call_mid"] == 1.20
-    assert swc["call_bid"] == 1.10
-    assert swc["call_price_used"] == 1.20
+    assert swc["call_mid"] == 1.60
+    assert swc["call_bid"] == 1.50
+    assert swc["call_price_used"] == 1.60
     assert swc["pricing_basis"] == "mid_to_mid"
-    assert swc["net_cost"] == round(6.03 - 1.20, 2)
-    assert swc["natural_net_cost"] == round(6.11 - 1.10, 2)
+    assert swc["net_cost"] == round(6.03 - 1.60, 2)
+    assert swc["natural_net_cost"] == round(6.11 - 1.50, 2)
 
 
 def test_googl_r5_bs_preferred_apic_audit_and_zero_buyback_quarters(monkeypatch):
@@ -2106,6 +2106,75 @@ def test_nvda_and_critic_guards_options_quote_sanity_ev_sales_eps_anomaly_and_se
     assert "AVGO" in peer_syms
     assert "AMD" in peer_syms
     assert "TSM" in peer_syms
+
+
+def test_aapl_fcf_conversion_collar_offset_suppression_and_peer_distortion(monkeypatch):
+    import pandas as pd
+    import valuation
+    from options import analyze_option_chain_df
+
+    # 1. Deterministic FCF conversion ratios (GAAP 102.9% vs SBC-adj 86.6%) & peer_earnings_distorted
+    class _FakeAAPL:
+        quarterly_income_stmt = pd.DataFrame(
+            {"2026-09-30": [400e9, 180e9, 140e9, 132.18e9]},
+            index=["Total Revenue", "Gross Profit", "Operating Income", "Net Income"],
+        )
+        # GAAP FCF = 136.06B (102.9% NI), SBC = 21.60B -> SBC-adj = 114.46B (86.6% NI)
+        quarterly_cashflow = pd.DataFrame(
+            {"2026-09-30": [146.06e9, -10.0e9, 21.60e9]},
+            index=["Operating Cash Flow", "Capital Expenditure", "Stock Based Compensation"],
+        )
+        quarterly_balance_sheet = pd.DataFrame(
+            {"2026-09-30": [100e9, 150e9]},
+            index=["Total Debt", "Cash And Cash Equivalents"],
+        )
+        info = {
+            "shortName": "Apple Inc.",
+            "sector": "Technology",
+            "currentPrice": 250.0,
+            "marketCap": 3800e9,
+            "totalDebt": 100e9,
+            "totalCash": 150e9,
+            "sharesOutstanding": 15.2e9,
+            "beta": 1.1,
+            "grossMargins": 0.45,
+        }
+
+    class _FakeDistortedPeer:
+        info = {
+            "shortName": "Alphabet Inc.",
+            "quoteType": "EQUITY",
+            "trailingPE": 14.57,
+            "forwardPE": 18.24,
+            "returnOnEquity": 0.4429,
+            "grossMargins": 0.58,
+        }
+
+    monkeypatch.setattr(
+        valuation,
+        "get_yf_ticker",
+        lambda sym: _FakeAAPL() if sym == "AAPL_TEST" else _FakeDistortedPeer(),
+    )
+    res = valuation.compute_valuation("AAPL_TEST", peers=["GOOGL"], risk_free_rate_pct=4.5)
+    assert res["gaap_fcf_to_ni_pct"] == 102.9
+    assert res["sbc_adj_fcf_to_ni_pct"] == 86.6
+    assert res["peer_multiples"]["peers"][0]["peer_earnings_distorted"] is True
+
+    # 2. $0.10 call vs $1.89 put (<25% offset) suppresses suggested_wide_collar and recommends outright_protective_put
+    calls = pd.DataFrame([
+        {"strike": 250.0, "impliedVolatility": 0.25, "bid": 4.90, "ask": 5.10, "openInterest": 1000},
+        {"strike": 265.0, "impliedVolatility": 0.24, "bid": 1.80, "ask": 1.98, "openInterest": 800},
+        {"strike": 285.0, "impliedVolatility": 0.22, "bid": 0.08, "ask": 0.12, "openInterest": 500},  # mid = 0.10 (<25% of 1.89)
+    ])
+    puts = pd.DataFrame([
+        {"strike": 225.0, "impliedVolatility": 0.28, "bid": 1.80, "ask": 1.98, "openInterest": 900},  # mid = 1.89
+        {"strike": 250.0, "impliedVolatility": 0.25, "bid": 4.80, "ask": 5.00, "openInterest": 1000},
+    ])
+    opt = analyze_option_chain_df(calls, puts, spot=250.0, expiry="2026-12-24", dte=30, garch_vol_pct=25.0)
+    assert "suggested_wide_collar" not in opt
+    assert not opt.get("prefer_wide_collar")
+    assert opt["suggested_strategy"] == "outright_protective_put"
+    assert "<25%" in opt["collar_suppressed_reason"]
 
 
 def test_serve_ndjson_persistent_worker_and_error_recovery():

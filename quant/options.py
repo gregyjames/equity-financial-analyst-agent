@@ -304,6 +304,7 @@ def analyze_option_chain_df(
     else:
         suggested_strategy = "zero_cost_collar"
 
+    collar_suppressed_reason: str | None = None
     prefer_wide_collar = False
     suggested_wide_collar: dict[str, Any] | None = None
     if suggested_collar is not None and not otm_calls_all.empty:
@@ -322,30 +323,65 @@ def analyze_option_chain_df(
                 if w_call_bid_r is not None and w_call_used is not None:
                     w_call_bid_r = min(w_call_bid_r, w_call_used)
                 p_used = suggested_collar.get("put_price_used") or suggested_collar.get("put_mid")
-                w_net_cost = round(float(p_used) - float(w_call_used), 2) if (p_used is not None and w_call_used is not None) else None
-                w_put_ask = suggested_collar.get("put_ask")
-                if w_put_ask is not None and p_used is not None:
-                    w_put_ask = max(float(w_put_ask), float(p_used))
-                w_nat_net = round(float(w_put_ask) - float(w_call_bid_r), 2) if (w_put_ask is not None and w_call_bid_r is not None) else None
-                wide_raw: dict[str, Any] = {
-                    "expiry": expiry,
-                    "dte": int(dte),
-                    "put_strike": suggested_collar.get("put_strike"),
-                    "put_mid": p_used,
-                    "put_price_used": p_used,
-                    "wide_call_strike": round_opt(w_strike, 2),
-                    "wide_call_bid": w_call_bid_r if w_call_bid_r is not None else w_call_mid,
-                    "call_mid": w_call_mid,
-                    "call_price_used": w_call_used,
-                    "pricing_basis": "mid_to_mid" if w_net_cost is not None else None,
-                    "net_cost": w_net_cost,
-                    "put_ask": w_put_ask,
-                    "call_bid": w_call_bid_r,
-                    "natural_net_cost": w_nat_net,
-                    "downside_floor_pct": suggested_collar.get("downside_floor_pct"),
-                    "upside_cap_pct": round_opt((w_strike - spot) / spot * 100.0, 2),
-                }
-                suggested_wide_collar = {k: v for k, v in wide_raw.items() if v is not None}
+                if (
+                    p_used is not None
+                    and float(p_used) > 0.0
+                    and w_call_used is not None
+                    and (float(w_call_used) / float(p_used) < 0.25 or float(w_call_used) < 0.25)
+                ):
+                    offset_pct = float(w_call_used) / float(p_used)
+                    collar_suppressed_reason = (
+                        f"short call (${float(w_call_used):.2f}) offsets only {offset_pct*100:.1f}% (<25%) "
+                        f"of long put (${float(p_used):.2f}); use outright protective put"
+                    )
+                    suggested_wide_collar = None
+                    prefer_wide_collar = False
+                    if iv_regime != "rich_options":
+                        suggested_strategy = "outright_protective_put"
+                else:
+                    w_net_cost = round(float(p_used) - float(w_call_used), 2) if (p_used is not None and w_call_used is not None) else None
+                    w_put_ask = suggested_collar.get("put_ask")
+                    if w_put_ask is not None and p_used is not None:
+                        w_put_ask = max(float(w_put_ask), float(p_used))
+                    w_nat_net = round(float(w_put_ask) - float(w_call_bid_r), 2) if (w_put_ask is not None and w_call_bid_r is not None) else None
+                    wide_raw: dict[str, Any] = {
+                        "expiry": expiry,
+                        "dte": int(dte),
+                        "put_strike": suggested_collar.get("put_strike"),
+                        "put_mid": p_used,
+                        "put_price_used": p_used,
+                        "wide_call_strike": round_opt(w_strike, 2),
+                        "wide_call_bid": w_call_bid_r if w_call_bid_r is not None else w_call_mid,
+                        "call_mid": w_call_mid,
+                        "call_price_used": w_call_used,
+                        "pricing_basis": "mid_to_mid" if w_net_cost is not None else None,
+                        "net_cost": w_net_cost,
+                        "put_ask": w_put_ask,
+                        "call_bid": w_call_bid_r,
+                        "natural_net_cost": w_nat_net,
+                        "downside_floor_pct": suggested_collar.get("downside_floor_pct"),
+                        "upside_cap_pct": round_opt((w_strike - spot) / spot * 100.0, 2),
+                    }
+                    suggested_wide_collar = {k: v for k, v in wide_raw.items() if v is not None}
+
+    if suggested_collar is not None:
+        sc_put = suggested_collar.get("put_price_used") or suggested_collar.get("put_mid")
+        sc_call = suggested_collar.get("call_price_used") or suggested_collar.get("call_mid")
+        if (
+            sc_put is not None
+            and float(sc_put) > 0.0
+            and sc_call is not None
+            and (float(sc_call) / float(sc_put) < 0.25 or float(sc_call) < 0.25)
+        ):
+            offset_pct = float(sc_call) / float(sc_put)
+            if collar_suppressed_reason is None:
+                collar_suppressed_reason = (
+                    f"short call (${float(sc_call):.2f}) offsets only {offset_pct*100:.1f}% (<25%) "
+                    f"of long put (${float(sc_put):.2f}); use outright protective put"
+                )
+            suggested_collar = None
+            if iv_regime != "rich_options":
+                suggested_strategy = "outright_protective_put"
 
     skew_direction: str | None = None
     if skew_pct is not None:
@@ -382,6 +418,7 @@ def analyze_option_chain_df(
         "suggested_collar": suggested_collar,
         "prefer_wide_collar": True if prefer_wide_collar else None,
         "suggested_wide_collar": suggested_wide_collar,
+        "collar_suppressed_reason": collar_suppressed_reason,
     }
     return {k: v for k, v in out.items() if v is not None}
 

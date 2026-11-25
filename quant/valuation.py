@@ -709,10 +709,23 @@ def _extract_peer_row(
         else None
     )
 
+    roe_pct_val = round_opt(info["returnOnEquity"] * 100.0, 2) if info.get("returnOnEquity") is not None else None
+    pe_r = round_opt(pe_val, 2)
+    fwd_pe_r = round_opt(fwd_pe_val, 2)
+    peer_earnings_distorted = bool(
+        pe_r is not None
+        and fwd_pe_r is not None
+        and pe_r > 0.0
+        and fwd_pe_r > 0.0
+        and pe_r < 0.85 * fwd_pe_r
+        and roe_pct_val is not None
+        and roe_pct_val >= 35.0
+    )
+
     return {
         "ticker": symbol,
-        "pe": round_opt(pe_val, 2),
-        "forward_pe": round_opt(fwd_pe_val, 2),
+        "pe": pe_r,
+        "forward_pe": fwd_pe_r,
         "ev_to_ebitda": round_opt(ev_ebitda_val, 2),
         "ev_to_sales": round_opt(ev_sales_val, 2),
         "price_to_sales": round_opt(p_s_val, 2),
@@ -721,7 +734,8 @@ def _extract_peer_row(
         "price_to_fcf": round_opt(p_fcf, 2),
         "gross_margin_pct": round_opt(info["grossMargins"] * 100.0, 2) if info.get("grossMargins") is not None else None,
         "operating_margin_pct": round_opt(info["operatingMargins"] * 100.0, 2) if info.get("operatingMargins") is not None else None,
-        "roe_pct": round_opt(info["returnOnEquity"] * 100.0, 2) if info.get("returnOnEquity") is not None else None,
+        "roe_pct": roe_pct_val,
+        "peer_earnings_distorted": True if peer_earnings_distorted else None,
     }
 
 
@@ -1573,6 +1587,16 @@ def compute_valuation(
         "gaap_ttm_fcf": round_opt(cf_ttm["gaap_ttm_fcf"], 0),
         "fcff_ttm": round_opt(fcff_ttm, 0),
         "sbc_adjusted_fcf": round_opt(cf_ttm["sbc_adjusted_fcf"], 0),
+        "gaap_fcf_to_ni_pct": (
+            round(float(cf_ttm["gaap_ttm_fcf"]) / float(gaap_ttm_ni) * 100.0, 1)
+            if (cf_ttm["gaap_ttm_fcf"] is not None and gaap_ttm_ni is not None and float(gaap_ttm_ni) > 0.0)
+            else None
+        ),
+        "sbc_adj_fcf_to_ni_pct": (
+            round(float(cf_ttm["sbc_adjusted_fcf"]) / float(gaap_ttm_ni) * 100.0, 1)
+            if (cf_ttm["sbc_adjusted_fcf"] is not None and gaap_ttm_ni is not None and float(gaap_ttm_ni) > 0.0)
+            else None
+        ),
         "ttm_sbc": round_opt(cf_ttm["ttm_sbc"], 0),
         "ttm_common_issuance": round_opt(ttm_common_issuance, 0),
         "ttm_preferred_issuance": round_opt(ttm_preferred_issuance, 0),
