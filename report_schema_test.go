@@ -128,6 +128,20 @@ func TestValidateAndNormalizeReport_ValidAndAutoComputed(t *testing.T) {
 	if !rubric.Passed || rubric.Score != 100 {
 		t.Fatalf("rendered markdown failed rubric: score=%d missing=%v", rubric.Score, rubric.MissingItems)
 	}
+	for _, want := range []string{"$3.43T", "$96,302M", "-$9,702M"} {
+		if !strings.Contains(md, want) {
+			t.Errorf("expected formatted %q in rendered markdown", want)
+		}
+	}
+	r.FinancialPerformance.TTMSummary.SBCAdjFCFB = -10.66
+	r.VolatilityAndOptions.Vol1YPct = 0
+	md2 := RenderReportMarkdown(r)
+	if strings.Contains(md2, "$-10.66B") || !strings.Contains(md2, "-$10.66B") {
+		t.Errorf("expected -$10.66B without $-10.66B")
+	}
+	if !strings.Contains(md2, "1Y **—**") {
+		t.Errorf("expected zero Vol1YPct to render as —")
+	}
 }
 
 func TestValidateAndNormalizeReport_CatchesAllInvariants(t *testing.T) {

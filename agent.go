@@ -295,7 +295,7 @@ Return ONLY a valid JSON object matching this exact EquityReport structure (numb
     "dcf":{"base_value":0,"two_stage_capex_base":0,"fade_10y_base":0,"reverse_dcf_cagr_5y_pct":0,"reverse_dcf_cagr_10y_pct":0,"zero_tg_stress_anchor":0,"tg_15_value":0,"tg_25_value":0,"post_dividend_adjustment_note":"string","assumptions_note":"string"},
     "target_multiples":{"trailing_pe":0,"trailing_pe_distorted":false,"forward_pe":0,"ev_ebitda":0,"norm_ev_ebitda":0,"ev_sales":0,"price_to_sales":0,"price_to_book":0,"price_to_tbv":0,"roe_pct":0,"roe_distorted":false,"distortion_footnote":"string"},
     "peers":[{"ticker":"string","trailing_pe":0,"forward_pe":0,"ev_ebitda":0,"ev_sales":0,"price_to_book":0,"gross_margin_pct":0,"operating_margin_pct":0,"roe_pct":0,"is_aligned":true,"is_distorted":false}],
-    "aligned_peer_medians":{"trailing_pe":0,"forward_pe":0,"ev_ebitda":0,"ev_sales":0,"price_to_book":0,"roe_pct":0,"excluded_outliers_note":"string"},
+    "aligned_peer_medians":{"trailing_pe":0,"forward_pe":0,"ev_ebitda":0,"ev_sales":0,"price_to_book":0,"gross_margin_pct":0,"operating_margin_pct":0,"roe_pct":0,"excluded_outliers_note":"string"},
     "narrative":"string"
   },
   "segment_and_moat": {
@@ -314,7 +314,7 @@ Return ONLY a valid JSON object matching this exact EquityReport structure (numb
   "risk_matrix":[{"risk":"string","severity":"High|Medium|Low","early_warning_trigger":"string","mitigation":"string"}],
   "action_plan":{"bull_scenario":{"target_range":"string","implied_return":"string","valuation_basis":"string","drivers":"string"},"base_scenario":{"target_range":"string","implied_return":"string","valuation_basis":"string","drivers":"string"},"bear_scenario":{"target_range":"string","implied_return":"string","valuation_basis":"string","drivers":"string"},"perpetuity_stress_anchor_note":"string","buy_triggers":["string"],"sell_invalidation_triggers":["string"],"upcoming_catalysts":["string"]}
 }
-Use null for recommended_collar or outright_put when inapplicable. Never include internal field names or pipeline labels in prose strings.`
+Use null for recommended_collar or outright_put when inapplicable. Populate ALL 4 quarters of quarterly_rows (revenue_b, gross_margin_pct, operating_income_b, operating_margin_pct, net_income_b, diluted_eps, ocf_b, capex_b, fcf_b, repurchases_b) from get_financials, plus vol_1y_pct and aligned_peer_medians gross_margin_pct/operating_margin_pct. Never include internal field names or pipeline labels in prose strings.`
 		rawDraft, nextPrevID, p2Stats, err := a.runToolLoopWithFormat(ctx, reasoningModel, reasoningThinking, structuredSys, synthesisPrompt, nil, evidence, false, nil)
 		tracker.RecordWithUsage("synthesis", TierReasoning, reasoningModel, p2Stats.steps, time.Since(p2Start),
 			p2Stats.inChars, p2Stats.outChars, p2Stats.inTok, p2Stats.cachedTok, p2Stats.outTok, p2Stats.thoughtTok)

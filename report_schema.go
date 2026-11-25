@@ -200,6 +200,8 @@ type AlignedPeerMedians struct {
 	EVEBITDA             float64 `json:"ev_ebitda"`
 	EVSales              float64 `json:"ev_sales"`
 	PriceToBook          float64 `json:"price_to_book"`
+	GrossMarginPct       float64 `json:"gross_margin_pct"`
+	OperatingMarginPct   float64 `json:"operating_margin_pct"`
 	ROEPct               float64 `json:"roe_pct"`
 	ExcludedOutliersNote string  `json:"excluded_outliers_note"`
 }
@@ -496,6 +498,54 @@ func scenarioImpliesNearOrAboveSpot(ret string) bool {
 		strings.Contains(s, "-2.") || strings.Contains(s, "-3.") || strings.Contains(s, "-4.")
 }
 
+func fmtOptNum(v float64, suffix string) string {
+	if v == 0 {
+		return "—"
+	}
+	return fmt.Sprintf("%.2f%s", v, suffix)
+}
+
+func fmtOptPct1(v float64) string {
+	if v == 0 {
+		return "—"
+	}
+	return fmt.Sprintf("%.1f%%", v)
+}
+
+func fmtSignedB(v float64) string {
+	if v < 0 {
+		return fmt.Sprintf("-$%.2fB", -v)
+	}
+	return fmt.Sprintf("$%.2fB", v)
+}
+
+func fmtTrillionOrBillion(usd float64) string {
+	if math.Abs(usd) >= 1e12 {
+		return fmt.Sprintf("$%.2fT", usd/1e12)
+	}
+	return formatUSDCompact(usd)
+}
+
+func fmtCommaM(v float64) string {
+	neg := v < 0
+	if neg {
+		v = -v
+	}
+	rounded := int64(math.Round(v))
+	s := fmt.Sprintf("%d", rounded)
+	var out []byte
+	for i, ch := range s {
+		if i > 0 && (len(s)-i)%3 == 0 {
+			out = append(out, ',')
+		}
+		out = append(out, byte(ch))
+	}
+	if neg {
+		return "-$" + string(out) + "M"
+	}
+	return "$" + string(out) + "M"
+}
+
 // RenderReportMarkdown deterministically renders a validated EquityReport into institutional Markdown.
 func RenderReportMarkdown(r *EquityReport) string {
 	var b strings.Builder
@@ -517,9 +567,9 @@ func RenderReportMarkdown(r *EquityReport) string {
 	// Section 1
 	b.WriteString("## 1. Executive Summary & Verdict\n\n")
 	fmt.Fprintf(&b, "* **Rating:** **%s** | **Conviction:** **%s** | **Suggested Horizon:** **%s**\n", es.Rating, es.Conviction, es.Horizon)
-	fmt.Fprintf(&b, "* **Current Price:** **$%.2f** | **Market Capitalization:** **%s**", h.CurrentPrice, formatUSDCompact(h.MarketCapUSD))
+	fmt.Fprintf(&b, "* **Current Price:** **$%.2f** | **Market Capitalization:** **%s**", h.CurrentPrice, fmtTrillionOrBillion(h.MarketCapUSD))
 	if !vp.IsFinancialSector && h.EnterpriseValueUSD > 0 {
-		fmt.Fprintf(&b, " | **Enterprise Value:** **%s**", formatUSDCompact(h.EnterpriseValueUSD))
+		fmt.Fprintf(&b, " | **Enterprise Value:** **%s**", fmtTrillionOrBillion(h.EnterpriseValueUSD))
 	}
 	b.WriteString("\n")
 	fmt.Fprintf(&b, "* **Moat Rating:** **%s** | **Moat Trend:** **%s**\n\n", es.MoatRating, es.MoatTrend)
@@ -544,18 +594,27 @@ func RenderReportMarkdown(r *EquityReport) string {
 		b.WriteString("| Period | Revenue | Gross Margin | Operating Income | Op Margin | Net Income | Diluted EPS | OCF | Capex | FCF | Buybacks |\n")
 		b.WriteString("| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |\n")
 		for _, q := range fp.QuarterlyRows {
-			fmt.Fprintf(&b, "| %s | %.2f | %.2f%% | %.2f | %.2f%% | %.2f | %.2f | %.2f | %.2f | %.2f | %.2f |\n",
-				q.Period, q.RevenueB, q.GrossMarginPct, q.OperatingIncomeB, q.OperatingMarginPct,
-				q.NetIncomeB, q.DilutedEPS, q.OCFB, q.CapexB, q.FCFB, q.RepurchasesB)
+			fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %.2f |\n",
+				q.Period,
+				fmtOptNum(q.RevenueB, ""),
+				fmtOptNum(q.GrossMarginPct, "%"),
+				fmtOptNum(q.OperatingIncomeB, ""),
+				fmtOptNum(q.OperatingMarginPct, "%"),
+				fmtOptNum(q.NetIncomeB, ""),
+				fmtOptNum(q.DilutedEPS, ""),
+				fmtOptNum(q.OCFB, ""),
+				fmtOptNum(q.CapexB, ""),
+				fmtOptNum(q.FCFB, ""),
+				q.RepurchasesB)
 		}
 		b.WriteString("\n")
 	}
 
 	ttm := fp.TTMSummary
-	fmt.Fprintf(&b, "* **TTM GAAP Summary:** Revenue **$%.2fB** | Gross Margin **%.2f%%** | Operating Margin **%.2f%%** | Net Income **$%.2fB** | Diluted EPS **$%.2f**\n",
-		ttm.RevenueB, ttm.GrossMarginPct, ttm.OperatingMarginPct, ttm.NetIncomeB, ttm.DilutedEPS)
-	fmt.Fprintf(&b, "* **Cash Flow & SBC Reconciliation:** OCF **$%.2fB** | Capex **$%.2fB** | GAAP FCF **$%.2fB** (**%.1f%%** GAAP Net Income conversion) | SBC **$%.2fB** | SBC-Adjusted FCF **$%.2fB** (**%.1f%%** conversion)\n",
-		ttm.OCFB, ttm.CapexB, ttm.GAAPFCFB, ttm.GAAPFCFConversionPct, ttm.SBCB, ttm.SBCAdjFCFB, ttm.SBCAdjFCFConversionPct)
+	fmt.Fprintf(&b, "* **TTM GAAP Summary:** Revenue **%s** | Gross Margin **%s** | Operating Margin **%s** | Net Income **%s** | Diluted EPS **$%.2f**\n",
+		fmtSignedB(ttm.RevenueB), fmtOptNum(ttm.GrossMarginPct, "%"), fmtOptNum(ttm.OperatingMarginPct, "%"), fmtSignedB(ttm.NetIncomeB), ttm.DilutedEPS)
+	fmt.Fprintf(&b, "* **Cash Flow & SBC Reconciliation:** OCF **%s** | Capex **%s** | GAAP FCF **%s** (**%.1f%%** GAAP Net Income conversion) | SBC **%s** | SBC-Adjusted FCF **%s** (**%.1f%%** conversion)\n",
+		fmtSignedB(ttm.OCFB), fmtSignedB(ttm.CapexB), fmtSignedB(ttm.GAAPFCFB), ttm.GAAPFCFConversionPct, fmtSignedB(ttm.SBCB), fmtSignedB(ttm.SBCAdjFCFB), ttm.SBCAdjFCFConversionPct)
 	if ttm.NonOpSwingsNote != "" {
 		fmt.Fprintf(&b, "* **Non-Operating Swings:** %s\n", ttm.NonOpSwingsNote)
 	}
@@ -647,15 +706,15 @@ func RenderReportMarkdown(r *EquityReport) string {
 	b.WriteString("\n| Company | Trailing P/E | Forward P/E | EV/EBITDA | EV/Sales | P/B | Gross Margin | Op Margin | ROE | Group |\n")
 	b.WriteString("| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |\n")
 	if vp.IsFinancialSector {
-		fmt.Fprintf(&b, "| **%s (Target)** | %.2fx%s | %.2fx | N/A (Bank) | N/A (Bank) | %.2fx | N/A | %.2f%% (Pretax) | %.1f%%%s | Target |\n",
-			h.Ticker, tm.TrailingPE, peStar, tm.ForwardPE, tm.PriceToBook, ttm.PretaxMarginPct, tm.ROEPct, roeStar)
+		fmt.Fprintf(&b, "| **%s (Target)** | %s%s | %s | N/A (Bank) | N/A (Bank) | %s | N/A | %.2f%% (Pretax) | %s%s | Target |\n",
+			h.Ticker, fmtOptNum(tm.TrailingPE, "x"), peStar, fmtOptNum(tm.ForwardPE, "x"), fmtOptNum(tm.PriceToBook, "x"), ttm.PretaxMarginPct, fmtOptPct1(tm.ROEPct), roeStar)
 	} else {
 		evEb := tm.NormEVEBITDA
 		if evEb == 0 {
 			evEb = tm.EVEBITDA
 		}
-		fmt.Fprintf(&b, "| **%s (Target)** | %.2fx%s | %.2fx | %.2fx | %.2fx | %.2fx | %.1f%% | %.1f%% | %.1f%%%s | Target |\n",
-			h.Ticker, tm.TrailingPE, peStar, tm.ForwardPE, evEb, tm.EVSales, tm.PriceToBook, ttm.GrossMarginPct, ttm.OperatingMarginPct, tm.ROEPct, roeStar)
+		fmt.Fprintf(&b, "| **%s (Target)** | %s%s | %s | %s | %s | %s | %s | %s | %s%s | Target |\n",
+			h.Ticker, fmtOptNum(tm.TrailingPE, "x"), peStar, fmtOptNum(tm.ForwardPE, "x"), fmtOptNum(evEb, "x"), fmtOptNum(tm.EVSales, "x"), fmtOptNum(tm.PriceToBook, "x"), fmtOptPct1(ttm.GrossMarginPct), fmtOptPct1(ttm.OperatingMarginPct), fmtOptPct1(tm.ROEPct), roeStar)
 	}
 	for _, p := range vp.Peers {
 		pStar := ""
@@ -667,23 +726,27 @@ func RenderReportMarkdown(r *EquityReport) string {
 			grp = "Excluded Outlier"
 		}
 		if vp.IsFinancialSector {
-			fmt.Fprintf(&b, "| %s | %.2fx%s | %.2fx | N/A | N/A | %.2fx | %.1f%% | %.1f%% | %.1f%%%s | %s |\n",
-				p.Ticker, p.TrailingPE, pStar, p.ForwardPE, p.PriceToBook, p.GrossMarginPct, p.OperatingMarginPct, p.ROEPct, pStar, grp)
+			fmt.Fprintf(&b, "| %s | %s%s | %s | N/A | N/A | %s | %s | %s | %s%s | %s |\n",
+				p.Ticker, fmtOptNum(p.TrailingPE, "x"), pStar, fmtOptNum(p.ForwardPE, "x"), fmtOptNum(p.PriceToBook, "x"), fmtOptPct1(p.GrossMarginPct), fmtOptPct1(p.OperatingMarginPct), fmtOptPct1(p.ROEPct), pStar, grp)
 		} else {
-			fmt.Fprintf(&b, "| %s | %.2fx%s | %.2fx | %.2fx | %.2fx | %.2fx | %.1f%% | %.1f%% | %.1f%%%s | %s |\n",
-				p.Ticker, p.TrailingPE, pStar, p.ForwardPE, p.EVEBITDA, p.EVSales, p.PriceToBook, p.GrossMarginPct, p.OperatingMarginPct, p.ROEPct, pStar, grp)
+			fmt.Fprintf(&b, "| %s | %s%s | %s | %s | %s | %s | %s | %s | %s%s | %s |\n",
+				p.Ticker, fmtOptNum(p.TrailingPE, "x"), pStar, fmtOptNum(p.ForwardPE, "x"), fmtOptNum(p.EVEBITDA, "x"), fmtOptNum(p.EVSales, "x"), fmtOptNum(p.PriceToBook, "x"), fmtOptPct1(p.GrossMarginPct), fmtOptPct1(p.OperatingMarginPct), fmtOptPct1(p.ROEPct), pStar, grp)
 		}
 	}
 	am := vp.AlignedPeerMedians
 	if vp.IsFinancialSector {
-		fmt.Fprintf(&b, "| **Aligned Peer Median** | %.2fx | %.2fx | N/A | N/A | %.2fx | — | — | %.1f%% | Median |\n\n",
-			am.TrailingPE, am.ForwardPE, am.PriceToBook, am.ROEPct)
+		fmt.Fprintf(&b, "| **Aligned Peer Median** | %s | %s | N/A | N/A | %s | %s | %s | %s | Median |\n\n",
+			fmtOptNum(am.TrailingPE, "x"), fmtOptNum(am.ForwardPE, "x"), fmtOptNum(am.PriceToBook, "x"), fmtOptPct1(am.GrossMarginPct), fmtOptPct1(am.OperatingMarginPct), fmtOptPct1(am.ROEPct))
 	} else {
-		fmt.Fprintf(&b, "| **Aligned Peer Median** | %.2fx | %.2fx | %.2fx | %.2fx | %.2fx | — | — | %.1f%% | Median |\n\n",
-			am.TrailingPE, am.ForwardPE, am.EVEBITDA, am.EVSales, am.PriceToBook, am.ROEPct)
+		fmt.Fprintf(&b, "| **Aligned Peer Median** | %s | %s | %s | %s | %s | %s | %s | %s | Median |\n\n",
+			fmtOptNum(am.TrailingPE, "x"), fmtOptNum(am.ForwardPE, "x"), fmtOptNum(am.EVEBITDA, "x"), fmtOptNum(am.EVSales, "x"), fmtOptNum(am.PriceToBook, "x"), fmtOptPct1(am.GrossMarginPct), fmtOptPct1(am.OperatingMarginPct), fmtOptPct1(am.ROEPct))
 	}
 	if tm.DistortionFootnote != "" {
-		fmt.Fprintf(&b, "*%s*\n\n", tm.DistortionFootnote)
+		fn := strings.TrimSpace(tm.DistortionFootnote)
+		if strings.HasPrefix(fn, "*") {
+			fn = `\` + fn
+		}
+		fmt.Fprintf(&b, "*%s*\n\n", fn)
 	}
 	if am.ExcludedOutliersNote != "" {
 		fmt.Fprintf(&b, "*Excluded Outliers:* %s\n\n", am.ExcludedOutliersNote)
@@ -708,11 +771,11 @@ func RenderReportMarkdown(r *EquityReport) string {
 		b.WriteString("| Segment | Revenue | YoY Growth | Operating Income | Op Margin | Backlog / RPO |\n")
 		b.WriteString("| :--- | :---: | :---: | :---: | :---: | :--- |\n")
 		for _, s := range sm.Segments {
-			fmt.Fprintf(&b, "| %s | %.1f | %s | %.1f | %.2f%% | %s |\n",
-				s.Name, s.RevenueM, s.YoYGrowthPct, s.OperatingIncomeM, s.OperatingMarginPct, s.BacklogOrRPO)
+			fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %s |\n",
+				s.Name, fmtCommaM(s.RevenueM), s.YoYGrowthPct, fmtCommaM(s.OperatingIncomeM), fmtOptNum(s.OperatingMarginPct, "%"), s.BacklogOrRPO)
 		}
-		fmt.Fprintf(&b, "| Corporate / Unallocated | — | — | %.1f | — | — |\n", sm.UnallocatedOIM)
-		fmt.Fprintf(&b, "| **Consolidated Total** | **%.1f** | — | **%.1f** | — | — |\n\n", sm.ConsolidatedRevM, sm.ConsolidatedOIM)
+		fmt.Fprintf(&b, "| Corporate / Unallocated | — | — | %s | — | — |\n", fmtCommaM(sm.UnallocatedOIM))
+		fmt.Fprintf(&b, "| **Consolidated Total** | **%s** | — | **%s** | — | — |\n\n", fmtCommaM(sm.ConsolidatedRevM), fmtCommaM(sm.ConsolidatedOIM))
 	}
 	if sm.GuidanceSummary != "" {
 		fmt.Fprintf(&b, "**Management Guidance & Capex ROIC:** %s\n\n", sm.GuidanceSummary)
@@ -721,8 +784,8 @@ func RenderReportMarkdown(r *EquityReport) string {
 
 	// Section 4
 	b.WriteString("## 4. Volatility Profile & Navigation Playbook\n\n")
-	fmt.Fprintf(&b, "* **Realized & Conditional Volatility:** 20D Annualized Volatility **%.2f%%** | 60D **%.2f%%** | 1Y **%.2f%%** | GARCH(1,1) **%.2f%%** (%s; HMM State: %s)\n",
-		vo.Vol20DPct, vo.Vol60DPct, vo.Vol1YPct, vo.GARCHVolPct, vo.VolRegime, vo.HMMState)
+	fmt.Fprintf(&b, "* **Realized & Conditional Volatility:** 20D Annualized Volatility **%s** | 60D **%s** | 1Y **%s** | GARCH(1,1) **%s** (%s; HMM State: %s)\n",
+		fmtOptNum(vo.Vol20DPct, "%"), fmtOptNum(vo.Vol60DPct, "%"), fmtOptNum(vo.Vol1YPct, "%"), fmtOptNum(vo.GARCHVolPct, "%"), vo.VolRegime, vo.HMMState)
 	fmt.Fprintf(&b, "* **Drawdown & Tail Risk:** Max Drawdown **%.2f%%** | ATR-14 **$%.2f (%.2f%%)** | 95%% Daily VaR **%.2f%%** | CVaR **%.2f%%**\n",
 		vo.MaxDrawdownPct, vo.ATR14, vo.ATR14Pct, vo.VaR95Pct, vo.CVaR95Pct)
 	fmt.Fprintf(&b, "* **Risk-Adjusted Ratios & Technicals:** Sharpe **%.2f** | Sortino **%.2f** | Calmar **%.2f** (3M T-Bill Rate (Sharpe): **%.2f%%**) | 1Y Trailing Beta (vs. SPY): **%.2f** | RSI-14 **%.2f** | %s\n",
