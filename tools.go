@@ -457,10 +457,8 @@ func toolDeclarations() []ix.Tool {
 			},
 		}),
 		ix.NewTool(ix.Function{
-			Name:             genai.Ptr("save_memory_fact"),
-			ShortDescription: genai.Ptr("Save a durable company, moat, risk, valuation, catalyst, or macro fact to memory."),
-			DeferLoading:     genai.Ptr(true),
-			Description:      genai.Ptr("Persist a durable semantic fact (moat, risk, valuation, catalyst, or macro) into long-term agent memory."),
+			Name:        genai.Ptr("save_memory_fact"),
+			Description: genai.Ptr("Persist a durable semantic fact (moat, risk, valuation, catalyst, or macro) into long-term agent memory."),
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -491,10 +489,8 @@ func toolDeclarations() []ix.Tool {
 			},
 		}),
 		ix.NewTool(ix.Function{
-			Name:             genai.Ptr("save_lesson"),
-			ShortDescription: genai.Ptr("Save a reusable procedural analytical rule or heuristic to memory."),
-			DeferLoading:     genai.Ptr(true),
-			Description:      genai.Ptr("Persist a reusable procedural analytical rule or heuristic into long-term agent memory."),
+			Name:        genai.Ptr("save_lesson"),
+			Description: genai.Ptr("Persist a reusable procedural analytical rule or heuristic into long-term agent memory."),
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -515,10 +511,8 @@ func toolDeclarations() []ix.Tool {
 			},
 		}),
 		ix.NewTool(ix.Function{
-			Name:             genai.Ptr("get_calibration_stats"),
-			ShortDescription: genai.Ptr("Historical hit rate, Brier score, and return calibration stats from past episodes."),
-			DeferLoading:     genai.Ptr(true),
-			Description:      genai.Ptr("Retrieve historical thesis calibration statistics (hit rate, average return by rating, and memory counts) from evaluated past episodes."),
+			Name:        genai.Ptr("get_calibration_stats"),
+			Description: genai.Ptr("Retrieve historical thesis calibration statistics (hit rate, average return by rating, and memory counts) from evaluated past episodes."),
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
