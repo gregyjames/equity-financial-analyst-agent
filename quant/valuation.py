@@ -634,6 +634,7 @@ def _extract_peer_row(
     force_none_pe: bool = False,
     ev_ebitda_override: float | None = None,
     force_none_ev_ebitda: bool = False,
+    ev_sales_override: float | None = None,
     force_none_ev_sales: bool = False,
     rev_override: float | None = None,
     equity_override: float | None = None,
@@ -672,6 +673,8 @@ def _extract_peer_row(
 
     if force_none_ev_sales:
         ev_sales_val = None
+    elif ev_sales_override is not None:
+        ev_sales_val = ev_sales_override
     elif fx_ev is not None and info.get("totalRevenue") and float(info["totalRevenue"]) > 0:
         ev_sales_val = fx_ev / (float(info["totalRevenue"]) * fx_rate)
     else:
@@ -785,11 +788,58 @@ _SUBINDUSTRY_ANCHOR_PEERS: dict[str, list[str]] = {
     "BJ": ["COST", "WMT", "TGT", "KR"],
     "WMT": ["COST", "TGT", "KR", "AMZN"],
     "TGT": ["WMT", "COST", "BJ", "KR"],
+    "NVDA": ["AVGO", "AMD", "TSM", "QCOM"],
+    "AMD": ["NVDA", "AVGO", "INTC", "TSM"],
+    "AVGO": ["NVDA", "AMD", "QCOM", "TXN"],
 }
 
 _INDUSTRY_KEY_ANCHOR_PEERS: dict[str, list[str]] = {
     "discount-stores": ["COST", "BJ", "WMT", "TGT", "KR"],
+    "semiconductors": ["NVDA", "AVGO", "AMD", "TSM", "QCOM"],
 }
+
+
+def check_quarterly_eps_anomalies(inc_df: pd.DataFrame | None, fx_rate: float = 1.0) -> dict[str, Any]:
+    """Flag quarters where reported Diluted EPS diverges >25% from Net Income / Diluted Average Shares."""
+    if inc_df is None or inc_df.empty:
+        return {"eps_feed_anomaly_flag": False, "eps_feed_anomaly_note": None, "latest_diluted_shares": None}
+    q_cols = sorted(list(inc_df.columns), key=lambda c: str(c), reverse=True)[:4]
+    ni_name = next((n for n in ("Net Income Common Stockholders", "Net Income") if n in inc_df.index), None)
+    eps_name = next((n for n in ("Diluted EPS", "Basic EPS") if n in inc_df.index), None)
+    sh_name = next((n for n in ("Diluted Average Shares", "Basic Average Shares") if n in inc_df.index), None)
+
+    latest_diluted_shares: float | None = None
+    if sh_name:
+        for col in q_cols:
+            sh_raw = pd.to_numeric(inc_df.loc[sh_name, col], errors="coerce")
+            if pd.notna(sh_raw) and math.isfinite(float(sh_raw)) and float(sh_raw) > 0.0:
+                latest_diluted_shares = float(sh_raw)
+                break
+
+    if not (ni_name and eps_name and sh_name):
+        return {"eps_feed_anomaly_flag": False, "eps_feed_anomaly_note": None, "latest_diluted_shares": latest_diluted_shares}
+
+    anomalies: list[str] = []
+    for col in q_cols:
+        ni_raw = pd.to_numeric(inc_df.loc[ni_name, col], errors="coerce")
+        eps_raw = pd.to_numeric(inc_df.loc[eps_name, col], errors="coerce")
+        sh_raw = pd.to_numeric(inc_df.loc[sh_name, col], errors="coerce")
+        if pd.notna(ni_raw) and pd.notna(eps_raw) and pd.notna(sh_raw):
+            ni_v = float(ni_raw) * fx_rate
+            rep_eps = float(eps_raw) * fx_rate
+            sh_v = float(sh_raw)
+            if ni_v > 0.0 and rep_eps > 0.0 and sh_v > 0.0:
+                implied_eps = ni_v / sh_v
+                if abs(rep_eps - implied_eps) / implied_eps > 0.25:
+                    anomalies.append(
+                        f"{str(col)[:10]} reported EPS=${rep_eps:.2f} vs implied=${implied_eps:.2f} (NetIncome/DilutedShares)"
+                    )
+
+    return {
+        "eps_feed_anomaly_flag": len(anomalies) > 0,
+        "eps_feed_anomaly_note": "; ".join(anomalies) if anomalies else None,
+        "latest_diluted_shares": latest_diluted_shares,
+    }
 
 
 def compute_10y_fade_dcf(
@@ -835,6 +885,7 @@ def fetch_peer_multiples(
     force_none_target_pe: bool = False,
     target_ev_ebitda_override: float | None = None,
     force_none_target_ev_ebitda: bool = False,
+    target_ev_sales_override: float | None = None,
     force_none_target_ev_sales: bool = False,
     target_rev_override: float | None = None,
     target_equity_override: float | None = None,
@@ -882,6 +933,7 @@ def fetch_peer_multiples(
         force_none_pe=force_none_target_pe,
         ev_ebitda_override=target_ev_ebitda_override,
         force_none_ev_ebitda=force_none_target_ev_ebitda,
+        ev_sales_override=target_ev_sales_override,
         force_none_ev_sales=force_none_target_ev_sales,
         rev_override=target_rev_override,
         equity_override=target_equity_override,
@@ -1465,6 +1517,30 @@ def compute_valuation(
                 f"Y6-10 linear fade to 2.5% terminal growth; WACC={wacc_pct:.2f}%"
             )
 
+    gaap_ttm_ev_sales = (
+        (float(ev_val) / float(gaap_ttm_rev))
+        if (not is_financial_sector and ev_val and float(ev_val) > 0 and gaap_ttm_rev and float(gaap_ttm_rev) > 0)
+        else None
+    )
+    raw_yf_ev_sales = info.get("enterpriseToRevenue")
+    yf_info_ev_sales: float | None = None
+    if (
+        gaap_ttm_ev_sales is not None
+        and raw_yf_ev_sales is not None
+        and math.isfinite(float(raw_yf_ev_sales))
+        and float(raw_yf_ev_sales) > 0.0
+        and abs(gaap_ttm_ev_sales - float(raw_yf_ev_sales)) / float(raw_yf_ev_sales) > 0.10
+    ):
+        yf_info_ev_sales = float(raw_yf_ev_sales)
+
+    eps_check = check_quarterly_eps_anomalies(q_inc_df, fx_rate=fx_rate)
+    eps_feed_anomaly_flag = bool(eps_check["eps_feed_anomaly_flag"])
+    eps_feed_anomaly_note = eps_check["eps_feed_anomaly_note"]
+    reconciled_ttm_eps: float | None = None
+    dil_sh = eps_check["latest_diluted_shares"] or shares
+    if eps_feed_anomaly_flag and gaap_ttm_ni is not None and dil_sh and float(dil_sh) > 0.0:
+        reconciled_ttm_eps = round_opt(float(gaap_ttm_ni) / float(dil_sh), 2)
+
     peer_info = fetch_peer_multiples(
         norm,
         peers,
@@ -1474,6 +1550,7 @@ def compute_valuation(
         force_none_target_pe=force_none_pe,
         target_ev_ebitda_override=peer_ev_ebitda_override,
         force_none_target_ev_ebitda=force_none_ev_ebitda,
+        target_ev_sales_override=gaap_ttm_ev_sales,
         force_none_target_ev_sales=force_none_ev_sales,
         target_rev_override=inc_margins["gaap_ttm_revenue"],
         target_equity_override=st_eq,
@@ -1539,6 +1616,10 @@ def compute_valuation(
         "gaap_ttm_ev_ebitda": round_opt(gaap_ttm_ev_ebitda, 2),
         "pro_forma_ev_ebitda": round_opt(pro_forma_ev_ebitda, 2),
         "yf_info_ev_ebitda": round_opt(yf_info_ev_ebitda, 2),
+        "yf_info_ev_sales": round_opt(yf_info_ev_sales, 2),
+        "eps_feed_anomaly_flag": True if eps_feed_anomaly_flag else None,
+        "eps_feed_anomaly_note": eps_feed_anomaly_note,
+        "reconciled_ttm_eps": reconciled_ttm_eps,
         "earnings_distortion_flag": earnings_distortion_flag,
         "earnings_distortion_reason": earnings_distortion_reason,
         "roe_distorted": True if earnings_distortion_flag else None,

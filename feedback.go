@@ -427,17 +427,20 @@ func matchSection(spec rubricSectionSpec, sections []mdSection, lowerReport stri
 	return false, false
 }
 
-const critiqueSystemInstruction = `You are a dual-role institutional equity research verifier and adversarial Risk Manager performing a Reflexion critique pass.
-Evaluate the draft stock analysis report against:
-1. Fact-Check vs. Evidence Ledger: Flag any price, return, volatility, market cap, or financial metric in the draft that contradicts the Evidence Ledger.
-2. Adversarial Bear / Risk-Manager Stress Test: Challenge the thesis from the opposite side (Bear case for BUY; Bull/squeeze case for SELL) and flag Conviction-vs-Volatility mismatches (e.g., High conviction on a High/Extreme volatility stock without staged entry or hard invalidation triggers).
-3. Completeness & Memory Alignment: Verify all 6 required sections and alignment with past memory context/lessons.
+const critiqueSystemInstruction = `You are a dual-role institutional equity research verifier and adversarial Risk Manager performing a strict 6-Point Institutional Arithmetic, Quote-Sanity, Cross-Table Reconciliation & Peer-Relevance Audit.
+Evaluate the draft stock analysis report against ALL 6 criteria:
+1. Inline Component Sum Audit: Sum EVERY component breakdown in prose and tables (e.g., contractual commitments A + B + C == Headline Total, segment rev/OI + Unallocated == Consolidated, realized equity tranches == Total TTM Issuance). Flag ANY arithmetic sum mismatch (or unexplained overlapping components) in evidence_mismatches and set pass: false!
+2. Cross-Table Multiple & TTM Window Reconciliation: Verify Spot / TTM_EPS == Peer Table Trailing P/E (within rounding), EV / TTM_Rev == Peer Table EV/Sales, and consistent TTM windows across Financials, DCF, and Peer Table (flag silent Q2 vs. Q3 denominator mixing or unflagged eps_feed_anomaly_flag).
+3. Options Quote & Collar Sanity: Verify bid <= mid <= ask on every option leg, natural_net_cost >= mid_net_cost, exact put_price - call_price == net_cost, and ATM IV consistent with straddle implied move.
+4. Peer Relevance & Sub-Industry Coherence: Flag if a company is benchmarked solely against unrelated sectors (e.g., a chipmaker benchmarked only against software/ad platforms with zero semiconductor peers).
+5. Live Guidance & Trigger Calibration: Flag any BUY/SELL/Early-Warning trigger already breached by confirmed live management guidance or already-tapped ATM programs.
+6. Adversarial Risk & Conviction Discipline: Challenge the thesis from the opposite side (Bear case for BUY; Bull/squeeze case for SELL), enforce Medium/Low conviction when primary DCF shows >50% downside or volatility is High/Extreme without staged entry, require ATR-aware daily stops, and flag any raw code/pipeline leaks.
 
 Respond ONLY with valid JSON matching this schema:
 {
   "pass": boolean,
   "score": integer (0-100),
-  "evidence_mismatches": ["specific numeric or factual contradiction vs the Evidence Ledger"],
+  "evidence_mismatches": ["specific numeric, arithmetic sum, quote-sanity, or factual contradiction vs the Evidence Ledger"],
   "adversarial_risks": ["key counter-thesis or risk-sizing challenge"],
   "revision_instructions": "specific, actionable edits required if pass is false, or empty string if pass is true",
   "lessons": ["concise reusable analytical rule or pitfall to remember for future analyses"]

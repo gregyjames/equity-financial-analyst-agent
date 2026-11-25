@@ -77,12 +77,46 @@ def _resolve_contract_iv(
     return yf_iv
 
 
+def _sanitized_quotes(row: pd.Series) -> tuple[float | None, float | None, float | None]:
+    """Return (bid, mid, ask) with crossed/inverted quotes repaired so bid <= mid <= ask."""
+    raw_bid = row.get("bid")
+    raw_ask = row.get("ask")
+    bid = float(raw_bid) if (raw_bid is not None and math.isfinite(float(raw_bid)) and float(raw_bid) > 0.0) else None
+    ask = float(raw_ask) if (raw_ask is not None and math.isfinite(float(raw_ask)) and float(raw_ask) > 0.0) else None
+    if bid is not None and ask is not None:
+        if bid > ask:
+            bid, ask = ask, bid
+        mid = (bid + ask) / 2.0
+        bid_r = round_opt(bid, 2)
+        mid_r = round_opt(mid, 2)
+        ask_r = round_opt(ask, 2)
+        if bid_r is not None and mid_r is not None:
+            bid_r = min(bid_r, mid_r)
+        if ask_r is not None and mid_r is not None:
+            ask_r = max(ask_r, mid_r)
+        return bid_r, mid_r, ask_r
+    last = row.get("lastPrice")
+    if last is not None and math.isfinite(float(last)) and float(last) > 0.0:
+        mid_r = round_opt(float(last), 2)
+        if bid is not None:
+            bid_r = min(round_opt(bid, 2) or mid_r, mid_r)  # type: ignore[arg-type]
+        else:
+            bid_r = None
+        if ask is not None:
+            ask_r = max(round_opt(ask, 2) or mid_r, mid_r)  # type: ignore[arg-type]
+        else:
+            ask_r = None
+        return bid_r, mid_r, ask_r
+    return round_opt(bid, 2), None, round_opt(ask, 2)
+
+
 def _mid_price(row: pd.Series) -> float | None:
     bid = row.get("bid")
     ask = row.get("ask")
     if bid is not None and ask is not None and math.isfinite(float(bid)) and math.isfinite(float(ask)):
         if float(bid) > 0.0 and float(ask) > 0.0:
-            return (float(bid) + float(ask)) / 2.0
+            lo, hi = min(float(bid), float(ask)), max(float(bid), float(ask))
+            return (lo + hi) / 2.0
     last = row.get("lastPrice")
     if last is not None and math.isfinite(float(last)) and float(last) > 0.0:
         return float(last)
@@ -229,14 +263,15 @@ def analyze_option_chain_df(
             )
         call_strike = float(best_call_row["strike"])
 
-        put_price_used = round_opt(best_put_mid, 2)
-        call_price_used = round_opt(best_call_mid, 2)
+        _, p_mid_s, put_ask = _sanitized_quotes(best_put_row)
+        call_bid, c_mid_s, _ = _sanitized_quotes(best_call_row)
+        put_price_used = p_mid_s if p_mid_s is not None else round_opt(best_put_mid, 2)
+        call_price_used = c_mid_s if c_mid_s is not None else round_opt(best_call_mid, 2)
+        if put_ask is not None and put_price_used is not None:
+            put_ask = max(put_ask, put_price_used)
+        if call_bid is not None and call_price_used is not None:
+            call_bid = min(call_bid, call_price_used)
         net_cost = round(float(put_price_used) - float(call_price_used), 2) if (put_price_used is not None and call_price_used is not None) else None
-
-        raw_put_ask = best_put_row.get("ask")
-        put_ask = round_opt(float(raw_put_ask), 2) if (raw_put_ask is not None and math.isfinite(float(raw_put_ask)) and float(raw_put_ask) > 0.0) else None
-        raw_call_bid = best_call_row.get("bid")
-        call_bid = round_opt(float(raw_call_bid), 2) if (raw_call_bid is not None and math.isfinite(float(raw_call_bid)) and float(raw_call_bid) > 0.0) else None
         natural_net_cost = round(float(put_ask) - float(call_bid), 2) if (put_ask is not None and call_bid is not None) else None
 
         collar_raw: dict[str, Any] = {
@@ -282,15 +317,15 @@ def analyze_option_chain_df(
                 wide_idx = int(wide_pool["strike"].idxmin())
                 wide_row = wide_pool.loc[wide_idx]
                 w_strike = float(wide_row["strike"])
-                raw_bid = wide_row.get("bid")
-                w_bid = float(raw_bid) if (raw_bid is not None and math.isfinite(float(raw_bid)) and float(raw_bid) > 0.0) else None
-                w_mid = _mid_price(wide_row)
-                w_call_mid = round_opt(w_mid, 2)
-                w_call_used = w_call_mid if w_call_mid is not None else round_opt(w_bid, 2)
+                w_call_bid_r, w_call_mid, _ = _sanitized_quotes(wide_row)
+                w_call_used = w_call_mid if w_call_mid is not None else w_call_bid_r
+                if w_call_bid_r is not None and w_call_used is not None:
+                    w_call_bid_r = min(w_call_bid_r, w_call_used)
                 p_used = suggested_collar.get("put_price_used") or suggested_collar.get("put_mid")
                 w_net_cost = round(float(p_used) - float(w_call_used), 2) if (p_used is not None and w_call_used is not None) else None
                 w_put_ask = suggested_collar.get("put_ask")
-                w_call_bid_r = round_opt(w_bid, 2)
+                if w_put_ask is not None and p_used is not None:
+                    w_put_ask = max(float(w_put_ask), float(p_used))
                 w_nat_net = round(float(w_put_ask) - float(w_call_bid_r), 2) if (w_put_ask is not None and w_call_bid_r is not None) else None
                 wide_raw: dict[str, Any] = {
                     "expiry": expiry,
@@ -299,7 +334,7 @@ def analyze_option_chain_df(
                     "put_mid": p_used,
                     "put_price_used": p_used,
                     "wide_call_strike": round_opt(w_strike, 2),
-                    "wide_call_bid": round_opt(w_bid if w_bid is not None else w_mid, 2),
+                    "wide_call_bid": w_call_bid_r if w_call_bid_r is not None else w_call_mid,
                     "call_mid": w_call_mid,
                     "call_price_used": w_call_used,
                     "pricing_basis": "mid_to_mid" if w_net_cost is not None else None,

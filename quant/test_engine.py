@@ -1994,6 +1994,120 @@ def test_cost_10y_fade_dcf_extra_net_debt_and_pure_play_anchor_peers(monkeypatch
     assert abs((res["dcf_10y_fade_base"] - res_div["dcf_10y_fade_base"]) - 30.0) <= 0.10
 
 
+def test_nvda_and_critic_guards_options_quote_sanity_ev_sales_eps_anomaly_and_semi_peers(monkeypatch):
+    import pandas as pd
+    import valuation
+    from options import analyze_option_chain_df
+
+    # 1. Crossed/inverted options quote (bid=5.90 > ask=5.80 -> mid=5.85) repaired so bid <= mid <= ask and natural >= mid
+    calls = pd.DataFrame([
+        {"strike": 100.0, "impliedVolatility": 0.40, "bid": 3.90, "ask": 4.10, "openInterest": 500},
+        {"strike": 112.0, "impliedVolatility": 0.42, "bid": 2.10, "ask": 1.90, "openInterest": 400},  # crossed call: mid=2.00
+    ])
+    puts = pd.DataFrame([
+        {"strike": 90.0, "impliedVolatility": 0.44, "bid": 5.90, "ask": 5.80, "openInterest": 400},  # crossed put: mid=5.85
+        {"strike": 100.0, "impliedVolatility": 0.40, "bid": 3.80, "ask": 4.00, "openInterest": 500},
+    ])
+    opt = analyze_option_chain_df(calls, puts, spot=100.0, expiry="2026-12-24", dte=30, garch_vol_pct=35.0)
+    sc = opt["suggested_collar"]
+    assert sc["put_price_used"] == 5.85
+    assert sc["put_ask"] >= sc["put_price_used"]
+    assert sc["call_bid"] <= sc["call_price_used"]
+    assert sc["natural_net_cost"] >= sc["net_cost"]
+
+    # 2. NVDA-like:
+    #    - Audited TTM EV/Sales (ev / gaap_ttm_revenue) ahead of stale >10%-divergent info["enterpriseToRevenue"]
+    #    - Corrupted Q3 Diluted EPS ($2.70 vs implied $1.31 = 32B / 24.4B) triggers eps_feed_anomaly_flag & reconciled_ttm_eps
+    #    - Semi peers AVGO, AMD, TSM prioritized ahead of software/ad peers (GOOGL, MSFT, META)
+    class _FakeNVDA:
+        quarterly_income_stmt = pd.DataFrame(
+            {
+                "2026-10-31": [68e9, 48e9, 40e9, 32e9, 42e9, 0.05e9, 2.70, 24.4e9],  # Corrupted EPS $2.70 vs $1.31!
+                "2026-07-31": [60e9, 42e9, 35e9, 28e9, 37e9, 0.05e9, 1.15, 24.4e9],
+                "2026-04-30": [55e9, 38e9, 32e9, 25e9, 34e9, 0.05e9, 1.02, 24.4e9],
+                "2026-01-31": [50e9, 35e9, 29e9, 23e9, 31e9, 0.05e9, 0.94, 24.4e9],
+            },
+            index=[
+                "Total Revenue",
+                "Gross Profit",
+                "Operating Income",
+                "Net Income",
+                "EBITDA",
+                "Interest Expense",
+                "Diluted EPS",
+                "Diluted Average Shares",
+            ],
+        )
+        # TTM Rev = 233B, TTM NI = 108B -> reconciled TTM EPS = 108B / 24.4B = 4.43
+        quarterly_cashflow = pd.DataFrame(
+            {
+                "2026-10-31": [35e9, -1e9],
+                "2026-07-31": [30e9, -1e9],
+                "2026-04-30": [28e9, -1e9],
+                "2026-01-31": [25e9, -1e9],
+            },
+            index=["Operating Cash Flow", "Capital Expenditure"],
+        )
+        quarterly_balance_sheet = pd.DataFrame(
+            {"2026-10-31": [10e9, 50e9]},
+            index=["Total Debt", "Cash And Cash Equivalents"],
+        )
+        info = {
+            "shortName": "NVIDIA Corporation",
+            "sector": "Technology",
+            "industryKey": "semiconductors",
+            "currentPrice": 180.0,
+            "marketCap": 4392e9,       # 4392B / 108B = 40.67x GAAP P/E; 180 / 4.43 = 40.63x!
+            "enterpriseValue": 4352e9, # 4352B / 233B = 18.68x EV/Sales
+            "enterpriseToRevenue": 24.50,  # Stale >10% divergent info EV/Sales!
+            "totalDebt": 10e9,
+            "totalCash": 50e9,
+            "sharesOutstanding": 24.4e9,
+            "beta": 1.6,
+            "revenueGrowth": 0.25,
+            "grossMargins": 0.70,
+        }
+
+    class _FakePeer:
+        def __init__(self, name: str, gm: float):
+            self.info = {"shortName": name, "quoteType": "EQUITY", "trailingPE": 30.0, "grossMargins": gm}
+
+    peers_map = {
+        "AVGO": _FakePeer("Broadcom Inc.", 0.65),
+        "AMD": _FakePeer("Advanced Micro Devices", 0.52),
+        "TSM": _FakePeer("Taiwan Semiconductor", 0.56),
+        "QCOM": _FakePeer("Qualcomm Inc.", 0.56),
+        "GOOGL": _FakePeer("Alphabet Inc.", 0.58),
+        "MSFT": _FakePeer("Microsoft Corp.", 0.69),
+        "META": _FakePeer("Meta Platforms", 0.80),
+    }
+
+    monkeypatch.setattr(
+        valuation,
+        "get_yf_ticker",
+        lambda sym: _FakeNVDA() if sym == "NVDA" else peers_map[sym],
+    )
+
+    res = valuation.compute_valuation("NVDA", peers=["GOOGL", "MSFT", "META"], risk_free_rate_pct=4.5)
+
+    # Single-window audited ev_to_sales ahead of stale info["enterpriseToRevenue"]
+    assert abs(res["peer_multiples"]["target"]["ev_to_sales"] - 18.68) <= 0.02
+    assert res["yf_info_ev_sales"] == 24.50
+
+    # Corrupted Q3 EPS ($2.70 vs $1.31) flagged & reconciled
+    assert res["eps_feed_anomaly_flag"] is True
+    assert "2026-10-31" in res["eps_feed_anomaly_note"]
+    assert "$2.70" in res["eps_feed_anomaly_note"]
+    assert "$1.31" in res["eps_feed_anomaly_note"]
+    assert abs(res["reconciled_ttm_eps"] - 4.43) <= 0.01
+
+    # Semi peers AVGO, AMD, TSM included
+    peer_syms = [p["ticker"] for p in res["peer_multiples"]["peers"]]
+    assert "AVGO" in peer_syms
+    assert "AMD" in peer_syms
+    assert "TSM" in peer_syms
+
+
 def test_serve_ndjson_persistent_worker_and_error_recovery():
     bars, _ = _make_synthetic_bars(60)
     proc = subprocess.Popen(
