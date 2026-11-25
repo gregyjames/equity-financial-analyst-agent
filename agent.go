@@ -272,7 +272,6 @@ func (a *Agent) Run(ctx context.Context, ticker, prompt string) (string, error) 
 		synthesisPrompt := buildSynthesisPrompt(prompt, memCtx, evidence.snapshot(), dossier)
 		p2Start := time.Now()
 		var p2Stats loopStats
-		rf := ix.NewCreateModelInteractionResponseFormat(ix.NewResponseFormat(equityReportJSONSchema()))
 		structuredSys := synthesisSystemInstruction + `
 
 STRUCTURED JSON OUTPUT CONTRACT:
@@ -316,7 +315,7 @@ Return ONLY a valid JSON object matching this exact EquityReport structure (numb
   "action_plan":{"bull_scenario":{"target_range":"string","implied_return":"string","valuation_basis":"string","drivers":"string"},"base_scenario":{"target_range":"string","implied_return":"string","valuation_basis":"string","drivers":"string"},"bear_scenario":{"target_range":"string","implied_return":"string","valuation_basis":"string","drivers":"string"},"perpetuity_stress_anchor_note":"string","buy_triggers":["string"],"sell_invalidation_triggers":["string"],"upcoming_catalysts":["string"]}
 }
 Use null for recommended_collar or outright_put when inapplicable. Never include internal field names or pipeline labels in prose strings.`
-		rawDraft, nextPrevID, p2Stats, err := a.runToolLoopWithFormat(ctx, reasoningModel, reasoningThinking, structuredSys, synthesisPrompt, nil, evidence, false, &rf)
+		rawDraft, nextPrevID, p2Stats, err := a.runToolLoopWithFormat(ctx, reasoningModel, reasoningThinking, structuredSys, synthesisPrompt, nil, evidence, false, nil)
 		tracker.RecordWithUsage("synthesis", TierReasoning, reasoningModel, p2Stats.steps, time.Since(p2Start),
 			p2Stats.inChars, p2Stats.outChars, p2Stats.inTok, p2Stats.cachedTok, p2Stats.outTok, p2Stats.thoughtTok)
 		prevID = nextPrevID
@@ -344,7 +343,7 @@ Use null for recommended_collar or outright_put when inapplicable. Never include
 						strings.Join(valErrs, "\n- "),
 					)
 					repStart := time.Now()
-					repRaw, repPrevID, repStats, repErr := a.runToolLoopWithFormat(ctx, reasoningModel, reasoningThinking, structuredSys, repairPrompt, prevID, evidence, false, &rf)
+					repRaw, repPrevID, repStats, repErr := a.runToolLoopWithFormat(ctx, reasoningModel, reasoningThinking, structuredSys, repairPrompt, prevID, evidence, false, nil)
 					tracker.RecordWithUsage("synthesis-repair", TierReasoning, reasoningModel, repStats.steps, time.Since(repStart),
 						repStats.inChars, repStats.outChars, repStats.inTok, repStats.cachedTok, repStats.outTok, repStats.thoughtTok)
 					if repErr == nil && strings.TrimSpace(repRaw) != "" {
