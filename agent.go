@@ -464,7 +464,21 @@ Use null for recommended_collar or outright_put when inapplicable. Populate ALL 
 				break
 			}
 			if strings.TrimSpace(revised) != "" {
-				draft = revised
+				revClean := strings.TrimSpace(revised)
+				revClean = strings.TrimPrefix(revClean, "```json")
+				revClean = strings.TrimPrefix(revClean, "```")
+				revClean = strings.TrimSuffix(revClean, "```")
+				revClean = strings.TrimSpace(revClean)
+				var revReport EquityReport
+				if strings.HasPrefix(revClean, "{") && json.Unmarshal([]byte(revClean), &revReport) == nil && revReport.Header.Ticker != "" {
+					valErrs := ValidateAndNormalizeReport(&revReport, evidence.snapshot())
+					if a.cfg.Verbose {
+						fmt.Fprintf(os.Stderr, "[structured] revision decoded EquityReport (%s): validation_errors=%d\n", revReport.Header.Ticker, len(valErrs))
+					}
+					draft = RenderReportMarkdown(&revReport)
+				} else {
+					draft = revised
+				}
 				prevID = nextID
 			}
 		}
