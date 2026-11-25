@@ -273,7 +273,49 @@ func (a *Agent) Run(ctx context.Context, ticker, prompt string) (string, error) 
 		p2Start := time.Now()
 		var p2Stats loopStats
 		rf := ix.NewCreateModelInteractionResponseFormat(ix.NewResponseFormat(equityReportJSONSchema()))
-		structuredSys := synthesisSystemInstruction + "\n\nSTRUCTURED OUTPUT REQUIREMENT: Return ONLY a valid JSON object matching the enforced EquityReport response schema. Populate every numeric and narrative field accurately from the Evidence Ledger and Research Dossier; use 0 for inapplicable numeric metrics, \"\" for inapplicable notes, and null for recommended_collar or outright_put when inapplicable. Never include internal field names or pipeline labels in prose strings."
+		structuredSys := synthesisSystemInstruction + `
+
+STRUCTURED JSON OUTPUT CONTRACT:
+Return ONLY a valid JSON object matching this exact EquityReport structure (numbers as raw floats, never strings with $ or % except where indicated as string):
+{
+  "header": {"ticker":"string","company_name":"string","exchange":"string","sector":"string","report_date_et":"string","current_price":0,"market_cap_usd":0,"enterprise_value_usd":0,"currency_note":"string"},
+  "executive_summary": {"rating":"BUY|HOLD|SELL","conviction":"High|Medium|Low","horizon":"string","moat_rating":"Wide|Narrow|None","moat_trend":"Widening|Stable|Eroding","thesis_bullets":["string"]},
+  "financial_performance": {
+    "price_returns":{"return_1w":"+1.2%","return_1m":"...","return_3m":"...","return_6m":"...","return_1y":"...","sma_50":0,"sma_200":0,"high_52w":0,"low_52w":0},
+    "quarterly_currency":"USD",
+    "quarterly_rows":[{"period":"Q3 2026","revenue_b":0,"gross_margin_pct":0,"operating_income_b":0,"operating_margin_pct":0,"net_income_b":0,"diluted_eps":0,"ocf_b":0,"capex_b":0,"fcf_b":0,"repurchases_b":0}],
+    "ttm_summary":{"revenue_b":0,"gross_margin_pct":0,"operating_income_b":0,"operating_margin_pct":0,"pretax_margin_pct":0,"net_income_b":0,"diluted_eps":0,"ocf_b":0,"capex_b":0,"gaap_fcf_b":0,"sbc_b":0,"sbc_adj_fcf_b":0,"gaap_fcf_conversion_pct":0,"sbc_adj_fcf_conversion_pct":0,"non_op_swings_note":"string"},
+    "balance_sheet":{"cash_and_equiv_b":0,"marketable_securities_b":0,"total_cash_b":0,"total_debt_b":0,"lease_adjustment_b":0,"net_cash_b":0,"net_debt_b":0,"pure_cash_net_debt_b":0,"liquidity_note":"string"},
+    "capital_allocation":{"initial_atm_b":0,"realized_atm_b":0,"remaining_atm_b":0,"cash_flow_common_issuance_b":0,"non_atm_common_issuance_b":0,"preferred_issuance_b":0,"total_realized_equity_b":0,"ttm_buybacks_b":0,"net_dilution_b":0,"ttm_debt_issuance_b":0,"special_dividend_per_share":0,"special_dividend_ex_date":"string","special_dividend_total_b":0,"capital_structure_narrative":"string"},
+    "commitments":{"headline_total_b":0,"components":[{"name":"string","amount_b":0}],"overlap_explanation":"string"},
+    "narrative":"string"
+  },
+  "valuation_and_peers": {
+    "is_financial_sector":false,
+    "wacc":{"wacc_pct":0,"beta_5y_blume":0,"rf_10y_treasury_pct":0},
+    "dcf":{"base_value":0,"two_stage_capex_base":0,"fade_10y_base":0,"reverse_dcf_cagr_5y_pct":0,"reverse_dcf_cagr_10y_pct":0,"zero_tg_stress_anchor":0,"tg_15_value":0,"tg_25_value":0,"post_dividend_adjustment_note":"string","assumptions_note":"string"},
+    "target_multiples":{"trailing_pe":0,"trailing_pe_distorted":false,"forward_pe":0,"ev_ebitda":0,"norm_ev_ebitda":0,"ev_sales":0,"price_to_sales":0,"price_to_book":0,"price_to_tbv":0,"roe_pct":0,"roe_distorted":false,"distortion_footnote":"string"},
+    "peers":[{"ticker":"string","trailing_pe":0,"forward_pe":0,"ev_ebitda":0,"ev_sales":0,"price_to_book":0,"gross_margin_pct":0,"operating_margin_pct":0,"roe_pct":0,"is_aligned":true,"is_distorted":false}],
+    "aligned_peer_medians":{"trailing_pe":0,"forward_pe":0,"ev_ebitda":0,"ev_sales":0,"price_to_book":0,"roe_pct":0,"excluded_outliers_note":"string"},
+    "narrative":"string"
+  },
+  "segment_and_moat": {
+    "latest_quarter_label":"Q3 2026","currency_label":"USD","consolidated_rev_m":0,"consolidated_oi_m":0,
+    "segments":[{"name":"string","revenue_m":0,"yoy_growth_pct":"+10.0%","operating_income_m":0,"operating_margin_pct":0,"backlog_or_rpo":"string"}],
+    "unallocated_oi_m":0,"moat_pillars":[{"name":"string","text":"string"}],"guidance_summary":"string"
+  },
+  "volatility_and_options": {
+    "vol_20d_pct":0,"vol_60d_pct":0,"vol_1y_pct":0,"garch_vol_pct":0,"vol_regime":"string","hmm_state":"string","max_drawdown_pct":0,"atr_14":0,"atr_14_pct":0,"var_95_pct":0,"cvar_95_pct":0,"sharpe":0,"sortino":0,"calmar":0,"rf_3m_tbill_pct":0,"beta_1y_spy":0,"rsi_14":0,"macd_note":"string","short_interest_note":"string",
+    "atm_iv_pct":0,"iv_to_garch":0,"iv_regime":"string","otm_put_call_skew_pp":0,"implied_move_pct":0,"strategy_summary":"string",
+    "recommended_collar":{"expiry":"YYYY-MM-DD","put_strike":0,"put_bid":0,"put_mid":0,"put_ask":0,"call_strike":0,"call_bid":0,"call_mid":0,"call_ask":0,"mid_net_cost":0,"natural_net_cost":0,"occ_adjustment_note":"string"},
+    "outright_put":{"expiry":"YYYY-MM-DD","strike":0,"bid":0,"mid":0,"ask":0},
+    "volume_profile":{"val":0,"poc":0,"vah":0,"support_levels":"string","resistance_levels":"string","daily_stop_level":0,"daily_stop_atr_multiple":0},
+    "playbook_narrative":"string"
+  },
+  "risk_matrix":[{"risk":"string","severity":"High|Medium|Low","early_warning_trigger":"string","mitigation":"string"}],
+  "action_plan":{"bull_scenario":{"target_range":"string","implied_return":"string","valuation_basis":"string","drivers":"string"},"base_scenario":{"target_range":"string","implied_return":"string","valuation_basis":"string","drivers":"string"},"bear_scenario":{"target_range":"string","implied_return":"string","valuation_basis":"string","drivers":"string"},"perpetuity_stress_anchor_note":"string","buy_triggers":["string"],"sell_invalidation_triggers":["string"],"upcoming_catalysts":["string"]}
+}
+Use null for recommended_collar or outright_put when inapplicable. Never include internal field names or pipeline labels in prose strings.`
 		rawDraft, nextPrevID, p2Stats, err := a.runToolLoopWithFormat(ctx, reasoningModel, reasoningThinking, structuredSys, synthesisPrompt, nil, evidence, false, &rf)
 		tracker.RecordWithUsage("synthesis", TierReasoning, reasoningModel, p2Stats.steps, time.Since(p2Start),
 			p2Stats.inChars, p2Stats.outChars, p2Stats.inTok, p2Stats.cachedTok, p2Stats.outTok, p2Stats.thoughtTok)

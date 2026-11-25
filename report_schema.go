@@ -789,188 +789,21 @@ func RenderReportMarkdown(r *EquityReport) string {
 }
 
 func equityReportJSONSchema() map[string]any {
-	num := map[string]any{"type": "number"}
-	str := map[string]any{"type": "string"}
-	boolSchema := map[string]any{"type": "boolean"}
-	strArr := map[string]any{"type": "array", "items": str}
-
-	obj := func(props map[string]any, req []string) map[string]any {
-		return map[string]any{
-			"type":                 "object",
-			"properties":           props,
-			"required":             req,
-			"additionalProperties": false,
-		}
-	}
-
-	scenarioSchema := obj(map[string]any{
-		"target_range":    str,
-		"implied_return":  str,
-		"valuation_basis": str,
-		"drivers":         str,
-	}, []string{"target_range", "implied_return", "valuation_basis", "drivers"})
-
-	return obj(map[string]any{
-		"header": obj(map[string]any{
-			"ticker":               str,
-			"company_name":         str,
-			"exchange":             str,
-			"sector":               str,
-			"report_date_et":       str,
-			"current_price":        num,
-			"market_cap_usd":       num,
-			"enterprise_value_usd": num,
-			"currency_note":        str,
-		}, []string{"ticker", "company_name", "exchange", "sector", "report_date_et", "current_price", "market_cap_usd", "enterprise_value_usd", "currency_note"}),
-		"executive_summary": obj(map[string]any{
-			"rating":         map[string]any{"type": "string", "enum": []string{"BUY", "HOLD", "SELL"}},
-			"conviction":     map[string]any{"type": "string", "enum": []string{"High", "Medium", "Low"}},
-			"horizon":        str,
-			"moat_rating":    map[string]any{"type": "string", "enum": []string{"Wide", "Narrow", "None"}},
-			"moat_trend":     map[string]any{"type": "string", "enum": []string{"Widening", "Stable", "Eroding"}},
-			"thesis_bullets": strArr,
-		}, []string{"rating", "conviction", "horizon", "moat_rating", "moat_trend", "thesis_bullets"}),
-		"financial_performance": obj(map[string]any{
-			"price_returns": obj(map[string]any{
-				"return_1w": str, "return_1m": str, "return_3m": str, "return_6m": str, "return_1y": str,
-				"sma_50": num, "sma_200": num, "high_52w": num, "low_52w": num,
-			}, []string{"return_1w", "return_1m", "return_3m", "return_6m", "return_1y", "sma_50", "sma_200", "high_52w", "low_52w"}),
-			"quarterly_currency": str,
-			"quarterly_rows": map[string]any{
-				"type": "array",
-				"items": obj(map[string]any{
-					"period": str, "revenue_b": num, "gross_margin_pct": num, "operating_income_b": num,
-					"operating_margin_pct": num, "net_income_b": num, "diluted_eps": num, "ocf_b": num,
-					"capex_b": num, "fcf_b": num, "repurchases_b": num,
-				}, []string{"period", "revenue_b", "gross_margin_pct", "operating_income_b", "operating_margin_pct", "net_income_b", "diluted_eps", "ocf_b", "capex_b", "fcf_b", "repurchases_b"}),
-			},
-			"ttm_summary": obj(map[string]any{
-				"revenue_b": num, "gross_margin_pct": num, "operating_income_b": num, "operating_margin_pct": num,
-				"pretax_margin_pct": num, "net_income_b": num, "diluted_eps": num, "ocf_b": num, "capex_b": num,
-				"gaap_fcf_b": num, "sbc_b": num, "sbc_adj_fcf_b": num, "gaap_fcf_conversion_pct": num,
-				"sbc_adj_fcf_conversion_pct": num, "non_op_swings_note": str,
-			}, []string{"revenue_b", "gross_margin_pct", "operating_income_b", "operating_margin_pct", "pretax_margin_pct", "net_income_b", "diluted_eps", "ocf_b", "capex_b", "gaap_fcf_b", "sbc_b", "sbc_adj_fcf_b", "gaap_fcf_conversion_pct", "sbc_adj_fcf_conversion_pct", "non_op_swings_note"}),
-			"balance_sheet": obj(map[string]any{
-				"cash_and_equiv_b": num, "marketable_securities_b": num, "total_cash_b": num, "total_debt_b": num,
-				"lease_adjustment_b": num, "net_cash_b": num, "net_debt_b": num, "pure_cash_net_debt_b": num, "liquidity_note": str,
-			}, []string{"cash_and_equiv_b", "marketable_securities_b", "total_cash_b", "total_debt_b", "lease_adjustment_b", "net_cash_b", "net_debt_b", "pure_cash_net_debt_b", "liquidity_note"}),
-			"capital_allocation": obj(map[string]any{
-				"initial_atm_b": num, "realized_atm_b": num, "remaining_atm_b": num, "cash_flow_common_issuance_b": num,
-				"non_atm_common_issuance_b": num, "preferred_issuance_b": num, "total_realized_equity_b": num,
-				"ttm_buybacks_b": num, "net_dilution_b": num, "ttm_debt_issuance_b": num,
-				"special_dividend_per_share": num, "special_dividend_ex_date": str, "special_dividend_total_b": num,
-				"capital_structure_narrative": str,
-			}, []string{"initial_atm_b", "realized_atm_b", "remaining_atm_b", "cash_flow_common_issuance_b", "non_atm_common_issuance_b", "preferred_issuance_b", "total_realized_equity_b", "ttm_buybacks_b", "net_dilution_b", "ttm_debt_issuance_b", "special_dividend_per_share", "special_dividend_ex_date", "special_dividend_total_b", "capital_structure_narrative"}),
-			"commitments": obj(map[string]any{
-				"headline_total_b": num,
-				"components": map[string]any{
-					"type":  "array",
-					"items": obj(map[string]any{"name": str, "amount_b": num}, []string{"name", "amount_b"}),
-				},
-				"overlap_explanation": str,
-			}, []string{"headline_total_b", "components", "overlap_explanation"}),
-			"narrative": str,
-		}, []string{"price_returns", "quarterly_currency", "quarterly_rows", "ttm_summary", "balance_sheet", "capital_allocation", "commitments", "narrative"}),
-		"valuation_and_peers": obj(map[string]any{
-			"is_financial_sector": boolSchema,
-			"wacc": obj(map[string]any{
-				"wacc_pct": num, "beta_5y_blume": num, "rf_10y_treasury_pct": num,
-			}, []string{"wacc_pct", "beta_5y_blume", "rf_10y_treasury_pct"}),
-			"dcf": obj(map[string]any{
-				"base_value": num, "two_stage_capex_base": num, "fade_10y_base": num,
-				"reverse_dcf_cagr_5y_pct": num, "reverse_dcf_cagr_10y_pct": num,
-				"zero_tg_stress_anchor": num, "tg_15_value": num, "tg_25_value": num,
-				"post_dividend_adjustment_note": str, "assumptions_note": str,
-			}, []string{"base_value", "two_stage_capex_base", "fade_10y_base", "reverse_dcf_cagr_5y_pct", "reverse_dcf_cagr_10y_pct", "zero_tg_stress_anchor", "tg_15_value", "tg_25_value", "post_dividend_adjustment_note", "assumptions_note"}),
-			"target_multiples": obj(map[string]any{
-				"trailing_pe": num, "trailing_pe_distorted": boolSchema, "forward_pe": num,
-				"ev_ebitda": num, "norm_ev_ebitda": num, "ev_sales": num, "price_to_sales": num,
-				"price_to_book": num, "price_to_tbv": num, "roe_pct": num, "roe_distorted": boolSchema,
-				"distortion_footnote": str,
-			}, []string{"trailing_pe", "trailing_pe_distorted", "forward_pe", "ev_ebitda", "norm_ev_ebitda", "ev_sales", "price_to_sales", "price_to_book", "price_to_tbv", "roe_pct", "roe_distorted", "distortion_footnote"}),
-			"peers": map[string]any{
-				"type": "array",
-				"items": obj(map[string]any{
-					"ticker": str, "trailing_pe": num, "forward_pe": num, "ev_ebitda": num,
-					"ev_sales": num, "price_to_book": num, "gross_margin_pct": num,
-					"operating_margin_pct": num, "roe_pct": num, "is_aligned": boolSchema, "is_distorted": boolSchema,
-				}, []string{"ticker", "trailing_pe", "forward_pe", "ev_ebitda", "ev_sales", "price_to_book", "gross_margin_pct", "operating_margin_pct", "roe_pct", "is_aligned", "is_distorted"}),
-			},
-			"aligned_peer_medians": obj(map[string]any{
-				"trailing_pe": num, "forward_pe": num, "ev_ebitda": num, "ev_sales": num,
-				"price_to_book": num, "roe_pct": num, "excluded_outliers_note": str,
-			}, []string{"trailing_pe", "forward_pe", "ev_ebitda", "ev_sales", "price_to_book", "roe_pct", "excluded_outliers_note"}),
-			"narrative": str,
-		}, []string{"is_financial_sector", "wacc", "dcf", "target_multiples", "peers", "aligned_peer_medians", "narrative"}),
-		"segment_and_moat": obj(map[string]any{
-			"latest_quarter_label": str, "currency_label": str, "consolidated_rev_m": num, "consolidated_oi_m": num,
-			"segments": map[string]any{
-				"type": "array",
-				"items": obj(map[string]any{
-					"name": str, "revenue_m": num, "yoy_growth_pct": str, "operating_income_m": num,
-					"operating_margin_pct": num, "backlog_or_rpo": str,
-				}, []string{"name", "revenue_m", "yoy_growth_pct", "operating_income_m", "operating_margin_pct", "backlog_or_rpo"}),
-			},
-			"unallocated_oi_m": num,
-			"moat_pillars": map[string]any{
-				"type":  "array",
-				"items": obj(map[string]any{"name": str, "text": str}, []string{"name", "text"}),
-			},
-			"guidance_summary": str,
-		}, []string{"latest_quarter_label", "currency_label", "consolidated_rev_m", "consolidated_oi_m", "segments", "unallocated_oi_m", "moat_pillars", "guidance_summary"}),
-		"volatility_and_options": obj(map[string]any{
-			"vol_20d_pct": num, "vol_60d_pct": num, "vol_1y_pct": num, "garch_vol_pct": num,
-			"vol_regime": str, "hmm_state": str, "max_drawdown_pct": num,
-			"atr_14": num, "atr_14_pct": num, "var_95_pct": num, "cvar_95_pct": num,
-			"sharpe": num, "sortino": num, "calmar": num, "rf_3m_tbill_pct": num,
-			"beta_1y_spy": num, "rsi_14": num, "macd_note": str, "short_interest_note": str,
-			"atm_iv_pct": num, "iv_to_garch": num, "iv_regime": str,
-			"otm_put_call_skew_pp": num, "implied_move_pct": num, "strategy_summary": str,
-			"recommended_collar": map[string]any{
-				"type":                 []string{"object", "null"},
-				"additionalProperties": false,
-				"properties": map[string]any{
-					"expiry": str, "put_strike": num, "put_bid": num, "put_mid": num, "put_ask": num,
-					"call_strike": num, "call_bid": num, "call_mid": num, "call_ask": num,
-					"mid_net_cost": num, "natural_net_cost": num, "occ_adjustment_note": str,
-				},
-				"required": []string{"expiry", "put_strike", "put_bid", "put_mid", "put_ask", "call_strike", "call_bid", "call_mid", "call_ask", "mid_net_cost", "natural_net_cost", "occ_adjustment_note"},
-			},
-			"outright_put": map[string]any{
-				"type":                 []string{"object", "null"},
-				"additionalProperties": false,
-				"properties":           map[string]any{"expiry": str, "strike": num, "bid": num, "mid": num, "ask": num},
-				"required":             []string{"expiry", "strike", "bid", "mid", "ask"},
-			},
-			"volume_profile": obj(map[string]any{
-				"val": num, "poc": num, "vah": num, "support_levels": str, "resistance_levels": str,
-				"daily_stop_level": num, "daily_stop_atr_multiple": num,
-			}, []string{"val", "poc", "vah", "support_levels", "resistance_levels", "daily_stop_level", "daily_stop_atr_multiple"}),
-			"playbook_narrative": str,
-		}, []string{
-			"vol_20d_pct", "vol_60d_pct", "vol_1y_pct", "garch_vol_pct", "vol_regime", "hmm_state",
-			"max_drawdown_pct", "atr_14", "atr_14_pct", "var_95_pct", "cvar_95_pct", "sharpe", "sortino",
-			"calmar", "rf_3m_tbill_pct", "beta_1y_spy", "rsi_14", "macd_note", "short_interest_note",
-			"atm_iv_pct", "iv_to_garch", "iv_regime", "otm_put_call_skew_pp", "implied_move_pct",
-			"strategy_summary", "recommended_collar", "outright_put", "volume_profile", "playbook_narrative",
-		}),
-		"risk_matrix": map[string]any{
-			"type": "array",
-			"items": obj(map[string]any{
-				"risk": str, "severity": str, "early_warning_trigger": str, "mitigation": str,
-			}, []string{"risk", "severity", "early_warning_trigger", "mitigation"}),
+	return map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"header":                 map[string]any{"type": "object"},
+			"executive_summary":      map[string]any{"type": "object"},
+			"financial_performance":  map[string]any{"type": "object"},
+			"valuation_and_peers":    map[string]any{"type": "object"},
+			"segment_and_moat":       map[string]any{"type": "object"},
+			"volatility_and_options": map[string]any{"type": "object"},
+			"risk_matrix":            map[string]any{"type": "array", "items": map[string]any{"type": "object"}},
+			"action_plan":            map[string]any{"type": "object"},
 		},
-		"action_plan": obj(map[string]any{
-			"bull_scenario":                 scenarioSchema,
-			"base_scenario":                 scenarioSchema,
-			"bear_scenario":                 scenarioSchema,
-			"perpetuity_stress_anchor_note": str,
-			"buy_triggers":                  strArr,
-			"sell_invalidation_triggers":    strArr,
-			"upcoming_catalysts":            strArr,
-		}, []string{"bull_scenario", "base_scenario", "bear_scenario", "perpetuity_stress_anchor_note", "buy_triggers", "sell_invalidation_triggers", "upcoming_catalysts"}),
-	}, []string{
-		"header", "executive_summary", "financial_performance", "valuation_and_peers",
-		"segment_and_moat", "volatility_and_options", "risk_matrix", "action_plan",
-	})
+		"required": []string{
+			"header", "executive_summary", "financial_performance", "valuation_and_peers",
+			"segment_and_moat", "volatility_and_options", "risk_matrix", "action_plan",
+		},
+	}
 }
