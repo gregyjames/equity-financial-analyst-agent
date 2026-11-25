@@ -57,6 +57,235 @@ def _bs_implied_vol(
         return None
 
 
+def _bs_gamma(spot: float, strike: float, t_years: float, rf: float, sigma: float) -> float:
+    """Compute Black-Scholes option gamma; return 0.0 on invalid inputs."""
+    if (
+        spot <= 0.0
+        or strike <= 0.0
+        or t_years <= 0.0
+        or sigma <= 0.0
+        or not (math.isfinite(spot) and math.isfinite(strike) and math.isfinite(t_years) and math.isfinite(sigma))
+    ):
+        return 0.0
+    sqrt_t = math.sqrt(t_years)
+    d1 = (math.log(spot / strike) + (rf + 0.5 * sigma * sigma) * t_years) / (sigma * sqrt_t)
+    val = float(norm.pdf(d1)) / (spot * sigma * sqrt_t)
+    return val if math.isfinite(val) else 0.0
+
+
+def compute_gex_profile(
+    chains: list[tuple[pd.DataFrame, pd.DataFrame, int, str]],
+    spot: float,
+    rf: float = 0.045,
+) -> dict[str, Any]:
+    """Compute OI-based Dealer Gamma Exposure ($M per 1% move), walls, and gamma flip across front expiries."""
+    if spot <= 0.0 or not math.isfinite(spot) or not chains:
+        return {}
+
+    contracts: list[tuple[float, float, float, float, bool]] = []
+    expiries_included: list[str] = []
+    lo_strike, hi_strike = 0.75 * spot, 1.25 * spot
+
+    for calls_df, puts_df, dte, exp_str in chains:
+        if dte < 1 or dte > 65:
+            continue
+        t_years = max(float(dte), 1.0) / 365.0
+        added = False
+        for df, is_call in ((calls_df, True), (puts_df, False)):
+            if df is None or df.empty or "openInterest" not in df.columns:
+                continue
+            for _, row in df.iterrows():
+                k_raw = pd.to_numeric(row.get("strike"), errors="coerce")
+                oi_raw = pd.to_numeric(row.get("openInterest"), errors="coerce")
+                if pd.isna(k_raw) or pd.isna(oi_raw):
+                    continue
+                k = float(k_raw)
+                oi = float(oi_raw)
+                if oi <= 0.0 or k < lo_strike or k > hi_strike:
+                    continue
+                sigma = _resolve_contract_iv(row, spot, t_years, rf, is_call)
+                if sigma is None or sigma <= 0.0:
+                    continue
+                contracts.append((k, t_years, float(sigma), oi, is_call))
+                added = True
+        if added:
+            expiries_included.append(exp_str)
+
+    if not contracts:
+        return {}
+
+    def _net_gex_at(s: float) -> float:
+        tot = 0.0
+        s2_scale = 100.0 * (s ** 2) * 0.01 / 1e6
+        for k, t_y, sig, oi, is_call in contracts:
+            g = _bs_gamma(s, k, t_y, rf, sig)
+            sign = 1.0 if is_call else -1.0
+            tot += sign * oi * g * s2_scale
+        return tot
+
+    total_net_gex_m = 0.0
+    call_gex_by_k: dict[float, float] = {}
+    put_gex_by_k: dict[float, float] = {}
+    s2_scale_spot = 100.0 * (spot ** 2) * 0.01 / 1e6
+
+    for k, t_y, sig, oi, is_call in contracts:
+        g = _bs_gamma(spot, k, t_y, rf, sig)
+        gex_m = (1.0 if is_call else -1.0) * oi * g * s2_scale_spot
+        total_net_gex_m += gex_m
+        if is_call and k >= spot:
+            call_gex_by_k[k] = call_gex_by_k.get(k, 0.0) + gex_m
+        elif (not is_call) and k <= spot:
+            put_gex_by_k[k] = put_gex_by_k.get(k, 0.0) + gex_m
+
+    if total_net_gex_m > 0.0:
+        gamma_regime = "positive_gamma"
+    elif total_net_gex_m < 0.0:
+        gamma_regime = "negative_gamma"
+    else:
+        gamma_regime = "neutral"
+
+    call_wall: float | None = None
+    call_wall_gex_m: float | None = None
+    if call_gex_by_k:
+        call_wall, call_wall_gex_m = max(call_gex_by_k.items(), key=lambda kv: kv[1])
+
+    put_wall: float | None = None
+    put_wall_gex_m: float | None = None
+    if put_gex_by_k:
+        put_wall, put_wall_gex_m = min(put_gex_by_k.items(), key=lambda kv: kv[1])
+
+    grid_s = [spot * (0.85 + 0.30 * i / 40.0) for i in range(41)]
+    grid_g = [_net_gex_at(s) for s in grid_s]
+    crossings: list[float] = []
+    for i in range(len(grid_s) - 1):
+        s0, g0 = grid_s[i], grid_g[i]
+        s1, g1 = grid_s[i + 1], grid_g[i + 1]
+        if (g0 == 0.0 and g1 == 0.0):
+            continue
+        if (g0 <= 0.0 <= g1) or (g0 >= 0.0 >= g1):
+            cross = s0 if g1 == g0 else s0 + (0.0 - g0) * (s1 - s0) / (g1 - g0)
+            crossings.append(cross)
+    gamma_flip = min(crossings, key=lambda c: abs(c - spot)) if crossings else None
+
+    out: dict[str, Any] = {
+        "total_net_gex_m": round_opt(total_net_gex_m, 2),
+        "gamma_regime": gamma_regime,
+        "call_wall": round_opt(call_wall, 2),
+        "call_wall_gex_m": round_opt(call_wall_gex_m, 2),
+        "put_wall": round_opt(put_wall, 2),
+        "put_wall_gex_m": round_opt(put_wall_gex_m, 2),
+        "gamma_flip": round_opt(gamma_flip, 2),
+        "expiries_included": expiries_included,
+        "convention": "Standard OI-based Dealer GEX estimate (long call / short put OI convention across front expiries)",
+    }
+    return {k: v for k, v in out.items() if v is not None}
+
+
+def compute_gex_volume_confluence(vol_report: dict[str, Any], opt_report: dict[str, Any]) -> dict[str, Any]:
+    """Cross-reference Dealer GEX walls/flip against Volume Profile POC/VAH/VAL/HVN/LVN."""
+    spot_raw = opt_report.get("spot_price") or vol_report.get("latest_price")
+    if spot_raw is None or float(spot_raw) <= 0.0:
+        return {}
+    spot = float(spot_raw)
+    atr_raw = vol_report.get("atr_14")
+    atr = float(atr_raw) if (atr_raw is not None and math.isfinite(float(atr_raw)) and float(atr_raw) > 0.0) else 0.0
+    tol = max(0.015 * spot, 0.5 * atr)
+
+    vp = vol_report.get("volume_profile") if isinstance(vol_report.get("volume_profile"), dict) else {}
+    gex = opt_report.get("gex_profile") if isinstance(opt_report.get("gex_profile"), dict) else {}
+    if not gex:
+        return {}
+
+    poc = vp.get("poc")
+    vah = vp.get("vah")
+    val = vp.get("val")
+    nearest_sup = vp.get("nearest_support")
+    nearest_res = vp.get("nearest_resistance")
+    hvns = [float(x) for x in (vp.get("hvn_levels") or []) if x is not None and math.isfinite(float(x))]
+    lvns = [float(x) for x in (vp.get("lvn_levels") or []) if x is not None and math.isfinite(float(x))]
+
+    def _match_vp(target: float | None, candidates: list[tuple[str, Any]]) -> tuple[str, float] | None:
+        if target is None or not math.isfinite(float(target)):
+            return None
+        t_val = float(target)
+        valid: list[tuple[float, str, float]] = []
+        for label, raw in candidates:
+            if raw is not None and math.isfinite(float(raw)):
+                p = float(raw)
+                dist = abs(t_val - p)
+                if dist <= tol:
+                    valid.append((dist, label, p))
+        if not valid:
+            return None
+        _, best_lbl, best_p = min(valid, key=lambda item: item[0])
+        return best_lbl, best_p
+
+    confluence_zones: list[dict[str, Any]] = []
+    put_wall = gex.get("put_wall")
+    sup_match = _match_vp(
+        put_wall,
+        [("VAL", val), ("POC", poc), ("Nearest Support", nearest_sup)] + [("HVN", h) for h in hvns if h <= spot],
+    )
+    if sup_match is not None and put_wall is not None:
+        lbl, vp_p = sup_match
+        confluence_zones.append({
+            "level_type": "Support Confluence",
+            "price": round_opt(float(put_wall), 2),
+            "volume_feature": f"{lbl} (${vp_p:.2f})",
+            "gex_feature": f"Put Wall (${float(put_wall):.2f})",
+            "interpretation": "Institutional Support Floor",
+        })
+
+    call_wall = gex.get("call_wall")
+    res_match = _match_vp(
+        call_wall,
+        [("VAH", vah), ("POC", poc), ("Nearest Resistance", nearest_res)] + [("HVN", h) for h in hvns if h >= spot],
+    )
+    if res_match is not None and call_wall is not None:
+        lbl, vp_p = res_match
+        confluence_zones.append({
+            "level_type": "Resistance Confluence",
+            "price": round_opt(float(call_wall), 2),
+            "volume_feature": f"{lbl} (${vp_p:.2f})",
+            "gex_feature": f"Call Wall (${float(call_wall):.2f})",
+            "interpretation": "Institutional Pin / Resistance Ceiling",
+        })
+
+    gamma_flip = gex.get("gamma_flip")
+    flip_match = _match_vp(
+        gamma_flip,
+        [("POC", poc), ("VAH", vah), ("VAL", val)] + [("HVN", h) for h in hvns] + [("LVN", l) for l in lvns],
+    )
+    if flip_match is not None and gamma_flip is not None:
+        lbl, vp_p = flip_match
+        confluence_zones.append({
+            "level_type": "Gamma Flip Pivot",
+            "price": round_opt(float(gamma_flip), 2),
+            "volume_feature": f"{lbl} (${vp_p:.2f})",
+            "gex_feature": f"Gamma Flip (${float(gamma_flip):.2f})",
+            "interpretation": "Gamma Flip Regime Pivot",
+        })
+
+    gamma_regime = str(gex.get("gamma_regime") or "neutral")
+    in_lvn = any(abs(spot - l) <= tol for l in lvns)
+    if gamma_regime == "negative_gamma" and (nearest_sup is None or in_lvn):
+        regime_confluence = "Double Air-Pocket (Negative Gamma + Thin Volume Support)"
+    elif gamma_regime == "positive_gamma" and val is not None and vah is not None and float(val) <= spot <= float(vah):
+        regime_confluence = "Volatility-Dampened Range (Positive Gamma inside Value Area)"
+    elif gamma_regime == "positive_gamma":
+        regime_confluence = "Dealer-Stabilized Trend (Positive Gamma)"
+    elif gamma_regime == "negative_gamma":
+        regime_confluence = "Dealer-Amplified Volatility (Negative Gamma)"
+    else:
+        regime_confluence = "Balanced Dealer Positioning"
+
+    return {
+        "tolerance": round_opt(tol, 2),
+        "regime_confluence": regime_confluence,
+        "confluence_zones": confluence_zones,
+    }
+
+
 def _resolve_contract_iv(
     row: pd.Series,
     spot: float,
@@ -475,6 +704,22 @@ def compute_options_iv(ticker: str, garch_vol_pct: float | None = None) -> dict[
             dte=best_dte,
             garch_vol_pct=garch_vol_pct,
         )
+        gex_chains: list[tuple[pd.DataFrame, pd.DataFrame, int, str]] = [
+            (chain.calls, chain.puts, best_dte, best_exp),
+        ]
+        extra_exps = sorted(
+            [item for item in scored if 1 <= item[0] <= 65 and item[1] != best_exp],
+            key=lambda x: abs(x[0] - 30),
+        )[:2]
+        for edte, eexp in extra_exps:
+            try:
+                ec = t.option_chain(eexp)
+                gex_chains.append((ec.calls, ec.puts, edte, eexp))
+            except Exception:
+                continue
+        gex_prof = compute_gex_profile(gex_chains, float(spot), rf=0.045)
+        if gex_prof:
+            res["gex_profile"] = gex_prof
         res["ticker"] = norm
         ttl_cache_set(cache_key, res)
         return res

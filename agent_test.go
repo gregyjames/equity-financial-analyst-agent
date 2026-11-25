@@ -1207,7 +1207,9 @@ func TestEvidenceCollector_GOOGLDistortionsCapexWideCollarAndBetaLabels(t *testi
 		"skew_direction": "put_skewed",
 		"implied_move_pct": 4.80,
 		"suggested_collar": {"expiry": "2026-12-18", "put_strike": 160.00, "call_strike": 190.00, "put_price_used": 6.03, "call_price_used": 5.63, "put_ask": 6.20, "call_bid": 5.50, "pricing_basis": "mid_to_mid", "net_cost": 0.40, "natural_net_cost": 0.70},
-		"suggested_wide_collar": {"expiry": "2026-12-18", "put_strike": 160.00, "call_strike": 205.00, "put_price_used": 6.03, "call_price_used": 2.40, "put_ask": 6.20, "call_bid": 2.30, "pricing_basis": "mid_to_mid", "net_cost": 3.63, "natural_net_cost": 3.90, "upside_cap_pct": 16.81}
+		"suggested_wide_collar": {"expiry": "2026-12-18", "put_strike": 160.00, "call_strike": 205.00, "put_price_used": 6.03, "call_price_used": 2.40, "put_ask": 6.20, "call_bid": 2.30, "pricing_basis": "mid_to_mid", "net_cost": 3.63, "natural_net_cost": 3.90, "upside_cap_pct": 16.81},
+		"gex_profile": {"total_net_gex_m": -125.40, "gamma_regime": "negative_gamma", "gamma_flip": 182.50, "call_wall": 205.00, "put_wall": 160.00, "expiries_included": ["2026-12-18"]},
+		"gex_volume_confluence": {"regime_confluence": "Double Air-Pocket", "confluence_zones": [{"level_type": "Support Floor", "price": 160.00, "volume_feature": "VAL", "gex_feature": "Put Wall", "interpretation": "Collar floor"}]}
 	}`)
 
 	snap := ec.snapshot()
@@ -1244,6 +1246,8 @@ func TestEvidenceCollector_GOOGLDistortionsCapexWideCollarAndBetaLabels(t *testi
 		"prefer_wide_collar=true",
 		"collar=$160.00P/$190.00C exp=2026-12-18 (mid_to_mid: $6.03 mid - $5.63 mid = $0.40) [natural: $6.20 ask - $5.50 bid = $0.70]",
 		"wide_collar=$160.00P/$205.00C (mid_to_mid: $6.03 mid - $2.40 mid = $3.63) cap=+16.81% [natural: $6.20 ask - $2.30 bid = $3.90]",
+		"net_gex=$-125.40M/1%, gamma_regime=negative_gamma, gamma_flip=$182.50, call_wall=$205.00, put_wall=$160.00",
+		"confluence_regime=\"Double Air-Pocket\"",
 	} {
 		if !strings.Contains(snap.Entries[2], want) {
 			t.Errorf("expected %q in options entry, got: %s", want, snap.Entries[2])

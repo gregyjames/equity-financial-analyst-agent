@@ -18,7 +18,7 @@ if _QUANT_DIR not in sys.path:
 warnings.filterwarnings("ignore")
 
 from fundamentals import fetch_financials, fetch_ratios  # noqa: E402
-from options import compute_options_iv  # noqa: E402
+from options import compute_gex_volume_confluence, compute_options_iv  # noqa: E402
 from validators import validate_bundle  # noqa: E402
 from valuation import compute_valuation  # noqa: E402
 from volatility import compute_volatility_quant  # noqa: E402
@@ -67,6 +67,13 @@ def handle_full_quant_bundle(req: dict[str, Any]) -> dict[str, Any]:
     peers = req.get("peers") if isinstance(req.get("peers"), list) else None
     fwd_capex = float(req["forward_capex_pct"]) if req.get("forward_capex_pct") is not None else None
 
+    opt_res = _safe_call(compute_options_iv, ticker, garch_vol_pct=garch_val)
+    conf_res: dict[str, Any] = {}
+    if isinstance(vol_res, dict) and isinstance(opt_res, dict) and opt_res.get("available") and isinstance(opt_res.get("gex_profile"), dict):
+        conf_res = compute_gex_volume_confluence(vol_res, opt_res)
+        if conf_res:
+            opt_res["gex_volume_confluence"] = conf_res
+
     bundle = {
         "ticker": ticker,
         "volatility": vol_res,
@@ -81,8 +88,10 @@ def handle_full_quant_bundle(req: dict[str, Any]) -> dict[str, Any]:
             beta_r2=beta_r2,
             forward_capex_pct=fwd_capex,
         ),
-        "options_iv": _safe_call(compute_options_iv, ticker, garch_vol_pct=garch_val),
+        "options_iv": opt_res,
     }
+    if conf_res:
+        bundle["gex_volume_confluence"] = conf_res
     bundle["data_quality_warnings"] = validate_bundle(bundle)
     return bundle
 

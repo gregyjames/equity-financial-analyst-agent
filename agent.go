@@ -52,7 +52,7 @@ Your job is to conduct an end-to-end, evidence-backed analysis of any requested 
    - Quant metrics: 20D/60D/1Y annualized volatility, GARCH(1,1) conditional volatility, absolute volatility regime (plus relative HMM state), max drawdown (with peak/trough dates), ATR-14 ($ and %), 95% daily VaR & CVaR, Sharpe/Sortino/Calmar (explicitly labeling 3M T-Bill Rate (Sharpe)), 1Y Trailing Beta (vs. SPY), RSI, MACD, and short interest
    - Options & Implied Volatility surface: cite ~30-DTE ATM IV %, IV/GARCH ratio & regime, **OTM Put/Call Skew** (put_call_skew_pct = otm_put_iv_pct - otm_call_iv_pct, strictly labeled as OTM Put/Call Skew in percentage points, e.g., -3.16 pp where + = Put-Skewed and - = Call-Skewed / Inverted, NEVER ATM Put IV minus ATM Call IV and NOT % of ATM IV), and ATM straddle Implied Move ±%
    - Volume Profile structure: POC, Value Area (VAL–VAH), High Volume Nodes (HVN support/resistance congestion zones), and Low Volume Nodes (LVN thin-liquidity air pockets)
-   - Concrete execution rules: anchor entry/tranche scaling to VAL/POC/HVN support, NEVER place an intraday or closing stop-loss tighter than 1.5x–2.0x Wilder ATR-14 from entry/spot (avoiding half-ATR whipsaw stops), note LVN air pockets where price can gap/accelerate, and set breakout/trim levels at VAH/resistance. When prefer_wide_collar is true or a tight collar caps upside <10% in an oversold regime, default directly to suggested_wide_collar (above VAL) or cash-secured puts — never recommend a tight collar and then argue against it. Always cite the exact put_price_used, call_price_used, and net_cost on the same pricing basis (mid-to-mid) so the collar subtraction reconciles to the penny, and cite the chosen collar strikes and expiry uniformly across Sections 4, 5, and 6. When no volume-profile support exists below spot or the HMM regime is stressed, forbid slow weekly-close stops and require daily-close/intraday ATR stops or defined-risk options floors.
+   - Concrete execution rules: anchor entry/tranche scaling to VAL/POC/HVN support, NEVER place an intraday or closing stop-loss tighter than 1.5x–2.0x Wilder ATR-14 from entry/spot (avoiding half-ATR whipsaw stops), note LVN air pockets where price can gap/accelerate, and set breakout/trim levels at VAH/resistance. When prefer_wide_collar is true or a tight collar caps upside <10% in an oversold regime, default directly to suggested_wide_collar (above VAL) or cash-secured puts — never recommend a tight collar and then argue against it. Always cite the exact put_price_used, call_price_used, and net_cost on the same pricing basis (mid-to-mid) so the collar subtraction reconciles to the penny, and cite the chosen collar strikes and expiry uniformly across Sections 4, 5, and 6. When no volume-profile support exists below spot or the HMM regime is stressed, forbid slow weekly-close stops and require daily-close/intraday ATR stops or defined-risk options floors. Incorporate Dealer Gamma Exposure (gex_profile) and Volume Profile x GEX confluence (gex_volume_confluence: Call Wall, Put Wall, Gamma Flip) into entry tranches, collar strike selection, and stop-loss framing using plain institutional English (NEVER output raw snake_case tokens like positive_gamma or negative_gamma).
    - **Live Management Guidance Anchoring & Zero Pipeline-Stage Leaks**: Ingest the latest earnings release / 8-K / news guidance for full-year and next-year Capex, revenue, and margins; subtract YTD actuals from FY guidance to derive implied Q4 guidance. NEVER set an Early Warning Indicator, Buy Trigger, or SELL trigger below already-confirmed management guidance — frame triggers strictly around incremental surprises vs. live guidance. NEVER set a next-quarter Capex invalidation/warning trigger at or below last_q_capex (or below implied Q4 Capex from confirmed FY guidance = FY_guidance - Q1_Q3_actual); if Capex is accelerating (qoq_capex_growth_pct > 0), any downside trigger must be set meaningfully ABOVE confirmed guidance and trailing run-rate. Whenever quarterly non-operating swings include both positive and negative quarters, explicitly explain BOTH sides (unrealized gains inflating prior quarters AND mark-to-market losses depressing the latest quarter's GAAP EPS). NEVER subtract a call bid from a put mid; always report consistent mid-to-mid (put_mid - call_mid) and/or natural (put_ask - call_bid) collar pricing. NEVER output raw snake_case enum tokens, variable names, internal tool timeout errors (e.g., nearest_support = none, bearish_below_50_200, dcf_zero_terminal_value, rich_options, cash_secured_put_or_wide_collar, context deadline exceeded, get_8k_filings), or internal pipeline-stage terms ("Phase 1", "Phase 1 summary", "Phase 2", "Evidence Ledger", "quant bundle", "tool output") anywhere in the final report prose — translate all regimes into plain institutional English and omit internal tool timeouts.
 5. **Risk Matrix & Plan of Action**
    - Prioritized table/list of key risks (business/10-K, recent 8-K/news, insider selling, balance sheet/leverage, valuation, macro/rates)
@@ -90,7 +90,7 @@ Your job is to synthesize a complete, evidence-backed 6-section institutional eq
    - Quant metrics: 20D/60D/1Y annualized volatility, GARCH(1,1) conditional volatility, absolute volatility regime (plus relative HMM state), max drawdown (with peak/trough dates), ATR-14 ($ and %), 95% daily VaR & CVaR, Sharpe/Sortino/Calmar (explicitly labeling 3M T-Bill Rate (Sharpe)), 1Y Trailing Beta (vs. SPY), RSI, MACD, and short interest
    - Options & Implied Volatility surface: cite ~30-DTE ATM IV %, IV/GARCH ratio & regime, **OTM Put/Call Skew** (put_call_skew_pct = otm_put_iv_pct - otm_call_iv_pct, strictly labeled as OTM Put/Call Skew in percentage points, e.g., -3.16 pp where + = Put-Skewed and - = Call-Skewed / Inverted, NEVER ATM Put IV minus ATM Call IV and NOT % of ATM IV), and ATM straddle Implied Move ±%
    - Volume Profile structure: POC, Value Area (VAL–VAH), High Volume Nodes (HVN support/resistance congestion zones), and Low Volume Nodes (LVN thin-liquidity air pockets)
-   - Concrete execution rules: anchor entry/tranche scaling to VAL/POC/HVN support, NEVER place an intraday or closing stop-loss tighter than 1.5x–2.0x Wilder ATR-14 from entry/spot (avoiding half-ATR whipsaw stops), note LVN air pockets where price can gap/accelerate, and set breakout/trim levels at VAH/resistance. When prefer_wide_collar is true or a tight collar caps upside <10% in an oversold regime, default directly to suggested_wide_collar (above VAL) or cash-secured puts — never recommend a tight collar and then argue against it. Always cite the exact put_price_used, call_price_used, and net_cost on the same pricing basis (mid-to-mid) so the collar subtraction reconciles to the penny, and cite the chosen collar strikes and expiry uniformly across Sections 4, 5, and 6. When no volume-profile support exists below spot or the HMM regime is stressed, forbid slow weekly-close stops and require daily-close/intraday ATR stops or defined-risk options floors.
+   - Concrete execution rules: anchor entry/tranche scaling to VAL/POC/HVN support, NEVER place an intraday or closing stop-loss tighter than 1.5x–2.0x Wilder ATR-14 from entry/spot (avoiding half-ATR whipsaw stops), note LVN air pockets where price can gap/accelerate, and set breakout/trim levels at VAH/resistance. When prefer_wide_collar is true or a tight collar caps upside <10% in an oversold regime, default directly to suggested_wide_collar (above VAL) or cash-secured puts — never recommend a tight collar and then argue against it. Always cite the exact put_price_used, call_price_used, and net_cost on the same pricing basis (mid-to-mid) so the collar subtraction reconciles to the penny, and cite the chosen collar strikes and expiry uniformly across Sections 4, 5, and 6. When no volume-profile support exists below spot or the HMM regime is stressed, forbid slow weekly-close stops and require daily-close/intraday ATR stops or defined-risk options floors. Incorporate Dealer Gamma Exposure (gex_profile) and Volume Profile x GEX confluence (gex_volume_confluence: Call Wall, Put Wall, Gamma Flip) into entry tranches, collar strike selection, and stop-loss framing using plain institutional English (NEVER output raw snake_case tokens like positive_gamma or negative_gamma).
    - **Live Management Guidance Anchoring & Zero Pipeline-Stage Leaks**: Ingest the latest earnings release / 8-K / news guidance for full-year and next-year Capex, revenue, and margins; subtract YTD actuals from FY guidance to derive implied Q4 guidance. NEVER set an Early Warning Indicator, Buy Trigger, or SELL trigger below already-confirmed management guidance — frame triggers strictly around incremental surprises vs. live guidance. NEVER set a next-quarter Capex invalidation/warning trigger at or below last_q_capex (or below implied Q4 Capex from confirmed FY guidance = FY_guidance - Q1_Q3_actual); if Capex is accelerating (qoq_capex_growth_pct > 0), any downside trigger must be set meaningfully ABOVE confirmed guidance and trailing run-rate. Whenever quarterly non-operating swings include both positive and negative quarters, explicitly explain BOTH sides (unrealized gains inflating prior quarters AND mark-to-market losses depressing the latest quarter's GAAP EPS). NEVER subtract a call bid from a put mid; always report consistent mid-to-mid (put_mid - call_mid) and/or natural (put_ask - call_bid) collar pricing. NEVER output raw snake_case enum tokens, variable names, internal tool timeout errors (e.g., nearest_support = none, bearish_below_50_200, dcf_zero_terminal_value, rich_options, cash_secured_put_or_wide_collar, context deadline exceeded, get_8k_filings), or internal pipeline-stage terms ("Phase 1", "Phase 1 summary", "Phase 2", "Evidence Ledger", "quant bundle", "tool output") anywhere in the final report prose — translate all regimes into plain institutional English and omit internal tool timeouts.
 5. **Risk Matrix & Plan of Action**
    - Prioritized table/list of key risks (business/10-K, recent 8-K/news, insider selling, balance sheet/leverage, valuation, macro/rates)
@@ -308,6 +308,8 @@ Return ONLY a valid JSON object matching this exact EquityReport structure (numb
     "atm_iv_pct":0,"iv_to_garch":0,"iv_regime":"string","otm_put_call_skew_pp":0,"implied_move_pct":0,"strategy_summary":"string",
     "recommended_collar":{"expiry":"YYYY-MM-DD","put_strike":0,"put_bid":0,"put_mid":0,"put_ask":0,"call_strike":0,"call_bid":0,"call_mid":0,"call_ask":0,"mid_net_cost":0,"natural_net_cost":0,"occ_adjustment_note":"string"},
     "outright_put":{"expiry":"YYYY-MM-DD","strike":0,"bid":0,"mid":0,"ask":0},
+    "gex_profile":{"total_net_gex_m":0,"gamma_regime":"Positive Gamma|Negative Gamma|Neutral","gamma_flip":0,"call_wall":0,"put_wall":0,"expiries_note":"string","regime_confluence":"string"},
+    "confluence_zones":[{"level_type":"string","price":0,"volume_feature":"string","gex_feature":"string","interpretation":"string"}],
     "volume_profile":{"val":0,"poc":0,"vah":0,"support_levels":"string","resistance_levels":"string","daily_stop_level":0,"daily_stop_atr_multiple":0},
     "playbook_narrative":"string"
   },
@@ -1738,6 +1740,24 @@ func (e *evidenceCollector) record(toolName string, args map[string]any, output 
 				DownsideFloorPct *float64 `json:"downside_floor_pct"`
 				UpsideCapPct     *float64 `json:"upside_cap_pct"`
 			} `json:"suggested_wide_collar"`
+			GEXProfile *struct {
+				TotalNetGEXM     *float64 `json:"total_net_gex_m"`
+				GammaRegime      string   `json:"gamma_regime"`
+				GammaFlip        *float64 `json:"gamma_flip"`
+				CallWall         *float64 `json:"call_wall"`
+				PutWall          *float64 `json:"put_wall"`
+				ExpiriesIncluded []string `json:"expiries_included"`
+			} `json:"gex_profile"`
+			GEXVolumeConfluence *struct {
+				RegimeConfluence string `json:"regime_confluence"`
+				ConfluenceZones  []struct {
+					LevelType      string   `json:"level_type"`
+					Price          *float64 `json:"price"`
+					VolumeFeature  string   `json:"volume_feature"`
+					GEXFeature     string   `json:"gex_feature"`
+					Interpretation string   `json:"interpretation"`
+				} `json:"confluence_zones"`
+			} `json:"gex_volume_confluence"`
 		}
 		if err := json.Unmarshal([]byte(output), &opt); err == nil && opt.ATMIVPct != nil {
 			optTicker := opt.Ticker
@@ -1811,6 +1831,25 @@ func (e *evidenceCollector) record(toolName string, args map[string]any, output 
 				} else {
 					collarNote += fmt.Sprintf(", wide_collar=$%.2fP/$%.2fC net=$%s cap=+%s%%",
 						*wc.PutStrike, *wc.CallStrike, formatOptFloat(wc.NetCost), formatOptFloat(wc.UpsideCapPct))
+				}
+			}
+			if g := opt.GEXProfile; g != nil {
+				collarNote += fmt.Sprintf(", net_gex=$%sM/1%%, gamma_regime=%s, gamma_flip=$%s, call_wall=$%s, put_wall=$%s",
+					formatOptFloat(g.TotalNetGEXM), g.GammaRegime, formatOptFloat(g.GammaFlip), formatOptFloat(g.CallWall), formatOptFloat(g.PutWall))
+				if len(g.ExpiriesIncluded) > 0 {
+					collarNote += fmt.Sprintf(" [expiries=%s]", strings.Join(g.ExpiriesIncluded, ","))
+				}
+			}
+			if gc := opt.GEXVolumeConfluence; gc != nil {
+				if gc.RegimeConfluence != "" {
+					collarNote += fmt.Sprintf(", confluence_regime=%q", gc.RegimeConfluence)
+				}
+				if len(gc.ConfluenceZones) > 0 {
+					var zParts []string
+					for _, z := range gc.ConfluenceZones {
+						zParts = append(zParts, fmt.Sprintf("%s@$%s(%s+%s)", z.LevelType, formatOptFloat(z.Price), z.VolumeFeature, z.GEXFeature))
+					}
+					collarNote += fmt.Sprintf(", confluence_zones=[%s]", strings.Join(zParts, "; "))
 				}
 			}
 			e.appendEntryLocked(fmt.Sprintf("%s(%s): atm_iv=%.2f%%, iv_garch=%s, regime=%s%s, otm_skew=%s, implied_move=±%s%%%s",

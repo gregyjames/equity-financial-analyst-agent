@@ -261,8 +261,28 @@ type VolatilityAndOptions struct {
 	StrategySummary   string             `json:"strategy_summary"`
 	RecommendedCollar *CollarSpec        `json:"recommended_collar"`
 	OutrightPut       *PutSpec           `json:"outright_put"`
+	GEXProfile        *GEXProfileSummary `json:"gex_profile"`
+	ConfluenceZones   []ConfluenceZone   `json:"confluence_zones"`
 	VolumeProfile     VolumeProfileGuide `json:"volume_profile"`
 	PlaybookNarrative string             `json:"playbook_narrative"`
+}
+
+type GEXProfileSummary struct {
+	TotalNetGEXM     float64 `json:"total_net_gex_m"`
+	GammaRegime      string  `json:"gamma_regime"`
+	GammaFlip        float64 `json:"gamma_flip"`
+	CallWall         float64 `json:"call_wall"`
+	PutWall          float64 `json:"put_wall"`
+	ExpiriesNote     string  `json:"expiries_note"`
+	RegimeConfluence string  `json:"regime_confluence"`
+}
+
+type ConfluenceZone struct {
+	LevelType      string  `json:"level_type"`
+	Price          float64 `json:"price"`
+	VolumeFeature  string  `json:"volume_feature"`
+	GEXFeature     string  `json:"gex_feature"`
+	Interpretation string  `json:"interpretation"`
 }
 
 type CollarSpec struct {
@@ -328,6 +348,8 @@ var proseLeakBlocklist = []string{
 	"dcf_zero_terminal_value",
 	"rich_options",
 	"cash_secured_put_or_wide_collar",
+	"positive_gamma",
+	"negative_gamma",
 	"Phase 1",
 	"Phase 2",
 	"Evidence Ledger",
@@ -526,6 +548,22 @@ func scenarioImpliesNearOrAboveSpot(ret string) bool {
 	}
 	return !strings.Contains(s, "-") || strings.Contains(s, "-0.") || strings.Contains(s, "-1.") ||
 		strings.Contains(s, "-2.") || strings.Contains(s, "-3.") || strings.Contains(s, "-4.")
+}
+
+func formatPlainGammaRegime(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "positive_gamma", "positive gamma":
+		return "Positive Gamma (Volatility-Dampening)"
+	case "negative_gamma", "negative gamma":
+		return "Negative Gamma (Trend-Amplifying)"
+	case "neutral", "neutral gamma":
+		return "Neutral Gamma"
+	default:
+		if strings.TrimSpace(raw) == "" {
+			return "Neutral Gamma"
+		}
+		return strings.ReplaceAll(raw, "_", " ")
+	}
 }
 
 func fmtOptNum(v float64, suffix string) string {
@@ -849,6 +887,36 @@ func RenderReportMarkdown(r *EquityReport) string {
 	vpGuide := vo.VolumeProfile
 	fmt.Fprintf(&b, "* **Volume Profile & Stop Discipline:** VAL **$%.2f** | POC **$%.2f** | VAH **$%.2f** | Support: %s | Resistance: %s | Hard Daily-Close Stop: **$%.2f** (%.2fx ATR-14)\n",
 		vpGuide.VAL, vpGuide.POC, vpGuide.VAH, vpGuide.SupportLevels, vpGuide.ResistanceLevels, vpGuide.DailyStopLevel, vpGuide.DailyStopATRMultiple)
+	if g := vo.GEXProfile; g != nil && (g.GammaRegime != "" || g.CallWall > 0 || g.PutWall > 0) {
+		regimeLabel := formatPlainGammaRegime(g.GammaRegime)
+		flipStr := "None in ±15% range"
+		if g.GammaFlip > 0 {
+			flipStr = fmt.Sprintf("$%.2f", g.GammaFlip)
+		}
+		sign := ""
+		if g.TotalNetGEXM > 0 {
+			sign = "+"
+		}
+		b.WriteString("\n### Dealer GEX & Volume Profile Confluence\n")
+		fmt.Fprintf(&b, "* **Dealer Gamma Exposure:** Net GEX **%s$%.2fM / 1%% move** | Regime: **%s** | Gamma Flip: **%s** | Call Wall: **$%.2f** | Put Wall: **$%.2f**",
+			sign, g.TotalNetGEXM, regimeLabel, flipStr, g.CallWall, g.PutWall)
+		if g.ExpiriesNote != "" {
+			fmt.Fprintf(&b, " (%s)", g.ExpiriesNote)
+		}
+		b.WriteString("\n")
+		if g.RegimeConfluence != "" {
+			fmt.Fprintf(&b, "* **GEX × Volume Regime Confluence:** %s\n", g.RegimeConfluence)
+		}
+		if len(vo.ConfluenceZones) > 0 {
+			b.WriteString("\n| Level Type | Price | Volume Profile Feature | GEX Feature | Institutional Interpretation |\n")
+			b.WriteString("| :--- | :---: | :--- | :--- | :--- |\n")
+			for _, cz := range vo.ConfluenceZones {
+				fmt.Fprintf(&b, "| %s | $%.2f | %s | %s | %s |\n",
+					cz.LevelType, cz.Price, cz.VolumeFeature, cz.GEXFeature, cz.Interpretation)
+			}
+		}
+		b.WriteString("*Standard OI-based Dealer GEX estimate assuming long call / short put dealer positioning across front expiries.*\n")
+	}
 	if vo.PlaybookNarrative != "" {
 		fmt.Fprintf(&b, "\n%s\n", vo.PlaybookNarrative)
 	}

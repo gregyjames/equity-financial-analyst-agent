@@ -2232,6 +2232,70 @@ def test_validate_bundle_catches_broken_invariants():
     assert "valuation.duplicate_peer" in joined
 
 
+def test_gex_profile_and_volume_confluence():
+    import pandas as pd
+    from options import _bs_gamma, compute_gex_profile, compute_gex_volume_confluence
+
+    # 1. _bs_gamma sanity
+    g_atm = _bs_gamma(100.0, 100.0, 30.0 / 365.0, 0.045, 0.30)
+    assert g_atm > 0.04
+    assert _bs_gamma(0.0, 100.0, 0.1, 0.045, 0.30) == 0.0
+    assert _bs_gamma(100.0, 100.0, 0.0, 0.045, 0.30) == 0.0
+
+    # 2. Positive gamma chain: large call OI at 110 (Call Wall), moderate put OI at 90 (Put Wall)
+    calls = pd.DataFrame([
+        {"strike": 100.0, "impliedVolatility": 0.30, "bid": 3.4, "ask": 3.6, "openInterest": 1000},
+        {"strike": 110.0, "impliedVolatility": 0.28, "bid": 0.8, "ask": 1.0, "openInterest": 15000},
+    ])
+    puts = pd.DataFrame([
+        {"strike": 90.0, "impliedVolatility": 0.34, "bid": 1.2, "ask": 1.4, "openInterest": 5000},
+        {"strike": 100.0, "impliedVolatility": 0.30, "bid": 3.2, "ask": 3.4, "openInterest": 500},
+    ])
+    gex_pos = compute_gex_profile([(calls, puts, 30, "2026-12-24")], spot=100.0, rf=0.045)
+    assert gex_pos["gamma_regime"] == "positive_gamma"
+    assert gex_pos["total_net_gex_m"] > 0.0
+    assert gex_pos["call_wall"] == 110.0
+    assert gex_pos["put_wall"] == 90.0
+    assert gex_pos["gamma_flip"] is not None
+    assert 85.0 <= gex_pos["gamma_flip"] <= 115.0
+    assert gex_pos["expiries_included"] == ["2026-12-24"]
+
+    # 3. Confluence: Put Wall 90 near VAL 90.5 -> Support Floor; Call Wall 110 near VAH 109.5 -> Resistance Ceiling
+    vol_rep = {
+        "latest_price": 100.0,
+        "atr_14": 3.0,
+        "volume_profile": {
+            "poc": 99.0,
+            "val": 90.5,
+            "vah": 109.5,
+            "nearest_support": 90.5,
+            "nearest_resistance": 109.5,
+            "hvn_levels": [90.5, 99.0, 109.5],
+            "lvn_levels": [95.0],
+        },
+    }
+    conf_pos = compute_gex_volume_confluence(vol_rep, {"spot_price": 100.0, "gex_profile": gex_pos})
+    assert conf_pos["regime_confluence"] == "Volatility-Dampened Range (Positive Gamma inside Value Area)"
+    interps = {z["interpretation"] for z in conf_pos["confluence_zones"]}
+    assert "Institutional Support Floor" in interps
+    assert "Institutional Pin / Resistance Ceiling" in interps
+
+    # 4. Negative gamma + nearest_support=None -> Double Air-Pocket
+    puts_heavy = pd.DataFrame([
+        {"strike": 95.0, "impliedVolatility": 0.35, "bid": 1.8, "ask": 2.0, "openInterest": 20000},
+    ])
+    calls_light = pd.DataFrame([
+        {"strike": 105.0, "impliedVolatility": 0.28, "bid": 1.0, "ask": 1.2, "openInterest": 1000},
+    ])
+    gex_neg = compute_gex_profile([(calls_light, puts_heavy, 30, "2026-12-24")], spot=100.0, rf=0.045)
+    assert gex_neg["gamma_regime"] == "negative_gamma"
+    conf_neg = compute_gex_volume_confluence(
+        {"latest_price": 100.0, "atr_14": 3.0, "volume_profile": {"poc": 102.0, "val": 98.0, "vah": 105.0, "nearest_support": None, "hvn_levels": [], "lvn_levels": [100.0]}},
+        {"spot_price": 100.0, "gex_profile": gex_neg},
+    )
+    assert conf_neg["regime_confluence"] == "Double Air-Pocket (Negative Gamma + Thin Volume Support)"
+
+
 def test_serve_ndjson_persistent_worker_and_error_recovery():
     bars, _ = _make_synthetic_bars(60)
     proc = subprocess.Popen(

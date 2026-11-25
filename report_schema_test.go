@@ -181,6 +181,33 @@ func TestValidateAndNormalizeReport_SchemaHardeningFixes(t *testing.T) {
 	if !strings.Contains(md, "*Theoretical Perpetuity Stress Anchor (Quarantined):* $113.72 at 0% TG.") {
 		t.Errorf("expected deduplicated perpetuity stress anchor footnote")
 	}
+
+	// (e) GEX x Volume Profile Confluence table rendering.
+	r.VolatilityAndOptions.GEXProfile = &GEXProfileSummary{
+		TotalNetGEXM:     -142.50,
+		GammaRegime:      "negative_gamma",
+		GammaFlip:        285.00,
+		CallWall:         315.00,
+		PutWall:          250.00,
+		ExpiriesNote:     "front 3 expiries",
+		RegimeConfluence: "Double Air-Pocket (Negative Gamma + Thin Volume Support)",
+	}
+	r.VolatilityAndOptions.ConfluenceZones = []ConfluenceZone{
+		{LevelType: "Institutional Support Floor", Price: 250.00, VolumeFeature: "Below VAL", GEXFeature: "Put Wall", Interpretation: "High-conviction collar floor"},
+	}
+	mdGEX := RenderReportMarkdown(r)
+	for _, want := range []string{
+		"### Dealer GEX & Volume Profile Confluence",
+		"Negative Gamma (Trend-Amplifying)",
+		"Call Wall: **$315.00** | Put Wall: **$250.00**",
+		"Double Air-Pocket",
+		"| Institutional Support Floor | $250.00 | Below VAL | Put Wall | High-conviction collar floor |",
+		"Standard OI-based Dealer GEX estimate",
+	} {
+		if !strings.Contains(mdGEX, want) {
+			t.Errorf("expected %q in GEX rendered markdown", want)
+		}
+	}
 }
 
 func TestValidateAndNormalizeReport_CatchesAllInvariants(t *testing.T) {
