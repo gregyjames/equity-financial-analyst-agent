@@ -1916,6 +1916,84 @@ def test_asml_pb_prioritizes_fx_normalized_equity_over_yahoo_pb(monkeypatch):
     assert abs(res["peer_multiples"]["target"]["price_to_book"] - 22.39) < 0.05
 
 
+def test_cost_10y_fade_dcf_extra_net_debt_and_pure_play_anchor_peers(monkeypatch):
+    import pandas as pd
+    import valuation
+
+    class _FakeCOST:
+        quarterly_income_stmt = pd.DataFrame(
+            {
+                "2026-09-30": [70e9, 9e9, 2.5e9, 2.0e9, 3.0e9, 0.05e9],
+                "2026-06-30": [70e9, 9e9, 2.5e9, 2.0e9, 3.0e9, 0.05e9],
+                "2026-03-31": [70e9, 9e9, 2.5e9, 2.0e9, 3.0e9, 0.05e9],
+                "2025-12-31": [70e9, 9e9, 2.5e9, 2.0e9, 3.0e9, 0.05e9],
+            },
+            index=["Total Revenue", "Gross Profit", "Operating Income", "Net Income", "EBITDA", "Interest Expense"],
+        )
+        # Capex = 4B (1.4% rev -> capex_cycle_flag=False), FCF = 8B
+        quarterly_cashflow = pd.DataFrame(
+            {
+                "2026-09-30": [3e9, -1e9],
+                "2026-06-30": [3e9, -1e9],
+                "2026-03-31": [3e9, -1e9],
+                "2025-12-31": [3e9, -1e9],
+            },
+            index=["Operating Cash Flow", "Capital Expenditure"],
+        )
+        quarterly_balance_sheet = pd.DataFrame(
+            {"2026-09-30": [8e9, 18e9]},
+            index=["Total Debt", "Cash And Cash Equivalents"],
+        )
+        info = {
+            "shortName": "Costco Wholesale Corporation",
+            "sector": "Consumer Defensive",
+            "industryKey": "discount-stores",
+            "currentPrice": 900.0,
+            "marketCap": 400e9,
+            "totalDebt": 8e9,
+            "totalCash": 18e9,
+            "sharesOutstanding": 444e6,
+            "beta": 0.85,
+            "revenueGrowth": 0.10,
+            "returnOnEquity": 0.284,  # 28.4% >= 20%
+            "grossMargins": 0.128,
+        }
+
+    class _FakePeer:
+        def __init__(self, name: str, gm: float):
+            self.info = {"shortName": name, "quoteType": "EQUITY", "trailingPE": 25.0, "grossMargins": gm}
+
+    peers_map = {
+        "BJ": _FakePeer("BJ's Wholesale Club", 0.18),
+        "WMT": _FakePeer("Walmart Inc.", 0.24),
+        "TGT": _FakePeer("Target Corp.", 0.28),
+        "KR": _FakePeer("The Kroger Co.", 0.22),
+        "DG": _FakePeer("Dollar General Corp.", 0.30),
+        "CASY": _FakePeer("Casey's General Stores", 0.24),
+    }
+
+    monkeypatch.setattr(
+        valuation,
+        "get_yf_ticker",
+        lambda sym: _FakeCOST() if sym == "COST" else peers_map[sym],
+    )
+
+    # 1. Base run: high-ROIC compounder emits dcf_10y_fade_base > dcf_base, and COST prioritizes BJ ahead of CASY
+    res = valuation.compute_valuation("COST", peers=["WMT", "TGT", "KR", "DG", "CASY"], risk_free_rate_pct=4.5)
+    assert res["dcf_10y_fade_base"] > res["dcf"]["dcf_base_value"]
+    assert "ROE=28.4%" in res["dcf_10y_fade_assumptions"]
+
+    peer_tickers = [p["ticker"] for p in res["peer_multiples"]["peers"]]
+    assert peer_tickers[0] == "BJ"
+    assert "CASY" not in peer_tickers  # capped at 5 -> BJ, WMT, TGT, KR, DG take priority
+
+    # 2. Pro-forma special dividend ($30/sh * 444M = $13.32B extra_net_debt) lowers dcf_10y_fade_base by ~$30/sh
+    res_div = valuation.compute_valuation(
+        "COST", peers=["WMT", "TGT", "KR", "CASY"], risk_free_rate_pct=4.5, extra_net_debt=30.0 * 444e6
+    )
+    assert abs((res["dcf_10y_fade_base"] - res_div["dcf_10y_fade_base"]) - 30.0) <= 0.10
+
+
 def test_serve_ndjson_persistent_worker_and_error_recovery():
     bars, _ = _make_synthetic_bars(60)
     proc = subprocess.Popen(

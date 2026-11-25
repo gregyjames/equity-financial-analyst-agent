@@ -1152,6 +1152,8 @@ func TestEvidenceCollector_GOOGLDistortionsCapexWideCollarAndBetaLabels(t *testi
 		"normalized_capex_dcf_base": 189.60,
 		"two_stage_capex_dcf_base": 189.60,
 		"two_stage_capex_assumptions": "Y1-2 elevated Capex tapering to 18% by Y5",
+		"dcf_10y_fade_base": 245.10,
+		"dcf_10y_fade_assumptions": "Y1-5 @ 10.0% FCF CAGR, Y6-10 linear fade to 2.5% TG",
 		"last_q_capex": 51360000000.0,
 		"qoq_capex_growth_pct": 14.3,
 		"quarterly_non_op_gaps": [
@@ -1215,6 +1217,7 @@ func TestEvidenceCollector_GOOGLDistortionsCapexWideCollarAndBetaLabels(t *testi
 		"earnings_distortion=TRUE (GAAP TTM net income exceeds 125% of operating income due to non-operating gains)",
 		"roe_distorted=TRUE",
 		"capex_cycle=TRUE (capex/rev=18.75%, two_stage_capex_dcf_base=$189.60; Y1-2 elevated Capex tapering to 18% by Y5)",
+		"dcf_10y_fade_base=$245.10 (Y1-5 @ 10.0% FCF CAGR, Y6-10 linear fade to 2.5% TG)",
 		"last_q_capex=$51.36B (+14.3% QoQ)",
 		"non_op_swings: Q3:-$8.70B, Q2:+$98.00B",
 		"liquidity_split: cash_equiv=$24.00B vs st_inv=$76.00B (76.00% of cash); pure_cash_net_debt=$5.00B",

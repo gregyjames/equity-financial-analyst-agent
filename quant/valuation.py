@@ -780,6 +780,52 @@ def _issuer_identity(info: dict[str, Any]) -> tuple[str | None, str, set[str], s
     return (cik or None, _normalize_issuer_name(info), domains, _normalize_phone_zip(info))
 
 
+_SUBINDUSTRY_ANCHOR_PEERS: dict[str, list[str]] = {
+    "COST": ["BJ", "WMT", "TGT", "KR"],
+    "BJ": ["COST", "WMT", "TGT", "KR"],
+    "WMT": ["COST", "TGT", "KR", "AMZN"],
+    "TGT": ["WMT", "COST", "BJ", "KR"],
+}
+
+_INDUSTRY_KEY_ANCHOR_PEERS: dict[str, list[str]] = {
+    "discount-stores": ["COST", "BJ", "WMT", "TGT", "KR"],
+}
+
+
+def compute_10y_fade_dcf(
+    base_fcf: float,
+    shares: float,
+    net_debt: float,
+    wacc_pct: float,
+    base_growth_pct: float,
+    terminal_growth_pct: float = 2.5,
+) -> float | None:
+    """10-Year Explicit Fade DCF: Y1-5 compound at base_growth_pct, Y6-10 linearly fade to terminal_growth_pct."""
+    if base_fcf <= 0.0 or shares <= 0.0:
+        return None
+    w = wacc_pct / 100.0
+    g0 = base_growth_pct / 100.0
+    tg = terminal_growth_pct / 100.0
+    if w <= tg:
+        return None
+
+    pv_fcf = 0.0
+    fcf = float(base_fcf)
+    for t in range(1, 11):
+        if t <= 5:
+            g_t = g0
+        else:
+            frac = (t - 5) / 5.0
+            g_t = g0 - (g0 - tg) * frac
+        fcf *= 1.0 + g_t
+        pv_fcf += fcf / ((1.0 + w) ** t)
+
+    tv = fcf * (1.0 + tg) / (w - tg)
+    pv_tv = tv / ((1.0 + w) ** 10)
+    equity_value = (pv_fcf + pv_tv) - net_debt
+    return round_opt(equity_value / shares, 2)
+
+
 def fetch_peer_multiples(
     ticker: str,
     peers: list[str] | None,
@@ -812,6 +858,22 @@ def fetch_peer_multiples(
     else:
         clean_peers = resolve_fallback_peers(norm_target, target_info, max_peers=5)
         peer_source = "industry_fallback"
+
+    anchor_list = _SUBINDUSTRY_ANCHOR_PEERS.get(norm_target) or _INDUSTRY_KEY_ANCHOR_PEERS.get(
+        str(target_info.get("industryKey") or "").strip().lower()
+    )
+    if anchor_list:
+        merged_peers: list[str] = []
+        seen_m = {norm_target}
+        for sym in list(anchor_list) + clean_peers:
+            s_up = str(sym).strip().upper()
+            if s_up and s_up not in seen_m:
+                seen_m.add(s_up)
+                merged_peers.append(s_up)
+            if len(merged_peers) >= 5:
+                break
+        clean_peers = merged_peers
+        seen.update(clean_peers)
     target_row = _extract_peer_row(
         norm_target,
         target_info,
@@ -1373,6 +1435,36 @@ def compute_valuation(
                     f"Y3-5 smooth taper to Y5={steady_capex_pct*100:.1f}% rev (g2={g2*100:.1f}% rev growth); 2.5% terminal growth"
                 )
 
+    dcf_10y_fade_base: float | None = None
+    dcf_10y_fade_assumptions: str | None = None
+    raw_roe = info.get("returnOnEquity")
+    roe_pct_val = (float(raw_roe) * 100.0) if (raw_roe is not None and math.isfinite(float(raw_roe))) else None
+    if (
+        not is_financial_sector
+        and not capex_cycle_flag
+        and fcff_ttm is not None
+        and float(fcff_ttm) > 0.0
+        and roe_pct_val is not None
+        and roe_pct_val >= 20.0
+        and (fcf_growth_pct / 100.0) >= 0.06
+        and (wacc_pct / 100.0) > 0.025
+        and shares
+        and float(shares) > 0.0
+    ):
+        dcf_10y_fade_base = compute_10y_fade_dcf(
+            float(fcff_ttm),
+            float(shares),
+            net_debt_used,
+            wacc_pct,
+            fcf_growth_pct,
+            terminal_growth_pct=2.5,
+        )
+        if dcf_10y_fade_base is not None:
+            dcf_10y_fade_assumptions = (
+                f"High-ROIC compounder (ROE={roe_pct_val:.1f}%): Y1-5 FCFF growth={fcf_growth_pct:.1f}%, "
+                f"Y6-10 linear fade to 2.5% terminal growth; WACC={wacc_pct:.2f}%"
+            )
+
     peer_info = fetch_peer_multiples(
         norm,
         peers,
@@ -1475,6 +1567,8 @@ def compute_valuation(
         "net_debt_used": round_opt(net_debt_used, 0),
         "wacc": wacc_info,
         "dcf": dcf_info,
+        "dcf_10y_fade_base": dcf_10y_fade_base,
+        "dcf_10y_fade_assumptions": dcf_10y_fade_assumptions,
         "reverse_dcf_implied_cagr_pct": reverse_cagr,
         "reverse_dcf_10y_implied_cagr_pct": reverse_cagr_10y,
         "peer_multiples": peer_info,
