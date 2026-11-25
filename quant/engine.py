@@ -19,6 +19,7 @@ warnings.filterwarnings("ignore")
 
 from fundamentals import fetch_financials, fetch_ratios  # noqa: E402
 from options import compute_options_iv  # noqa: E402
+from validators import validate_bundle  # noqa: E402
 from valuation import compute_valuation  # noqa: E402
 from volatility import compute_volatility_quant  # noqa: E402
 
@@ -66,7 +67,7 @@ def handle_full_quant_bundle(req: dict[str, Any]) -> dict[str, Any]:
     peers = req.get("peers") if isinstance(req.get("peers"), list) else None
     fwd_capex = float(req["forward_capex_pct"]) if req.get("forward_capex_pct") is not None else None
 
-    return {
+    bundle = {
         "ticker": ticker,
         "volatility": vol_res,
         "financials": _safe_call(fetch_financials, fin_req),
@@ -82,6 +83,8 @@ def handle_full_quant_bundle(req: dict[str, Any]) -> dict[str, Any]:
         ),
         "options_iv": _safe_call(compute_options_iv, ticker, garch_vol_pct=garch_val),
     }
+    bundle["data_quality_warnings"] = validate_bundle(bundle)
+    return bundle
 
 
 def handle_request(req: dict[str, Any]) -> dict[str, Any]:

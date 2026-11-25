@@ -272,10 +272,72 @@ func (a *Agent) Run(ctx context.Context, ticker, prompt string) (string, error) 
 		synthesisPrompt := buildSynthesisPrompt(prompt, memCtx, evidence.snapshot(), dossier)
 		p2Start := time.Now()
 		var p2Stats loopStats
-		draft, prevID, p2Stats, err = a.runToolLoop(ctx, reasoningModel, reasoningThinking, synthesisSystemInstruction, synthesisPrompt, nil, evidence, false)
+		rf := ix.NewCreateModelInteractionResponseFormat(ix.NewResponseFormat(equityReportJSONSchema()))
+		structuredSys := synthesisSystemInstruction + "\n\nSTRUCTURED OUTPUT REQUIREMENT: Return ONLY a valid JSON object matching the enforced EquityReport response schema. Populate every numeric and narrative field accurately from the Evidence Ledger and Research Dossier; use 0 for inapplicable numeric metrics, \"\" for inapplicable notes, and null for recommended_collar or outright_put when inapplicable. Never include internal field names or pipeline labels in prose strings."
+		rawDraft, nextPrevID, p2Stats, err := a.runToolLoopWithFormat(ctx, reasoningModel, reasoningThinking, structuredSys, synthesisPrompt, nil, evidence, false, &rf)
 		tracker.RecordWithUsage("synthesis", TierReasoning, reasoningModel, p2Stats.steps, time.Since(p2Start),
 			p2Stats.inChars, p2Stats.outChars, p2Stats.inTok, p2Stats.cachedTok, p2Stats.outTok, p2Stats.thoughtTok)
-		if err != nil || strings.TrimSpace(draft) == "" {
+		prevID = nextPrevID
+
+		if err == nil && strings.TrimSpace(rawDraft) != "" {
+			cleanJSON := strings.TrimSpace(rawDraft)
+			cleanJSON = strings.TrimPrefix(cleanJSON, "```json")
+			cleanJSON = strings.TrimPrefix(cleanJSON, "```")
+			cleanJSON = strings.TrimSuffix(cleanJSON, "```")
+			cleanJSON = strings.TrimSpace(cleanJSON)
+
+			var report EquityReport
+			if jsonErr := json.Unmarshal([]byte(cleanJSON), &report); jsonErr == nil && report.Header.Ticker != "" {
+				ledgerSnap := evidence.snapshot()
+				valErrs := ValidateAndNormalizeReport(&report, ledgerSnap)
+				if a.cfg.Verbose {
+					fmt.Fprintf(os.Stderr, "[structured] decoded EquityReport (%s): validation_errors=%d\n", report.Header.Ticker, len(valErrs))
+				}
+				if len(valErrs) > 0 {
+					if a.cfg.Verbose {
+						fmt.Fprintf(os.Stderr, "[structured] repairing %d validation error(s): %s\n", len(valErrs), strings.Join(valErrs, " | "))
+					}
+					repairPrompt := fmt.Sprintf(
+						"Fix ONLY the following validation errors in your EquityReport JSON and return the complete corrected JSON object:\n- %s",
+						strings.Join(valErrs, "\n- "),
+					)
+					repStart := time.Now()
+					repRaw, repPrevID, repStats, repErr := a.runToolLoopWithFormat(ctx, reasoningModel, reasoningThinking, structuredSys, repairPrompt, prevID, evidence, false, &rf)
+					tracker.RecordWithUsage("synthesis-repair", TierReasoning, reasoningModel, repStats.steps, time.Since(repStart),
+						repStats.inChars, repStats.outChars, repStats.inTok, repStats.cachedTok, repStats.outTok, repStats.thoughtTok)
+					if repErr == nil && strings.TrimSpace(repRaw) != "" {
+						repClean := strings.TrimSpace(repRaw)
+						repClean = strings.TrimPrefix(repClean, "```json")
+						repClean = strings.TrimPrefix(repClean, "```")
+						repClean = strings.TrimSuffix(repClean, "```")
+						var repReport EquityReport
+						if json.Unmarshal([]byte(strings.TrimSpace(repClean)), &repReport) == nil && repReport.Header.Ticker != "" {
+							report = repReport
+							prevID = repPrevID
+							valErrs = ValidateAndNormalizeReport(&report, ledgerSnap)
+							if a.cfg.Verbose {
+								fmt.Fprintf(os.Stderr, "[structured] post-repair validation_errors=%d\n", len(valErrs))
+							}
+						}
+					}
+				}
+				draft = RenderReportMarkdown(&report)
+			} else if !strings.HasPrefix(cleanJSON, "{") {
+				draft = rawDraft
+			} else {
+				if a.cfg.Verbose {
+					fmt.Fprintf(os.Stderr, "[structured] JSON decode failed (%v); falling back to markdown synthesis\n", jsonErr)
+				}
+				r2Start := time.Now()
+				var r2Stats loopStats
+				draft, prevID, r2Stats, err = a.runToolLoop(ctx, reasoningModel, reasoningThinking, synthesisSystemInstruction, synthesisPrompt, nil, evidence, false)
+				tracker.RecordWithUsage("synthesis-fallback", TierReasoning, reasoningModel, r2Stats.steps, time.Since(r2Start),
+					r2Stats.inChars, r2Stats.outChars, r2Stats.inTok, r2Stats.cachedTok, r2Stats.outTok, r2Stats.thoughtTok)
+				if err != nil {
+					return "", err
+				}
+			}
+		} else {
 			if a.cfg.Verbose {
 				fmt.Fprintf(os.Stderr, "[agent] Phase 2 synthesis returned empty/error (%v); retrying once on %s\n", err, reasoningModel)
 			}
@@ -824,6 +886,10 @@ type loopStats struct {
 }
 
 func (a *Agent) runToolLoop(ctx context.Context, model, thinkingLevel, systemInstruction, initialPrompt string, prevID *string, evidence *evidenceCollector, allowTools bool) (string, *string, loopStats, error) {
+	return a.runToolLoopWithFormat(ctx, model, thinkingLevel, systemInstruction, initialPrompt, prevID, evidence, allowTools, nil)
+}
+
+func (a *Agent) runToolLoopWithFormat(ctx context.Context, model, thinkingLevel, systemInstruction, initialPrompt string, prevID *string, evidence *evidenceCollector, allowTools bool, responseFormat *ix.CreateModelInteractionResponseFormat) (string, *string, loopStats, error) {
 	var tools []ix.Tool
 	if allowTools {
 		tools = toolDeclarations()
@@ -849,6 +915,7 @@ func (a *Agent) runToolLoop(ctx context.Context, model, thinkingLevel, systemIns
 				PreviousInteractionID: prevID,
 				Tools:                 tools,
 				GenerationConfig:      genCfg,
+				ResponseFormat:        responseFormat,
 			}),
 		})
 		if err != nil {

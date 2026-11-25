@@ -2177,6 +2177,61 @@ def test_aapl_fcf_conversion_collar_offset_suppression_and_peer_distortion(monke
     assert "<25%" in opt["collar_suppressed_reason"]
 
 
+def test_validate_bundle_catches_broken_invariants():
+    from validators import validate_bundle
+
+    broken = {
+        "ticker": "TEST",
+        "ratios": {"market_cap": 1_000_000.0},
+        "options_iv": {
+            "available": True,
+            "atm_iv_pct": 1.2,  # < 5% anomalous
+            "implied_move_pct": 8.0,
+            "suggested_collar": {
+                "call_bid": 2.50,
+                "call_price_used": 2.40,  # inverted call_bid > call_mid
+                "put_price_used": 5.00,
+                "put_ask": 4.90,          # inverted put_ask < put_mid
+                "net_cost": 2.60,
+                "natural_net_cost": 2.40, # natural < net_cost
+            },
+        },
+        "valuation": {
+            "ticker": "TEST",
+            "fx_rate_applied": 1.0,
+            "is_financial_sector": False,
+            "enterprise_value": 1_500_000.0,  # >10% away from 1,000,000 + 100,000
+            "info_net_debt": 100_000.0,
+            "eps_feed_anomaly_flag": True,
+            "eps_feed_anomaly_note": "Q3 EPS mismatch",
+            "issuance_feed_incomplete": True,
+            "earnings_distortion_flag": True,
+            "capex_cycle_flag": True,
+            "capex_to_revenue_pct": 35.0,
+            "liquidity_composition_warning": True,
+            "st_investments_pct_of_cash": 78.0,
+            "peer_multiples": {
+                "peers": [{"ticker": "TEST"}, {"ticker": "PEER1"}, {"ticker": "PEER1"}],
+            },
+        },
+    }
+
+    warns = validate_bundle(broken)
+    joined = "\n".join(warns)
+    assert "options.atm_iv_pct" in joined
+    assert "inverted call quote" in joined
+    assert "inverted put quote" in joined
+    assert "natural_net_cost" in joined
+    assert "valuation.ev_mismatch" in joined
+    assert "valuation.eps_feed_anomaly" in joined
+    assert "valuation.issuance_feed_incomplete" in joined
+    assert "valuation.earnings_distortion" in joined
+    assert "valuation.capex_cycle" in joined
+    assert "valuation.liquidity_composition" in joined
+    assert "valuation.same_issuer_peer" in joined
+    assert "valuation.duplicate_peer" in joined
+
+
 def test_serve_ndjson_persistent_worker_and_error_recovery():
     bars, _ = _make_synthetic_bars(60)
     proc = subprocess.Popen(
