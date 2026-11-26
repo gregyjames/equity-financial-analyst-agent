@@ -40,6 +40,9 @@ type EvidenceLedger struct {
 	LatestPrice              float64  `json:"latest_price,omitempty"`
 	AnnualizedVolPct         float64  `json:"annualized_vol_pct,omitempty"`
 	MarketCap                float64  `json:"market_cap,omitempty"`
+	EnterpriseValue          float64  `json:"enterprise_value,omitempty"`
+	HMMRegime                string   `json:"hmm_regime,omitempty"`
+	HMMRegimeProbPct         *float64 `json:"hmm_regime_prob_pct,omitempty"`
 	BenchmarkTicker          string   `json:"benchmark_ticker,omitempty"`
 	BenchmarkPrice           float64  `json:"benchmark_price,omitempty"`
 	WACCPct                  *float64 `json:"wacc_pct,omitempty"`

@@ -1331,12 +1331,33 @@ def compute_valuation(
     sector = str(info.get("sector") or "").strip()
     is_financial_sector = sector.lower() in {"financial services", "financials", "financial"}
 
+    reconciled_ev = (
+        (float(mcap) + info_net_debt + float(preferred_stock_bs or 0.0))
+        if (mcap and float(mcap) > 0)
+        else None
+    )
     if fx_rate != 1.0:
-        ev_val = (float(mcap) + info_net_debt) if (mcap and float(mcap) > 0) else None
+        ev_val = reconciled_ev if (reconciled_ev is not None and reconciled_ev > 0.0) else None
     else:
-        ev_val = info.get("enterpriseValue")
-        if ev_val is None and mcap and float(mcap) > 0:
-            ev_val = float(mcap) + info_net_debt
+        yf_ev = info.get("enterpriseValue")
+        yf_ev_valid = (
+            yf_ev is not None
+            and math.isfinite(float(yf_ev))
+            and float(yf_ev) > 0.0
+        )
+        if (
+            reconciled_ev is not None
+            and reconciled_ev > 0.0
+            and (total_debt > 0.0 or total_cash > 0.0)
+        ):
+            if not yf_ev_valid or abs(float(yf_ev) - reconciled_ev) / reconciled_ev > 0.015:
+                ev_val = reconciled_ev
+            else:
+                ev_val = float(yf_ev)
+        elif yf_ev_valid:
+            ev_val = float(yf_ev)
+        else:
+            ev_val = reconciled_ev
     gaap_ttm_ebitda = inc_margins["gaap_ttm_ebitda"]
     force_none_ev_ebitda = gaap_ttm_ebitda is not None and float(gaap_ttm_ebitda) <= 0.0
     gaap_ttm_ev_ebitda = (

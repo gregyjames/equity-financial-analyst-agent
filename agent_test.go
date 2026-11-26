@@ -272,7 +272,7 @@ func TestEvidenceCollector_CapturesPriceVolMarketCapAndIgnoresPeers(t *testing.T
 	for _, entry := range snap.Entries {
 		if strings.Contains(entry, "get_options_iv(NBIS)") &&
 			strings.Contains(entry, "strat=cash_secured_put_or_wide_collar") &&
-			strings.Contains(entry, "collar=$120.00P/$150.00C exp=2026-12-18 (mid_to_mid: $3.40 mid - $3.30 mid = $0.10)") {
+			strings.Contains(entry, "collar=$120.00P/$150.00C exp=2026-12-18 (mid_to_mid: $3.40 mid - $3.30 mid = $0.10 mid-to-mid net debit)") {
 			foundCollar = true
 		}
 		if strings.Contains(entry, "get_valuation_analysis(NBIS)") &&
@@ -1138,6 +1138,12 @@ func TestEvidenceCollector_GOOGLDistortionsCapexWideCollarAndBetaLabels(t *testi
 		"annualized_vol_20d_pct": 28.4,
 		"max_drawdown_pct": -19.2,
 		"volatility_regime": "moderate",
+		"hmm_regime": "stressed",
+		"hmm_regime_probs": {"calm": 0.01, "normal": 0.02, "stressed": 0.97},
+		"var_95_daily_pct": -4.85,
+		"cvar_95_daily_pct": -6.72,
+		"tail_risk_method": "garch_t_fhs",
+		"garch_nu": 6.42,
 		"trend_signal": "bearish_below_50_200",
 		"beta_spy": 1.18,
 		"risk_free_rate_pct": 4.21
@@ -1216,8 +1222,11 @@ func TestEvidenceCollector_GOOGLDistortionsCapexWideCollarAndBetaLabels(t *testi
 	if len(snap.Entries) != 3 {
 		t.Fatalf("expected 3 evidence entries, got %d", len(snap.Entries))
 	}
-	if !strings.Contains(snap.Entries[0], "1y_beta=1.18 (vs SPY)") || !strings.Contains(snap.Entries[0], "rf_3m_tbill=4.21%") {
-		t.Errorf("expected explicit 1y_beta and rf_3m_tbill labels in volatility entry, got: %s", snap.Entries[0])
+	if snap.HMMRegime != "stressed" || snap.HMMRegimeProbPct == nil || *snap.HMMRegimeProbPct != 97.00 {
+		t.Errorf("expected ledger HMMRegime=stressed and HMMRegimeProbPct=97.00, got regime=%q prob=%v", snap.HMMRegime, snap.HMMRegimeProbPct)
+	}
+	if !strings.Contains(snap.Entries[0], "1y_beta=1.18 (vs SPY)") || !strings.Contains(snap.Entries[0], "rf_3m_tbill=4.21%") || !strings.Contains(snap.Entries[0], "hmm_prob=97.00%") || !strings.Contains(snap.Entries[0], "var95=-4.85%, cvar95=-6.72% (garch_t_fhs), garch_nu=6.42") {
+		t.Errorf("expected explicit 1y_beta, rf_3m_tbill, hmm_prob, and FHS tail labels in volatility entry, got: %s", snap.Entries[0])
 	}
 	for _, want := range []string{
 		"5y_blume_beta=1.07",
@@ -1244,14 +1253,43 @@ func TestEvidenceCollector_GOOGLDistortionsCapexWideCollarAndBetaLabels(t *testi
 	}
 	for _, want := range []string{
 		"prefer_wide_collar=true",
-		"collar=$160.00P/$190.00C exp=2026-12-18 (mid_to_mid: $6.03 mid - $5.63 mid = $0.40) [natural: $6.20 ask - $5.50 bid = $0.70]",
-		"wide_collar=$160.00P/$205.00C (mid_to_mid: $6.03 mid - $2.40 mid = $3.63) cap=+16.81% [natural: $6.20 ask - $2.30 bid = $3.90]",
+		"collar=$160.00P/$190.00C exp=2026-12-18 (mid_to_mid: $6.03 mid - $5.63 mid = $0.40 mid-to-mid net debit) [natural: $6.20 ask - $5.50 bid = $0.70 natural net debit]",
+		"wide_collar=$160.00P/$205.00C (mid_to_mid: $6.03 mid - $2.40 mid = $3.63 mid-to-mid net debit) cap=+16.81% [natural: $6.20 ask - $2.30 bid = $3.90 natural net debit]",
 		"net_gex=$-125.40M/1%, gamma_regime=negative_gamma, gamma_flip=$182.50, call_wall=$205.00, put_wall=$160.00",
 		"confluence_regime=\"Double Air-Pocket\"",
 	} {
 		if !strings.Contains(snap.Entries[2], want) {
 			t.Errorf("expected %q in options entry, got: %s", want, snap.Entries[2])
 		}
+	}
+}
+
+func TestEvidenceCollector_Records4QTable(t *testing.T) {
+	ec := &evidenceCollector{targetTicker: "GOOGL"}
+	ec.record("get_financials", map[string]any{"ticker": "GOOGL"}, `{
+		"ticker": "GOOGL",
+		"income_statement": [
+			{"period_end": "2026-09-30", "metrics": {"Total Revenue": 127577000000, "Gross Profit": 77694000000, "Operating Income": 40576000000, "Net Income": 26300000000, "Diluted EPS": 2.12}},
+			{"period_end": "2026-06-30", "metrics": {"Operating Revenue": 120000000000, "Gross Profit": 73000000000, "Operating Income": 40770000000, "Net Income Common Stockholders": 25000000000, "Basic EPS": 2.02}}
+		],
+		"cash_flow": [
+			{"period_end": "2026-09-30", "metrics": {"Operating Cash Flow": 44100000000, "Capital Expenditure": -51360000000, "Free Cash Flow": -7260000000, "Repurchase Of Capital Stock": 0}},
+			{"period_end": "2026-06-30", "metrics": {"Operating Cash Flow": 39070000000, "Capital Expenditure": -44920000000, "Repurchase Of Capital Stock": 0}}
+		]
+	}`)
+	ec.record("get_options_iv", map[string]any{"ticker": "GOOGL"}, `{
+		"ticker": "GOOGL",
+		"available": true,
+		"atm_iv_pct": 40.87,
+		"suggested_collar": {"expiry": "2026-12-24", "put_strike": 245.0, "call_strike": 295.0, "put_price_used": 3.80, "call_price_used": 4.12, "put_ask": 4.10, "call_bid": 3.80, "net_cost": -0.32, "natural_net_cost": 0.30}
+	}`)
+	snap := ec.snapshot()
+	if len(snap.Entries) != 2 ||
+		!strings.Contains(snap.Entries[0], "4q_table: 2026-06-30(rev=$120.00B gm=60.8% oi=$40.77B om=34.0% ni=$25.00B eps=$2.02 ocf=$39.07B capex=$44.92B fcf=$-5.85B buyback=$0.00B); 2026-09-30(rev=$127.58B gm=60.9% oi=$40.58B om=31.8% ni=$26.30B eps=$2.12 ocf=$44.10B capex=$51.36B fcf=$-7.26B buyback=$0.00B)") {
+		t.Fatalf("unexpected 4q_table entry: %v", snap.Entries)
+	}
+	if !strings.Contains(snap.Entries[1], "+$0.32 mid-to-mid net credit") || !strings.Contains(snap.Entries[1], "$0.30 natural net debit") {
+		t.Fatalf("expected signed collar credit/debit in options entry, got: %s", snap.Entries[1])
 	}
 }
 
@@ -1333,6 +1371,54 @@ func TestEvidenceCollector_GrossAPICDeltaAndCommonIssuanceTruncation(t *testing.
 	} {
 		if !strings.Contains(entry, want) {
 			t.Errorf("expected %q in entry, got: %s", want, entry)
+		}
+	}
+}
+
+func TestEvidenceCollector_FHSHardeningFields(t *testing.T) {
+	ec := &evidenceCollector{targetTicker: "NVDA"}
+	ec.record("analyze_price_volatility", map[string]any{"ticker": "NVDA"}, `{
+		"ticker": "NVDA",
+		"latest_close": 142.50,
+		"annualized_vol_20d_pct": 44.20,
+		"garch_vol_annualized_pct": 46.80,
+		"max_drawdown_pct": -24.50,
+		"volatility_regime": "elevated",
+		"trend_signal": "bullish_above_50_200",
+		"var_95_daily_pct": -4.65,
+		"cvar_95_daily_pct": -6.30,
+		"tail_risk_method": "garch_t_fhs",
+		"garch_model_type": "gjr_garch_111",
+		"garch_gamma": 0.1425,
+		"garch_nu": 6.85,
+		"var_95_5d_fhs_pct": -10.85,
+		"cvar_95_5d_fhs_pct": -14.40,
+		"var_99_evt_pct": -7.90,
+		"cvar_99_evt_pct": -9.85,
+		"fhs_diagnostics_ok": true,
+		"fhs_thin_99_tail": true,
+		"fhs_bad_ticks_removed": 1,
+		"fhs_stale_bars_removed": 2
+	}`)
+
+	snap := ec.snapshot()
+	if len(snap.Entries) != 1 {
+		t.Fatalf("expected 1 evidence entry, got %d", len(snap.Entries))
+	}
+	got := snap.Entries[0]
+	for _, want := range []string{
+		"var95=-4.65%, cvar95=-6.30% (garch_t_fhs)",
+		"garch_model=gjr_garch_111",
+		"garch_gamma=0.1425",
+		"garch_nu=6.85",
+		"var95_5d=-10.85%, cvar95_5d=-14.40%",
+		"var99_evt=-7.90%, cvar99_evt=-9.85%",
+		"fhs_diag_ok=true",
+		"thin_99_tail=true",
+		"fhs_hygiene=[bad_ticks=1, stale_bars=2]",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("expected %q in volatility evidence entry, got: %s", want, got)
 		}
 	}
 }

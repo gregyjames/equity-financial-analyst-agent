@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"sort"
 	"strings"
@@ -284,7 +285,7 @@ Return ONLY a valid JSON object matching this exact EquityReport structure (numb
     "quarterly_currency":"USD",
     "quarterly_rows":[{"period":"Q3 2026","revenue_b":0,"gross_margin_pct":0,"operating_income_b":0,"operating_margin_pct":0,"net_income_b":0,"diluted_eps":0,"ocf_b":0,"capex_b":0,"fcf_b":0,"repurchases_b":0}],
     "ttm_summary":{"revenue_b":0,"gross_margin_pct":0,"operating_income_b":0,"operating_margin_pct":0,"pretax_margin_pct":0,"net_income_b":0,"diluted_eps":0,"ocf_b":0,"capex_b":0,"gaap_fcf_b":0,"sbc_b":0,"sbc_adj_fcf_b":0,"gaap_fcf_conversion_pct":0,"sbc_adj_fcf_conversion_pct":0,"non_op_swings_note":"string"},
-    "balance_sheet":{"cash_and_equiv_b":0,"marketable_securities_b":0,"total_cash_b":0,"total_debt_b":0,"lease_adjustment_b":0,"net_cash_b":0,"net_debt_b":0,"pure_cash_net_debt_b":0,"liquidity_note":"string"},
+    "balance_sheet":{"cash_and_equiv_b":0,"marketable_securities_b":0,"total_cash_b":0,"total_debt_b":0,"lease_adjustment_b":0,"preferred_equity_b":0,"net_cash_b":0,"net_debt_b":0,"pure_cash_net_debt_b":0,"liquidity_note":"string"},
     "capital_allocation":{"initial_atm_b":0,"realized_atm_b":0,"remaining_atm_b":0,"cash_flow_common_issuance_b":0,"non_atm_common_issuance_b":0,"preferred_issuance_b":0,"total_realized_equity_b":0,"ttm_buybacks_b":0,"net_dilution_b":0,"ttm_debt_issuance_b":0,"special_dividend_per_share":0,"special_dividend_ex_date":"string","special_dividend_total_b":0,"capital_structure_narrative":"string"},
     "commitments":{"headline_total_b":0,"components":[{"name":"string","amount_b":0}],"overlap_explanation":"string"},
     "narrative":"string"
@@ -304,7 +305,7 @@ Return ONLY a valid JSON object matching this exact EquityReport structure (numb
     "unallocated_oi_m":0,"moat_pillars":[{"name":"string","text":"string"}],"guidance_summary":"string"
   },
   "volatility_and_options": {
-    "vol_20d_pct":0,"vol_60d_pct":0,"vol_1y_pct":0,"garch_vol_pct":0,"vol_regime":"string","hmm_state":"string","max_drawdown_pct":0,"atr_14":0,"atr_14_pct":0,"var_95_pct":0,"cvar_95_pct":0,"sharpe":0,"sortino":0,"calmar":0,"rf_3m_tbill_pct":0,"beta_1y_spy":0,"rsi_14":0,"macd_note":"string","short_interest_note":"string",
+    "vol_20d_pct":0,"vol_60d_pct":0,"vol_1y_pct":0,"garch_vol_pct":0,"garch_model_type":"string","vol_regime":"string","hmm_state":"string","max_drawdown_pct":0,"atr_14":0,"atr_14_pct":0,"var_95_pct":0,"cvar_95_pct":0,"var_95_5d_pct":0,"cvar_95_5d_pct":0,"tail_risk_method":"string","fhs_diagnostics_note":"string","sharpe":0,"sortino":0,"calmar":0,"rf_3m_tbill_pct":0,"beta_1y_spy":0,"rsi_14":0,"macd_note":"string","short_interest_note":"string",
     "atm_iv_pct":0,"iv_to_garch":0,"iv_regime":"string","otm_put_call_skew_pp":0,"implied_move_pct":0,"strategy_summary":"string",
     "recommended_collar":{"expiry":"YYYY-MM-DD","put_strike":0,"put_bid":0,"put_mid":0,"put_ask":0,"call_strike":0,"call_bid":0,"call_mid":0,"call_ask":0,"mid_net_cost":0,"natural_net_cost":0,"occ_adjustment_note":"string"},
     "outright_put":{"expiry":"YYYY-MM-DD","strike":0,"bid":0,"mid":0,"ask":0},
@@ -316,7 +317,7 @@ Return ONLY a valid JSON object matching this exact EquityReport structure (numb
   "risk_matrix":[{"risk":"string","severity":"High|Medium|Low","early_warning_trigger":"string","mitigation":"string"}],
   "action_plan":{"bull_scenario":{"target_range":"string","implied_return":"string","valuation_basis":"string","drivers":"string"},"base_scenario":{"target_range":"string","implied_return":"string","valuation_basis":"string","drivers":"string"},"bear_scenario":{"target_range":"string","implied_return":"string","valuation_basis":"string","drivers":"string"},"perpetuity_stress_anchor_note":"string","buy_triggers":["string"],"sell_invalidation_triggers":["string"],"upcoming_catalysts":["string"]}
 }
-Use null for recommended_collar or outright_put when inapplicable. Populate ALL 4 quarters of quarterly_rows (revenue_b, gross_margin_pct, operating_income_b, operating_margin_pct, net_income_b, diluted_eps, ocf_b, capex_b, fcf_b, repurchases_b) from get_financials, plus vol_1y_pct and aligned_peer_medians gross_margin_pct/operating_margin_pct. commitments must ONLY list binding off-balance-sheet contractual obligations from 10-Q/10-K footnotes (leave components empty [] if none — NEVER put FY/Q4 CapEx guidance/budgets in commitments). Never include internal field names or pipeline labels in prose strings.`
+Use null for recommended_collar or outright_put when inapplicable. Populate ALL 4 quarters of quarterly_rows (revenue_b, gross_margin_pct, operating_income_b, operating_margin_pct, net_income_b, diluted_eps, ocf_b, capex_b, fcf_b, repurchases_b) from 4q_table in the Evidence Ledger, plus vol_1y_pct and aligned_peer_medians gross_margin_pct/operating_margin_pct. **Scenario EPS Basis Rule**: Whenever a Bull/Base/Bear scenario cites a Forward P/E multiple (Nx-Mx), explicitly state the exact EPS dollar figure used (e.g., 20.5x-22.0x FY27E EPS of $15.85) so Multiple * EPS matches the target_range. **Zero Bullet-to-Prose Redundancy Rule**: Structured fields and top bullets carry the raw figures (20D/60D/1Y vol, VaR/CVaR, SMAs, collar legs, TTM totals); narrative prose (narrative, playbook_narrative) MUST NOT repeat those same raw numbers verbatim—use prose strictly for causal synthesis, inflection points, and execution logic. commitments must ONLY list binding off-balance-sheet contractual obligations from 10-Q/10-K footnotes (leave components empty [] if none — NEVER put FY/Q4 CapEx guidance/budgets in commitments). Never include internal field names or pipeline labels in prose strings.`
 		rawDraft, nextPrevID, p2Stats, err := a.runToolLoopWithFormat(ctx, reasoningModel, reasoningThinking, structuredSys, synthesisPrompt, nil, evidence, false, nil)
 		tracker.RecordWithUsage("synthesis", TierReasoning, reasoningModel, p2Stats.steps, time.Since(p2Start),
 			p2Stats.inChars, p2Stats.outChars, p2Stats.inTok, p2Stats.cachedTok, p2Stats.outTok, p2Stats.thoughtTok)
@@ -1240,8 +1241,25 @@ func (e *evidenceCollector) record(toolName string, args map[string]any, output 
 	case "analyze_price_volatility":
 		var vol volatilityReport
 		var volExtra struct {
-			BetaSPY         *float64 `json:"beta_spy"`
-			RiskFreeRatePct *float64 `json:"risk_free_rate_pct"`
+			BetaSPY         *float64           `json:"beta_spy"`
+			RiskFreeRatePct *float64           `json:"risk_free_rate_pct"`
+			HMMRegimeProbs  map[string]float64 `json:"hmm_regime_probs"`
+			VaR95DailyPct       *float64           `json:"var_95_daily_pct"`
+			CVaR95DailyPct      *float64           `json:"cvar_95_daily_pct"`
+			VaR99DailyPct       *float64           `json:"var_99_daily_pct"`
+			CVaR99DailyPct      *float64           `json:"cvar_99_daily_pct"`
+			TailRiskMethod      string             `json:"tail_risk_method"`
+			GarchNu             *float64           `json:"garch_nu"`
+			GarchModelType      string             `json:"garch_model_type"`
+			GarchGamma          *float64           `json:"garch_gamma"`
+			VaR95_5DFHSPct      *float64           `json:"var_95_5d_fhs_pct"`
+			CVaR95_5DFHSPct     *float64           `json:"cvar_95_5d_fhs_pct"`
+			FHSDiagnosticsOK    *bool              `json:"fhs_diagnostics_ok"`
+			FHSThin99Tail       *bool              `json:"fhs_thin_99_tail"`
+			VaR99EVTPct         *float64           `json:"var_99_evt_pct"`
+			CVaR99EVTPct        *float64           `json:"cvar_99_evt_pct"`
+			FHSBadTicksRemoved  *int               `json:"fhs_bad_ticks_removed"`
+			FHSStaleBarsRemoved *int               `json:"fhs_stale_bars_removed"`
 			ReturnsPct      *struct {
 				OneWeek    *float64 `json:"one_week_pct"`
 				OneMonth   *float64 `json:"one_month_pct"`
@@ -1274,11 +1292,22 @@ func (e *evidenceCollector) record(toolName string, args map[string]any, output 
 						e.ledger.BenchmarkTicker = "SPY"
 					}
 				}
+				if vol.HMMRegime != "" {
+					e.ledger.HMMRegime = vol.HMMRegime
+					if prob, ok := volExtra.HMMRegimeProbs[vol.HMMRegime]; ok {
+						pct := math.Round(prob*10000) / 100
+						e.ledger.HMMRegimeProbPct = &pct
+					}
+				}
 			}
 			regime := vol.VolatilityRegime
 			var hmmNote string
 			if vol.HMMRegime != "" {
-				hmmNote = fmt.Sprintf(", hmm_rel=%s", vol.HMMRegime)
+				if prob, ok := volExtra.HMMRegimeProbs[vol.HMMRegime]; ok {
+					hmmNote = fmt.Sprintf(", hmm_rel=%s (hmm_prob=%.2f%%)", vol.HMMRegime, prob*100.0)
+				} else {
+					hmmNote = fmt.Sprintf(", hmm_rel=%s", vol.HMMRegime)
+				}
 			}
 			var garchNote string
 			if vol.GarchVolAnnualizedPct != nil && *vol.GarchVolAnnualizedPct > 0 {
@@ -1327,8 +1356,48 @@ func (e *evidenceCollector) record(toolName string, args map[string]any, output 
 					retNote = fmt.Sprintf(", returns_pct=[%s]", strings.Join(rParts, ", "))
 				}
 			}
-			e.appendEntryLocked(fmt.Sprintf("%s(%s): close=%.2f, vol_pct=%.2f%%%s%s%s, max_dd=%.2f%%, regime=%s%s%s, trend=%s",
-				toolName, vol.Ticker, vol.LatestClose, annVol, garchNote, betaNote, retNote, vol.MaxDrawdownPct, regime, hmmNote, vpNote, vol.TrendSignal))
+			var tailNote string
+			if volExtra.VaR95DailyPct != nil && volExtra.CVaR95DailyPct != nil {
+				if volExtra.TailRiskMethod != "" {
+					tailNote = fmt.Sprintf(", var95=%.2f%%, cvar95=%.2f%% (%s)", *volExtra.VaR95DailyPct, *volExtra.CVaR95DailyPct, volExtra.TailRiskMethod)
+				} else {
+					tailNote = fmt.Sprintf(", var95=%.2f%%, cvar95=%.2f%%", *volExtra.VaR95DailyPct, *volExtra.CVaR95DailyPct)
+				}
+			}
+			if volExtra.GarchModelType != "" {
+				tailNote += fmt.Sprintf(", garch_model=%s", volExtra.GarchModelType)
+			}
+			if volExtra.GarchGamma != nil {
+				tailNote += fmt.Sprintf(", garch_gamma=%.4f", *volExtra.GarchGamma)
+			}
+			if volExtra.GarchNu != nil && *volExtra.GarchNu > 0 {
+				tailNote += fmt.Sprintf(", garch_nu=%.2f", *volExtra.GarchNu)
+			}
+			if volExtra.VaR95_5DFHSPct != nil && volExtra.CVaR95_5DFHSPct != nil {
+				tailNote += fmt.Sprintf(", var95_5d=%.2f%%, cvar95_5d=%.2f%%", *volExtra.VaR95_5DFHSPct, *volExtra.CVaR95_5DFHSPct)
+			}
+			if volExtra.VaR99EVTPct != nil && volExtra.CVaR99EVTPct != nil {
+				tailNote += fmt.Sprintf(", var99_evt=%.2f%%, cvar99_evt=%.2f%%", *volExtra.VaR99EVTPct, *volExtra.CVaR99EVTPct)
+			}
+			if volExtra.FHSDiagnosticsOK != nil {
+				tailNote += fmt.Sprintf(", fhs_diag_ok=%t", *volExtra.FHSDiagnosticsOK)
+			}
+			if volExtra.FHSThin99Tail != nil && *volExtra.FHSThin99Tail {
+				tailNote += ", thin_99_tail=true"
+			}
+			badTicks := 0
+			if volExtra.FHSBadTicksRemoved != nil {
+				badTicks = *volExtra.FHSBadTicksRemoved
+			}
+			staleBars := 0
+			if volExtra.FHSStaleBarsRemoved != nil {
+				staleBars = *volExtra.FHSStaleBarsRemoved
+			}
+			if badTicks > 0 || staleBars > 0 {
+				tailNote += fmt.Sprintf(", fhs_hygiene=[bad_ticks=%d, stale_bars=%d]", badTicks, staleBars)
+			}
+			e.appendEntryLocked(fmt.Sprintf("%s(%s): close=%.2f, vol_pct=%.2f%%%s%s%s%s, max_dd=%.2f%%, regime=%s%s%s, trend=%s",
+				toolName, vol.Ticker, vol.LatestClose, annVol, garchNote, tailNote, betaNote, retNote, vol.MaxDrawdownPct, regime, hmmNote, vpNote, vol.TrendSignal))
 			return
 		}
 	case "get_stock_snapshot":
@@ -1424,6 +1493,9 @@ func (e *evidenceCollector) record(toolName string, args map[string]any, output 
 			if va.marketCap != nil && *va.marketCap > 0 {
 				e.ledger.MarketCap = *va.marketCap
 			}
+			if va.enterpriseValue != nil && *va.enterpriseValue > 0 {
+				e.ledger.EnterpriseValue = *va.enterpriseValue
+			}
 			if va.wacc != nil {
 				e.ledger.WACCPct = va.wacc
 			}
@@ -1436,8 +1508,14 @@ func (e *evidenceCollector) record(toolName string, args map[string]any, output 
 				e.ledger.DCFBaseValue = va.dcfBase
 			}
 		}
-		if va.wacc != nil || va.revCAGR != nil || va.revCAGR10Y != nil || va.dcfBase != nil || va.tg0 != nil || va.tg15 != nil || va.tg25 != nil || va.gaapPE != nil || va.peStatus != "" || va.gaapEVEBITDA != nil || va.proFormaEVEBITDA != nil || va.isFinancialSector || va.gaapTTMPretaxMargin != nil || va.priceToSales != nil || va.priceToBook != nil || va.priceToTangibleBook != nil || (va.netCash != nil && *va.netCash > 0) || va.alignedPeersSummary != "" || va.peerRowsSummary != "" || (va.gaapTTMNetIncome != nil && *va.gaapTTMNetIncome <= 1e-6) || (va.financialCurrency != "" && va.tradingCurrency != "" && va.financialCurrency != va.tradingCurrency) || va.earningsDistortionFlag || va.roeDistorted || va.capexCycleFlag || va.ttmStockIssuance != nil || va.activeEquityDilutionFlag || va.lastQCapex != nil || len(va.quarterlyNonOpGaps) > 0 || va.preferredStockBS != nil || va.commonAPIC4QDelta != nil || va.grossCommonAPIC4QDelta != nil || va.equityIssuanceAuditWarning || va.commonIssuanceTruncated || va.issuanceFeedIncomplete || len(va.zeroBuybackQuarters) > 0 {
+		if va.wacc != nil || va.revCAGR != nil || va.revCAGR10Y != nil || va.dcfBase != nil || va.tg0 != nil || va.tg15 != nil || va.tg25 != nil || va.gaapPE != nil || va.peStatus != "" || va.gaapEVEBITDA != nil || va.proFormaEVEBITDA != nil || va.isFinancialSector || va.gaapTTMPretaxMargin != nil || va.priceToSales != nil || va.priceToBook != nil || va.priceToTangibleBook != nil || (va.netCash != nil && *va.netCash > 0) || va.enterpriseValue != nil || va.alignedPeersSummary != "" || va.peerRowsSummary != "" || (va.gaapTTMNetIncome != nil && *va.gaapTTMNetIncome <= 1e-6) || (va.financialCurrency != "" && va.tradingCurrency != "" && va.financialCurrency != va.tradingCurrency) || va.earningsDistortionFlag || va.roeDistorted || va.capexCycleFlag || va.ttmStockIssuance != nil || va.activeEquityDilutionFlag || va.lastQCapex != nil || len(va.quarterlyNonOpGaps) > 0 || va.preferredStockBS != nil || va.commonAPIC4QDelta != nil || va.grossCommonAPIC4QDelta != nil || va.equityIssuanceAuditWarning || va.commonIssuanceTruncated || va.issuanceFeedIncomplete || len(va.zeroBuybackQuarters) > 0 {
 			var extras []string
+			if !va.isFinancialSector && va.enterpriseValue != nil && *va.enterpriseValue > 0 {
+				extras = append(extras, fmt.Sprintf("ev=%s", fmtTrillionOrBillion(*va.enterpriseValue)))
+			}
+			if va.currentPrice != nil && *va.currentPrice > 0 && va.forwardPE != nil && *va.forwardPE > 0 {
+				extras = append(extras, fmt.Sprintf("implied_fwd_eps=$%.2f", *va.currentPrice / *va.forwardPE))
+			}
 			if va.betaBlume != nil {
 				extras = append(extras, fmt.Sprintf("5y_blume_beta=%.2f", *va.betaBlume))
 			}
@@ -1808,29 +1886,37 @@ func (e *evidenceCollector) record(toolName string, args map[string]any, output 
 			if c := opt.SuggestedCollar; c != nil && c.PutStrike != nil && c.CallStrike != nil {
 				pUsed := firstFloatPtr(c.PutPriceUsed, c.PutMid)
 				cUsed := firstFloatPtr(c.CallPriceUsed, c.CallMid)
+				midCostStr := "n/a"
+				if c.NetCost != nil {
+					midCostStr = formatCollarCost(*c.NetCost, "mid-to-mid")
+				}
 				if pUsed != nil && cUsed != nil {
-					collarNote = fmt.Sprintf(", collar=$%.2fP/$%.2fC exp=%s (mid_to_mid: $%.2f mid - $%.2f mid = $%s)",
-						*c.PutStrike, *c.CallStrike, c.Expiry, *pUsed, *cUsed, formatOptFloat(c.NetCost))
+					collarNote = fmt.Sprintf(", collar=$%.2fP/$%.2fC exp=%s (mid_to_mid: $%.2f mid - $%.2f mid = %s)",
+						*c.PutStrike, *c.CallStrike, c.Expiry, *pUsed, *cUsed, midCostStr)
 					if c.PutAsk != nil && c.CallBid != nil && c.NaturalNetCost != nil {
-						collarNote += fmt.Sprintf(" [natural: $%.2f ask - $%.2f bid = $%.2f]", *c.PutAsk, *c.CallBid, *c.NaturalNetCost)
+						collarNote += fmt.Sprintf(" [natural: $%.2f ask - $%.2f bid = %s]", *c.PutAsk, *c.CallBid, formatCollarCost(*c.NaturalNetCost, "natural"))
 					}
 				} else {
-					collarNote = fmt.Sprintf(", collar=$%.2fP/$%.2fC exp=%s net=$%s",
-						*c.PutStrike, *c.CallStrike, c.Expiry, formatOptFloat(c.NetCost))
+					collarNote = fmt.Sprintf(", collar=$%.2fP/$%.2fC exp=%s (%s)",
+						*c.PutStrike, *c.CallStrike, c.Expiry, midCostStr)
 				}
 			}
 			if wc := opt.SuggestedWideCollar; wc != nil && wc.PutStrike != nil && wc.CallStrike != nil {
 				pUsed := firstFloatPtr(wc.PutPriceUsed, wc.PutMid)
 				cUsed := firstFloatPtr(wc.CallPriceUsed, wc.CallMid)
+				midCostStr := "n/a"
+				if wc.NetCost != nil {
+					midCostStr = formatCollarCost(*wc.NetCost, "mid-to-mid")
+				}
 				if pUsed != nil && cUsed != nil {
-					collarNote += fmt.Sprintf(", wide_collar=$%.2fP/$%.2fC (mid_to_mid: $%.2f mid - $%.2f mid = $%s) cap=+%s%%",
-						*wc.PutStrike, *wc.CallStrike, *pUsed, *cUsed, formatOptFloat(wc.NetCost), formatOptFloat(wc.UpsideCapPct))
+					collarNote += fmt.Sprintf(", wide_collar=$%.2fP/$%.2fC (mid_to_mid: $%.2f mid - $%.2f mid = %s) cap=+%s%%",
+						*wc.PutStrike, *wc.CallStrike, *pUsed, *cUsed, midCostStr, formatOptFloat(wc.UpsideCapPct))
 					if wc.PutAsk != nil && wc.CallBid != nil && wc.NaturalNetCost != nil {
-						collarNote += fmt.Sprintf(" [natural: $%.2f ask - $%.2f bid = $%.2f]", *wc.PutAsk, *wc.CallBid, *wc.NaturalNetCost)
+						collarNote += fmt.Sprintf(" [natural: $%.2f ask - $%.2f bid = %s]", *wc.PutAsk, *wc.CallBid, formatCollarCost(*wc.NaturalNetCost, "natural"))
 					}
 				} else {
-					collarNote += fmt.Sprintf(", wide_collar=$%.2fP/$%.2fC net=$%s cap=+%s%%",
-						*wc.PutStrike, *wc.CallStrike, formatOptFloat(wc.NetCost), formatOptFloat(wc.UpsideCapPct))
+					collarNote += fmt.Sprintf(", wide_collar=$%.2fP/$%.2fC (%s) cap=+%s%%",
+						*wc.PutStrike, *wc.CallStrike, midCostStr, formatOptFloat(wc.UpsideCapPct))
 				}
 			}
 			if g := opt.GEXProfile; g != nil {
@@ -1856,6 +1942,67 @@ func (e *evidenceCollector) record(toolName string, args map[string]any, output 
 				toolName, normalizeTicker(optTicker), *opt.ATMIVPct,
 				formatOptFloat(opt.IVToGarchRatio), opt.IVRegime, stratNote,
 				skewNote, formatOptFloat(opt.ImpliedMovePct), collarNote))
+			return
+		}
+	case "get_financials":
+		var fin struct {
+			Ticker          string `json:"ticker"`
+			IncomeStatement []struct {
+				PeriodEnd string             `json:"period_end"`
+				Metrics   map[string]float64 `json:"metrics"`
+			} `json:"income_statement"`
+			CashFlow []struct {
+				PeriodEnd string             `json:"period_end"`
+				Metrics   map[string]float64 `json:"metrics"`
+			} `json:"cash_flow"`
+		}
+		if err := json.Unmarshal([]byte(output), &fin); err == nil && len(fin.IncomeStatement) > 0 {
+			finTicker := fin.Ticker
+			if finTicker == "" {
+				finTicker = argTicker
+			}
+			cfByPeriod := make(map[string]map[string]float64, len(fin.CashFlow))
+			for _, cf := range fin.CashFlow {
+				cfByPeriod[cf.PeriodEnd] = cf.Metrics
+			}
+			sort.Slice(fin.IncomeStatement, func(i, j int) bool {
+				return fin.IncomeStatement[i].PeriodEnd < fin.IncomeStatement[j].PeriodEnd
+			})
+			var qParts []string
+			for _, inc := range fin.IncomeStatement {
+				m := inc.Metrics
+				cf := cfByPeriod[inc.PeriodEnd]
+				rev := m["Total Revenue"]
+				if rev == 0 {
+					rev = m["Operating Revenue"]
+				}
+				gp := m["Gross Profit"]
+				oi := m["Operating Income"]
+				ni := m["Net Income"]
+				if ni == 0 {
+					ni = m["Net Income Common Stockholders"]
+				}
+				eps := m["Diluted EPS"]
+				if eps == 0 {
+					eps = m["Basic EPS"]
+				}
+				gm := 0.0
+				om := 0.0
+				if rev != 0 {
+					gm = gp / rev * 100.0
+					om = oi / rev * 100.0
+				}
+				ocf := cf["Operating Cash Flow"]
+				capex := math.Abs(cf["Capital Expenditure"])
+				fcf := cf["Free Cash Flow"]
+				if fcf == 0 && ocf != 0 {
+					fcf = ocf - capex
+				}
+				buyback := math.Abs(cf["Repurchase Of Capital Stock"])
+				qParts = append(qParts, fmt.Sprintf("%s(rev=$%.2fB gm=%.1f%% oi=$%.2fB om=%.1f%% ni=$%.2fB eps=$%.2f ocf=$%.2fB capex=$%.2fB fcf=$%.2fB buyback=$%.2fB)",
+					inc.PeriodEnd, rev/1e9, gm, oi/1e9, om, ni/1e9, eps, ocf/1e9, capex/1e9, fcf/1e9, buyback/1e9))
+			}
+			e.appendEntryLocked(fmt.Sprintf("%s(%s): 4q_table: %s", toolName, normalizeTicker(finTicker), strings.Join(qParts, "; ")))
 			return
 		}
 	}
@@ -1908,6 +2055,9 @@ type valuationAnchors struct {
 	stInvestmentsPctOfCash      *float64
 	pureCashNetDebt             *float64
 	marketCap                   *float64
+	enterpriseValue             *float64
+	currentPrice                *float64
+	forwardPE                   *float64
 	ttmStockIssuance            *float64
 	ttmCommonIssuance           *float64
 	ttmPreferredIssuance        *float64
@@ -2004,6 +2154,8 @@ func parseValuationAnchors(output string) valuationAnchors {
 		STInvestmentsPctOfCash      *float64            `json:"st_investments_pct_of_cash"`
 		PureCashNetDebt             *float64            `json:"pure_cash_net_debt"`
 		MarketCap                   *float64            `json:"market_cap"`
+		EnterpriseValue             *float64            `json:"enterprise_value"`
+		CurrentPrice                *float64            `json:"current_price"`
 		TTMStockIssuance            *float64            `json:"ttm_stock_issuance"`
 		TTMCommonIssuance           *float64            `json:"ttm_common_issuance"`
 		TTMPreferredIssuance        *float64            `json:"ttm_preferred_issuance"`
@@ -2087,6 +2239,7 @@ func parseValuationAnchors(output string) valuationAnchors {
 		} `json:"dcf"`
 		PeerMultiples *struct {
 			Target *struct {
+				ForwardPE           *float64 `json:"forward_pe"`
 				PriceToSales        *float64 `json:"price_to_sales"`
 				PriceToBook         *float64 `json:"price_to_book"`
 				PriceToTangibleBook *float64 `json:"price_to_tangible_book"`
@@ -2137,6 +2290,8 @@ func parseValuationAnchors(output string) valuationAnchors {
 		stInvestmentsPctOfCash:      raw.STInvestmentsPctOfCash,
 		pureCashNetDebt:             raw.PureCashNetDebt,
 		marketCap:                   raw.MarketCap,
+		enterpriseValue:             raw.EnterpriseValue,
+		currentPrice:                raw.CurrentPrice,
 		ttmStockIssuance:            raw.TTMStockIssuance,
 		ttmCommonIssuance:           raw.TTMCommonIssuance,
 		ttmPreferredIssuance:        raw.TTMPreferredIssuance,
@@ -2222,6 +2377,7 @@ func parseValuationAnchors(output string) valuationAnchors {
 	if raw.PeerMultiples != nil {
 		va.peerSource = raw.PeerMultiples.PeerSource
 		if raw.PeerMultiples.Target != nil {
+			va.forwardPE = raw.PeerMultiples.Target.ForwardPE
 			if va.priceToSales == nil {
 				va.priceToSales = raw.PeerMultiples.Target.PriceToSales
 			}

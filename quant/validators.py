@@ -61,7 +61,8 @@ def validate_bundle(bundle: dict[str, Any]) -> list[str]:
             and float(mcap) > 0.0
             and nd is not None
         ):
-            expected_ev = float(mcap) + float(nd)
+            preferred = float(val.get("preferred_stock_bs") or 0.0)
+            expected_ev = float(mcap) + float(nd) + preferred
             if expected_ev > 0.0 and abs(float(ev) - expected_ev) / expected_ev > 0.10:
                 warnings.append(
                     f"valuation.ev_mismatch: enterprise_value ({float(ev):.0f}) diverges >10% from market_cap + net_debt ({expected_ev:.0f})"

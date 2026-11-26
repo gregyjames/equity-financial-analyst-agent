@@ -7,9 +7,16 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+from scipy.stats import kurtosis as _kurtosis, skew as _skew
 
-from data import bars_to_dataframe, fetch_yf_ohlcv, fetch_yf_risk_free_rate_pct, round_opt
-from models import classify_vol_regime, fit_garch, fit_hmm_regime
+from data import (
+    bars_to_dataframe,
+    fetch_yf_ohlcv,
+    fetch_yf_risk_free_rate_pct,
+    round_opt,
+    sanitize_returns_for_fhs,
+)
+from models import classify_vol_regime, fit_garch_fhs, fit_hmm_regime
 from technicals import compute_technicals
 from volume_profile import compute_volume_profile
 
@@ -130,9 +137,23 @@ def compute_volatility_quant(req: dict[str, Any]) -> dict[str, Any]:
     avg_vol_60 = float(np.mean(volume[-60:])) if n >= 60 else None
     vol_ratio = (avg_vol_20 / avg_vol_60) if (avg_vol_20 is not None and avg_vol_60 and avg_vol_60 > 0) else None
 
-    var_95_daily = float(np.percentile(simple_rets, 5.0) * 100.0)
-    tail = simple_rets[simple_rets * 100.0 <= var_95_daily]
-    cvar_95_daily = float(np.mean(tail) * 100.0) if len(tail) > 0 else var_95_daily
+    var_95_hs = float(np.percentile(simple_rets, 5.0) * 100.0)
+    tail_95_hs = simple_rets[simple_rets * 100.0 <= var_95_hs]
+    cvar_95_hs = float(np.mean(tail_95_hs) * 100.0) if len(tail_95_hs) > 0 else var_95_hs
+
+    var_99_hs = float(np.percentile(simple_rets, 1.0) * 100.0)
+    tail_99_hs = simple_rets[simple_rets * 100.0 <= var_99_hs]
+    cvar_99_hs = float(np.mean(tail_99_hs) * 100.0) if len(tail_99_hs) > 0 else var_99_hs
+
+    ret_skew: float | None = None
+    ret_kurt: float | None = None
+    if len(simple_rets) >= 20 and float(np.std(simple_rets)) > 1e-12:
+        sk = float(_skew(simple_rets, bias=False))
+        ku = float(_kurtosis(simple_rets, fisher=True, bias=False))
+        if math.isfinite(sk):
+            ret_skew = sk
+        if math.isfinite(ku):
+            ret_kurt = ku
 
     raw_rf = req.get("risk_free_rate_pct")
     if raw_rf is not None:
@@ -170,8 +191,28 @@ def compute_volatility_quant(req: dict[str, Any]) -> dict[str, Any]:
         if math.isfinite(bc) and bc > 0.0:
             bench_close = bc
             bench_ticker = "SPY"
-    garch_vol, garch_5d, garch_nu = fit_garch(simple_rets)
+    clean_rets_fhs, hygiene = sanitize_returns_for_fhs(close, volume)
+    garch_res = fit_garch_fhs(clean_rets_fhs)
+    garch_vol = garch_res.get("garch_vol")
+    garch_5d = garch_res.get("garch_5d")
+    garch_nu = garch_res.get("garch_nu")
     hmm_regime, hmm_probs = fit_hmm_regime(simple_rets)
+
+    if garch_res.get("var_95_fhs_pct") is not None and garch_res.get("cvar_95_fhs_pct") is not None:
+        if garch_res.get("garch_model_type") == "ewma_vt_fallback":
+            tail_risk_method = "ewma_fhs_fallback"
+        else:
+            tail_risk_method = "garch_t_fhs"
+        var_95_primary = garch_res["var_95_fhs_pct"]
+        cvar_95_primary = garch_res["cvar_95_fhs_pct"]
+        var_99_primary = garch_res.get("var_99_fhs_pct", round_opt(var_99_hs, 2))
+        cvar_99_primary = garch_res.get("cvar_99_fhs_pct", round_opt(cvar_99_hs, 2))
+    else:
+        tail_risk_method = "historical_simulation_fallback"
+        var_95_primary = round_opt(var_95_hs, 2)
+        cvar_95_primary = round_opt(cvar_95_hs, 2)
+        var_99_primary = round_opt(var_99_hs, 2)
+        cvar_99_primary = round_opt(cvar_99_hs, 2)
 
     regime_vol = garch_vol if garch_vol is not None else (vol_20 if vol_20 is not None else (vol_full or 0.0))
     volatility_regime = classify_vol_regime(regime_vol)
@@ -187,6 +228,8 @@ def compute_volatility_quant(req: dict[str, Any]) -> dict[str, Any]:
         "annualized_vol_20d_pct": round_opt(vol_20, 2),
         "annualized_vol_60d_pct": round_opt(vol_60, 2),
         "annualized_vol_full_pct": round_opt(vol_full, 2),
+        "garch_model_type": garch_res.get("garch_model_type"),
+        "garch_gamma": garch_res.get("garch_gamma"),
         "garch_vol_annualized_pct": garch_vol,
         "garch_forecast_5d_pct": garch_5d,
         "garch_nu": garch_nu,
@@ -208,8 +251,31 @@ def compute_volatility_quant(req: dict[str, Any]) -> dict[str, Any]:
         "volume_ratio_20_to_60": round_opt(vol_ratio, 2),
         "best_day_pct": round_opt(float(np.max(simple_rets)) * 100.0, 2),
         "worst_day_pct": round_opt(float(np.min(simple_rets)) * 100.0, 2),
-        "var_95_daily_pct": round_opt(var_95_daily, 2),
-        "cvar_95_daily_pct": round_opt(cvar_95_daily, 2),
+        "tail_risk_method": tail_risk_method,
+        "var_95_daily_pct": var_95_primary,
+        "cvar_95_daily_pct": cvar_95_primary,
+        "var_99_daily_pct": var_99_primary,
+        "cvar_99_daily_pct": cvar_99_primary,
+        "var_95_5d_fhs_pct": garch_res.get("var_95_5d_fhs_pct"),
+        "cvar_95_5d_fhs_pct": garch_res.get("cvar_95_5d_fhs_pct"),
+        "var_99_evt_pct": garch_res.get("var_99_evt_pct"),
+        "cvar_99_evt_pct": garch_res.get("cvar_99_evt_pct"),
+        "fhs_lb_z_pvalue": garch_res.get("fhs_lb_z_pvalue"),
+        "fhs_lb_z2_pvalue": garch_res.get("fhs_lb_z2_pvalue"),
+        "fhs_diagnostics_ok": garch_res.get("fhs_diagnostics_ok"),
+        "fhs_resid_count": garch_res.get("fhs_resid_count"),
+        "fhs_99_tail_obs": garch_res.get("fhs_99_tail_obs"),
+        "fhs_thin_99_tail": garch_res.get("fhs_thin_99_tail"),
+        "fhs_bad_ticks_removed": hygiene["fhs_bad_ticks_removed"],
+        "fhs_stale_bars_removed": hygiene["fhs_stale_bars_removed"],
+        "var_95_hs_pct": round_opt(var_95_hs, 2),
+        "cvar_95_hs_pct": round_opt(cvar_95_hs, 2),
+        "var_95_student_t_pct": garch_res.get("var_95_student_t_pct"),
+        "cvar_95_student_t_pct": garch_res.get("cvar_95_student_t_pct"),
+        "var_95_normal_pct": garch_res.get("var_95_normal_pct"),
+        "cvar_95_normal_pct": garch_res.get("cvar_95_normal_pct"),
+        "return_skewness": round_opt(ret_skew, 2),
+        "return_excess_kurtosis": round_opt(ret_kurt, 2),
         "sharpe_ratio": round_opt(sharpe, 2),
         "sortino_ratio": round_opt(sortino, 2),
         "calmar_ratio": round_opt(calmar, 2),

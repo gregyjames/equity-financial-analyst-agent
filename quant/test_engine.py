@@ -2296,6 +2296,114 @@ def test_gex_profile_and_volume_confluence():
     assert conf_neg["regime_confluence"] == "Double Air-Pocket (Negative Gamma + Thin Volume Support)"
 
 
+def test_compute_valuation_overrides_stale_yfinance_ev(monkeypatch):
+    import pandas as pd
+    import valuation
+
+    class _FakeTicker:
+        info = {
+            "sector": "Communication Services",
+            "industry": "Internet Content & Information",
+            "currentPrice": 273.10,
+            "marketCap": 3_360_000_000_000.0,
+            "enterpriseValue": 3_330_000_000_000.0,  # Stale yfinance EV (~2.1% off reconciled $3.263T)
+            "totalDebt": 150_330_000_000.0,
+            "totalCash": 265_100_000_000.0,  # net_cash = 114.77B -> info_net_debt = -114.77B
+            "sharesOutstanding": 12_300_000_000.0,
+            "beta": 1.15,
+            "revenueGrowth": 0.15,
+            "grossMargins": 0.6086,
+            "operatingMargins": 0.3332,
+        }
+        quarterly_income_stmt = pd.DataFrame(
+            {
+                "2026-09-30": [127.58e9, 77.64e9, 40.58e9, 30.0e9, 46.0e9],
+                "2026-06-30": [120.00e9, 73.00e9, 40.77e9, 29.0e9, 46.0e9],
+                "2026-03-31": [115.00e9, 70.00e9, 39.70e9, 28.0e9, 45.0e9],
+                "2025-12-31": [108.54e9, 66.00e9, 35.93e9, 25.0e9, 43.0e9],
+            },
+            index=["Total Revenue", "Gross Profit", "Operating Income", "Net Income", "EBITDA"],
+        )
+        quarterly_balance_sheet = pd.DataFrame(
+            {
+                "2026-09-30": [141.92e9, 265.10e9, 18.02e9],
+                "2025-12-31": [100.00e9, 200.00e9, 0.0],
+            },
+            index=["Total Debt", "Cash Cash Equivalents And Short Term Investments", "Preferred Stock"],
+        )
+        quarterly_cashflow = pd.DataFrame(
+            {
+                "2026-09-30": [42.29e9, -51.36e9],
+                "2026-06-30": [39.07e9, -44.92e9],
+                "2026-03-31": [45.79e9, -35.67e9],
+                "2025-12-31": [52.41e9, -27.86e9],
+            },
+            index=["Operating Cash Flow", "Capital Expenditure"],
+        )
+
+    monkeypatch.setattr(valuation, "get_yf_ticker", lambda sym: _FakeTicker())
+    res = valuation.compute_valuation("GOOGL_EV_TEST", peers=[], risk_free_rate_pct=4.85)
+    expected_ev = 3_360_000_000_000.0 + (150_330_000_000.0 - 265_100_000_000.0) + 18_020_000_000.0
+    assert res["enterprise_value"] == round(expected_ev)
+    expected_ev_ebitda = expected_ev / 180.0e9
+    assert abs(res["gaap_ttm_ev_ebitda"] - expected_ev_ebitda) < 0.05
+
+
+def test_fhs_captures_volatility_spike_and_fat_tails():
+    from datetime import date, timedelta
+    rng = np.random.default_rng(7)
+    # 180 calm days (~1% daily vol) followed by 20 stressed days (~4% daily vol + fat-tail shock)
+    calm_rets = rng.normal(0.0004, 0.010, size=180)
+    stress_rets = rng.normal(-0.004, 0.042, size=20)
+    stress_rets[-1] = -0.075
+    rets = np.concatenate([calm_rets, stress_rets])
+
+    prices = [100.0]
+    for r in rets:
+        prices.append(prices[-1] * (1.0 + float(r)))
+
+    start = date(2026, 1, 2)
+    bars = []
+    for idx, close_p in enumerate(prices):
+        d = (start + timedelta(days=idx)).isoformat()
+        bars.append({
+            "date": d,
+            "open": round(close_p * 0.998, 4),
+            "high": round(close_p * 1.012, 4),
+            "low": round(close_p * 0.988, 4),
+            "close": round(close_p, 4),
+            "volume": 2_000_000,
+        })
+
+    res = compute_volatility_quant({
+        "action": "volatility_quant",
+        "ticker": "FHS_TEST",
+        "bars": bars,
+        "risk_free_rate_pct": 4.0,
+    })
+    assert res["tail_risk_method"] == "garch_t_fhs"
+    # FHS adapts to the recent volatility spike, whereas unconditional HS is anchored to the calm 180 days.
+    assert res["var_95_daily_pct"] < res["var_95_hs_pct"]
+    assert res["cvar_95_daily_pct"] <= res["var_95_daily_pct"]
+    assert res["var_99_daily_pct"] <= res["var_95_daily_pct"]
+    assert res["cvar_99_daily_pct"] <= res["var_99_daily_pct"]
+    assert res["var_95_student_t_pct"] < 0
+    assert res["cvar_95_student_t_pct"] <= res["var_95_student_t_pct"]
+    assert res["var_95_normal_pct"] < 0
+    assert "return_skewness" in res and "return_excess_kurtosis" in res
+
+    # Short series (<60 bars) falls back cleanly to historical_simulation_fallback.
+    short_res = compute_volatility_quant({
+        "action": "volatility_quant",
+        "ticker": "SHORT_TEST",
+        "bars": bars[:40],
+        "risk_free_rate_pct": 4.0,
+    })
+    assert short_res["tail_risk_method"] == "historical_simulation_fallback"
+    assert short_res["var_95_daily_pct"] == short_res["var_95_hs_pct"]
+    assert short_res["cvar_95_daily_pct"] <= short_res["var_95_daily_pct"]
+
+
 def test_serve_ndjson_persistent_worker_and_error_recovery():
     bars, _ = _make_synthetic_bars(60)
     proc = subprocess.Popen(
@@ -2337,3 +2445,172 @@ def test_serve_ndjson_persistent_worker_and_error_recovery():
         if proc.poll() is None:
             proc.kill()
             proc.wait(timeout=5)
+
+
+def test_fhs_gjr_leverage_diagnostics_evt_and_5d_recursion():
+    from models import fit_garch, fit_garch_fhs
+
+    # Simulate a 350-day Student-t GJR-GARCH(1,1,1) series with clear leverage effect (gamma > 0)
+    rng = np.random.default_rng(123)
+    n = 350
+    omega, alpha, gamma, beta = 0.08, 0.03, 0.18, 0.80
+    sigma2 = np.empty(n, dtype=np.float64)
+    rets_pct = np.empty(n, dtype=np.float64)
+    sigma2[0] = omega / (1.0 - alpha - 0.5 * gamma - beta)
+    z = rng.standard_t(df=6, size=n) * np.sqrt((6.0 - 2.0) / 6.0)
+    for t in range(n):
+        if t > 0:
+            eps_prev = rets_pct[t - 1]
+            sigma2[t] = omega + (alpha + gamma * (1.0 if eps_prev < 0.0 else 0.0)) * (eps_prev ** 2) + beta * sigma2[t - 1]
+        rets_pct[t] = 0.03 + np.sqrt(sigma2[t]) * z[t]
+    # Add a sharp negative shock on the final day so conditional vol spikes well above unconditional vol
+    rets_pct[-1] = -6.5
+    simple_rets = rets_pct / 100.0
+
+    # Backward-compatible 3-tuple fit_garch still works
+    gv, g5, gnu = fit_garch(simple_rets)
+    assert gv is not None and gv > 0
+    assert g5 is not None and g5 > 0
+    assert gnu is not None and gnu > 2.0
+
+    res = fit_garch_fhs(simple_rets)
+    assert res["garch_model_type"] == "gjr_garch_111"
+    assert res["garch_gamma"] is not None and res["garch_gamma"] > 0.0
+
+    # Ljung-Box diagnostics present and finite
+    assert 0.0 <= res["fhs_lb_z_pvalue"] <= 1.0
+    assert 0.0 <= res["fhs_lb_z2_pvalue"] <= 1.0
+    assert isinstance(res["fhs_diagnostics_ok"], bool)
+
+    # 5-day path-dependent FHS VaR/CVaR present and diverges from naive sqrt(5) scaling after a vol spike
+    assert res["var_95_5d_fhs_pct"] < res["var_95_fhs_pct"] < 0.0
+    assert res["cvar_95_5d_fhs_pct"] <= res["var_95_5d_fhs_pct"]
+    naive_5d_var = res["var_95_fhs_pct"] * np.sqrt(5.0)
+    assert res["var_95_5d_fhs_pct"] > naive_5d_var
+    assert abs(res["var_95_5d_fhs_pct"] - naive_5d_var) > 0.15
+
+    # 99% tail metadata + POT/GPD EVT 99% VaR/CVaR
+    assert res["fhs_resid_count"] == n
+    assert res["fhs_99_tail_obs"] >= 1
+    assert isinstance(res["fhs_thin_99_tail"], bool)
+    assert res["var_99_evt_pct"] is not None and res["var_99_evt_pct"] < res["var_95_fhs_pct"]
+    assert res["cvar_99_evt_pct"] is not None and res["cvar_99_evt_pct"] <= res["var_99_evt_pct"]
+
+    # Strongly autocorrelated series should fail Ljung-Box residual diagnostics
+    ar_rets = np.zeros(200, dtype=np.float64)
+    eps = rng.normal(0.0, 0.01, size=200)
+    for t in range(1, 200):
+        ar_rets[t] = 0.75 * ar_rets[t - 1] + eps[t]
+    ar_res = fit_garch_fhs(ar_rets)
+    assert ar_res["fhs_lb_z_pvalue"] < 0.05
+    assert ar_res["fhs_diagnostics_ok"] is False
+
+
+def test_fhs_ewma_vt_fallback_on_nonconvergent_garch(monkeypatch):
+    import models
+    from datetime import date, timedelta
+
+    bars, _ = _make_synthetic_bars(150)
+
+    class _NonConvergentFit:
+        convergence_flag = 4
+        params = {"omega": 0.1, "alpha[1]": 0.5, "gamma[1]": 0.2, "beta[1]": 0.6}
+
+    class _FakeArchModel:
+        def fit(self, *args, **kwargs):
+            return _NonConvergentFit()
+
+    monkeypatch.setattr(models, "arch_model", lambda *args, **kwargs: _FakeArchModel())
+
+    res = compute_volatility_quant({
+        "action": "volatility_quant",
+        "ticker": "EWMA_FB",
+        "bars": bars,
+        "risk_free_rate_pct": 4.0,
+    })
+    assert res["garch_model_type"] == "ewma_vt_fallback"
+    assert res["tail_risk_method"] == "ewma_fhs_fallback"
+    assert "garch_nu" not in res
+    assert "garch_gamma" not in res
+    assert res["garch_vol_annualized_pct"] > 0.0
+    assert res["var_95_daily_pct"] < 0.0
+    assert res["cvar_95_daily_pct"] <= res["var_95_daily_pct"]
+    assert res["var_95_5d_fhs_pct"] < res["var_95_daily_pct"]
+    assert res["cvar_95_5d_fhs_pct"] <= res["var_95_5d_fhs_pct"]
+
+
+def test_sanitize_returns_for_fhs_bad_ticks_and_stale_bars():
+    from data import sanitize_returns_for_fhs
+
+    # Normal series + 2 stale zero-vol flat bars + 1 unadjusted split (+200%) + 1 bad-tick 1-day reversal (+80%, -44.4%)
+    closes = [100.0, 101.0, 101.0, 101.0, 102.0, 306.0, 308.0, 554.4, 308.0, 310.0]
+    vols = [1000.0, 1000.0, 0.0, 0.0, 1000.0, 1000.0, 1000.0, 1000.0, 1000.0, 1000.0]
+
+    clean, meta = sanitize_returns_for_fhs(np.array(closes), np.array(vols))
+    assert meta["fhs_stale_bars_removed"] == 2
+    # +200% split (1 bar) + 1-day reversal pair (+80% and -44.4% -> 2 bars) = 3 bad ticks removed
+    assert meta["fhs_bad_ticks_removed"] == 3
+    assert len(clean) == (len(closes) - 1) - 2 - 3
+    assert np.all(np.abs(clean) < 0.10)
+
+    # Also verify compute_volatility_quant surfaces hygiene counters
+    bars, _ = _make_synthetic_bars(100)
+    # Inject a stale zero-volume flat bar at index 30 and a bad-tick reversal spike at index 60
+    bars[30]["close"] = bars[29]["close"]
+    bars[30]["volume"] = 0.0
+    bars[60]["close"] = bars[59]["close"] * 1.85
+    vol_res = compute_volatility_quant({"action": "volatility_quant", "ticker": "HYG_TEST", "bars": bars})
+    assert vol_res["fhs_stale_bars_removed"] == 1
+    assert vol_res["fhs_bad_ticks_removed"] == 2
+
+
+def test_christoffersen_mcneil_frey_and_oos_fhs_backtest():
+    from models import backtest_fhs_oos, christoffersen_backtest, mcneil_frey_es_test
+
+    # 1. Christoffersen: well-spaced 5% hits pass UC, IND, CC
+    hits_ok = np.zeros(200, dtype=np.int64)
+    hits_ok[10::20] = 1  # exactly 10 hits (5.0%), evenly spaced -> no clustering
+    cc_ok = christoffersen_backtest(hits_ok, alpha=0.05)
+    assert cc_ok["n_obs"] == 200 and cc_ok["n_exceedances"] == 10
+    assert cc_ok["kupiec_uc_pvalue"] > 0.90
+    assert cc_ok["christoffersen_ind_pvalue"] > 0.30
+    assert cc_ok["christoffersen_cc_pvalue"] > 0.50
+
+    # Clustered 5% hits (10 consecutive hits in 200 days) pass UC but FAIL Markov independence & CC
+    hits_clustered = np.zeros(200, dtype=np.int64)
+    hits_clustered[50:60] = 1
+    cc_bad = christoffersen_backtest(hits_clustered, alpha=0.05)
+    assert cc_bad["kupiec_uc_pvalue"] > 0.90
+    assert cc_bad["christoffersen_ind_pvalue"] < 0.001
+    assert cc_bad["christoffersen_cc_pvalue"] < 0.001
+
+    # 2. McNeil-Frey ES test: unbiased ES passes; underestimated ES fails one-sided test
+    rng = np.random.default_rng(99)
+    n = 400
+    sig = np.full(n, 2.0)
+    var_s = np.full(n, -3.0)
+    r_series = np.clip(rng.normal(0.0, 1.0, size=n), -2.5, 2.5)
+    # Inject 25 VaR breaches centered around -4.5
+    breach_idx = np.arange(10, 260, 10)
+    r_series[breach_idx] = -4.5 + rng.normal(0.0, 0.3, size=len(breach_idx))
+
+    mf_ok = mcneil_frey_es_test(r_series, var_s, np.full(n, -4.5), sig)
+    assert mf_ok["n_exceedances"] == len(breach_idx)
+    assert mf_ok["pvalue_two_sided"] > 0.10
+
+    mf_under = mcneil_frey_es_test(r_series, var_s, np.full(n, -3.2), sig)
+    assert mf_under["n_exceedances"] == len(breach_idx)
+    assert mf_under["mean_std_exceedance"] < -0.4
+    assert mf_under["t_stat"] < -3.0
+    assert mf_under["pvalue_underest"] < 0.001
+
+    # 3. Expanding OOS FHS backtest (no look-ahead)
+    bars, _ = _make_synthetic_bars(240)
+    close = bars_to_dataframe(bars)["Close"].to_numpy(dtype=np.float64)
+    rets = (close[1:] - close[:-1]) / close[:-1]
+    bt = backtest_fhs_oos(rets, alpha=0.05, min_window=120, refit_every=25)
+    assert bt["n_oos"] == len(rets) - 120
+    assert bt["christoffersen"]["n_obs"] == bt["n_oos"]
+    assert "kupiec_uc_pvalue" in bt["christoffersen"]
+    assert "christoffersen_cc_pvalue" in bt["christoffersen"]
+    assert "n_exceedances" in bt["mcneil_frey"]

@@ -104,6 +104,7 @@ type BalanceSheetSummary struct {
 	TotalCashB            float64 `json:"total_cash_b"`
 	TotalDebtB            float64 `json:"total_debt_b"`
 	LeaseAdjustmentB      float64 `json:"lease_adjustment_b"`
+	PreferredEquityB      float64 `json:"preferred_equity_b"`
 	NetCashB              float64 `json:"net_cash_b"`
 	NetDebtB              float64 `json:"net_debt_b"`
 	PureCashNetDebtB      float64 `json:"pure_cash_net_debt_b"`
@@ -237,14 +238,19 @@ type VolatilityAndOptions struct {
 	Vol20DPct         float64            `json:"vol_20d_pct"`
 	Vol60DPct         float64            `json:"vol_60d_pct"`
 	Vol1YPct          float64            `json:"vol_1y_pct"`
-	GARCHVolPct       float64            `json:"garch_vol_pct"`
-	VolRegime         string             `json:"vol_regime"`
-	HMMState          string             `json:"hmm_state"`
-	MaxDrawdownPct    float64            `json:"max_drawdown_pct"`
-	ATR14             float64            `json:"atr_14"`
-	ATR14Pct          float64            `json:"atr_14_pct"`
-	VaR95Pct          float64            `json:"var_95_pct"`
-	CVaR95Pct         float64            `json:"cvar_95_pct"`
+	GARCHVolPct        float64            `json:"garch_vol_pct"`
+	GARCHModelType     string             `json:"garch_model_type,omitempty"`
+	VolRegime          string             `json:"vol_regime"`
+	HMMState           string             `json:"hmm_state"`
+	MaxDrawdownPct     float64            `json:"max_drawdown_pct"`
+	ATR14              float64            `json:"atr_14"`
+	ATR14Pct           float64            `json:"atr_14_pct"`
+	VaR95Pct           float64            `json:"var_95_pct"`
+	CVaR95Pct          float64            `json:"cvar_95_pct"`
+	VaR95_5DPct        float64            `json:"var_95_5d_pct,omitempty"`
+	CVaR95_5DPct       float64            `json:"cvar_95_5d_pct,omitempty"`
+	TailRiskMethod     string             `json:"tail_risk_method,omitempty"`
+	FHSDiagnosticsNote string             `json:"fhs_diagnostics_note,omitempty"`
 	Sharpe            float64            `json:"sharpe"`
 	Sortino           float64            `json:"sortino"`
 	Calmar            float64            `json:"calmar"`
@@ -355,9 +361,24 @@ var proseLeakBlocklist = []string{
 	"Evidence Ledger",
 	"context deadline exceeded",
 	"Net Cash of -$",
+	"garch_t_fhs",
+	"historical_simulation_fallback",
+	"gjr_garch_111",
+	"garch_11",
+	"ewma_vt_fallback",
+	"ewma_fhs_fallback",
 }
 
-var reProseMarketCapTrillion = regexp.MustCompile(`(?i)\$([0-9]+(?:\.[0-9]+)?)\s*(?:trillion|t\b)`)
+var (
+	reProseMarketCapTrillion = regexp.MustCompile(`(?i)\$([0-9]+(?:\.[0-9]+)?)\s*(?:trillion|t\b)`)
+	reDoubleNegCollar        = regexp.MustCompile(`(?i)(?:-\$|\$-)[0-9]+(?:\.[0-9]+)?\s*(?:[a-z-]+\s+){0,2}net\s+(?:credit|debit)`)
+	reHMMProbPct             = regexp.MustCompile(`([0-9]+(?:\.[0-9]+)?)%`)
+	reTargetPriceNum         = regexp.MustCompile(`\$([0-9]+(?:,[0-9]{3})*(?:\.[0-9]+)?)`)
+	reScenarioPE1            = regexp.MustCompile(`(?i)([0-9]+(?:\.[0-9]+)?)x(?:\s*[-–—]\s*([0-9]+(?:\.[0-9]+)?)x)?\s*(?:forward|fwd)\s*p/?e`)
+	reScenarioPE2            = regexp.MustCompile(`(?i)(?:forward|fwd)\s*p/?e\s*(?:of\s*)?([0-9]+(?:\.[0-9]+)?)x(?:\s*[-–—]\s*([0-9]+(?:\.[0-9]+)?)x)?`)
+	reExplicitBasisEPS1      = regexp.MustCompile(`(?i)eps\s*(?:of|base|@|=|:)?\s*\$([0-9]+(?:\.[0-9]+)?)`)
+	reExplicitBasisEPS2      = regexp.MustCompile(`(?i)\$([0-9]+(?:\.[0-9]+)?)\s*(?:fy[0-9]{2,4}e?\s*)?(?:forward\s*|fwd\s*)?eps`)
+)
 
 // ValidateAndNormalizeReport deterministically populates computed fields and enforces
 // institutional arithmetic, options, DCF, ATM, and hygiene invariants.
@@ -409,6 +430,35 @@ func ValidateAndNormalizeReport(r *EquityReport, ledger EvidenceLedger) []string
 	} else if bs.NetDebtB > 0 {
 		bs.NetCashB = -bs.NetDebtB
 	}
+	for i := range r.FinancialPerformance.QuarterlyRows {
+		q := &r.FinancialPerformance.QuarterlyRows[i]
+		if q.RevenueB > 0 && q.OperatingIncomeB != 0 && q.OperatingMarginPct == 0 {
+			q.OperatingMarginPct = math.Round((q.OperatingIncomeB/q.RevenueB)*10000) / 100
+		}
+		if q.OCFB != 0 && q.CapexB != 0 && q.FCFB == 0 {
+			q.FCFB = math.Round((q.OCFB-q.CapexB)*100) / 100
+		}
+	}
+	if ledger.HMMRegime != "" && ledger.HMMRegimeProbPct != nil {
+		vo := &r.VolatilityAndOptions
+		needNormalize := strings.TrimSpace(vo.HMMState) == "" || !strings.Contains(vo.HMMState, "%")
+		if !needNormalize {
+			if m := reHMMProbPct.FindStringSubmatch(vo.HMMState); len(m) == 2 {
+				if parsed, err := strconv.ParseFloat(m[1], 64); err == nil {
+					if math.Abs(parsed-*ledger.HMMRegimeProbPct) > 1.0 {
+						needNormalize = true
+					}
+				} else {
+					needNormalize = true
+				}
+			} else {
+				needNormalize = true
+			}
+		}
+		if needNormalize {
+			vo.HMMState = fmt.Sprintf("%s (%.2f%% probability)", titleCaseASCII(ledger.HMMRegime), *ledger.HMMRegimeProbPct)
+		}
+	}
 
 	var errs []string
 
@@ -443,6 +493,47 @@ func ValidateAndNormalizeReport(r *EquityReport, ledger EvidenceLedger) []string
 		}
 		if math.Abs(sum-comm.HeadlineTotalB) > 1.0 && strings.TrimSpace(comm.OverlapExplanation) == "" {
 			errs = append(errs, fmt.Sprintf("commitments components sum ($%.2fB) != headline_total_b ($%.2fB) without overlap_explanation", sum, comm.HeadlineTotalB))
+		}
+	}
+
+	// 2b. QuarterlyRows completeness check (reject sparse 4Q tables).
+	if len(r.FinancialPerformance.QuarterlyRows) >= 2 {
+		zeroRevCount, zeroGMCount, zeroNICount, zeroEPSCount := 0, 0, 0, 0
+		for _, q := range r.FinancialPerformance.QuarterlyRows {
+			if q.RevenueB == 0 {
+				zeroRevCount++
+			}
+			if q.GrossMarginPct == 0 {
+				zeroGMCount++
+			}
+			if q.NetIncomeB == 0 {
+				zeroNICount++
+			}
+			if q.DilutedEPS == 0 {
+				zeroEPSCount++
+			}
+		}
+		if zeroRevCount >= 1 {
+			errs = append(errs, fmt.Sprintf("quarterly_rows has %d rows with revenue_b=0; populate all 4 quarters from 4q_table", zeroRevCount))
+		}
+		if !r.ValuationAndPeers.IsFinancialSector && zeroGMCount >= 2 {
+			errs = append(errs, fmt.Sprintf("quarterly_rows has %d rows with gross_margin_pct=0; populate all 4 quarters from 4q_table", zeroGMCount))
+		}
+		if zeroNICount >= 2 {
+			errs = append(errs, fmt.Sprintf("quarterly_rows has %d rows with net_income_b=0; populate all 4 quarters from 4q_table", zeroNICount))
+		}
+		if zeroEPSCount >= 2 {
+			errs = append(errs, fmt.Sprintf("quarterly_rows has %d rows with diluted_eps=0; populate all 4 quarters from 4q_table", zeroEPSCount))
+		}
+	}
+
+	// 2c. Non-financial EV reconciliation check (MktCap + NetDebt + Preferred within 1.5% of EV).
+	if !r.ValuationAndPeers.IsFinancialSector && r.Header.EnterpriseValueUSD > 0 && r.Header.MarketCapUSD > 0 &&
+		(bs.TotalDebtB != 0 || bs.TotalCashB != 0) {
+		reconciledEV := r.Header.MarketCapUSD + bs.NetDebtB*1e9 + bs.PreferredEquityB*1e9
+		if reconciledEV > 0 && math.Abs(r.Header.EnterpriseValueUSD-reconciledEV)/reconciledEV > 0.015 {
+			errs = append(errs, fmt.Sprintf("header.enterprise_value_usd ($%.2fT) diverges >1.5%% from market_cap + net_debt + preferred ($%.2fT)",
+				r.Header.EnterpriseValueUSD/1e12, reconciledEV/1e12))
 		}
 	}
 
@@ -500,10 +591,15 @@ func ValidateAndNormalizeReport(r *EquityReport, ledger EvidenceLedger) []string
 	// 7. Prose leak blocklist across all narrative strings.
 	allText := strings.Join([]string{
 		strings.Join(r.ExecutiveSummary.ThesisBullets, "\n"),
+		r.FinancialPerformance.TTMSummary.NonOpSwingsNote,
+		r.FinancialPerformance.BalanceSheet.LiquidityNote,
 		r.FinancialPerformance.Narrative,
 		r.FinancialPerformance.CapitalAllocation.CapitalStructureNarrative,
+		r.ValuationAndPeers.DCF.AssumptionsNote,
 		r.ValuationAndPeers.Narrative,
 		r.SegmentAndMoat.GuidanceSummary,
+		r.VolatilityAndOptions.StrategySummary,
+		r.VolatilityAndOptions.FHSDiagnosticsNote,
 		r.VolatilityAndOptions.PlaybookNarrative,
 		r.ActionPlan.BaseScenario.Drivers,
 		r.ActionPlan.BullScenario.Drivers,
@@ -514,6 +610,23 @@ func ValidateAndNormalizeReport(r *EquityReport, ledger EvidenceLedger) []string
 			errs = append(errs, fmt.Sprintf("prose leak detected: banned internal token %q", banned))
 		}
 	}
+	if reDoubleNegCollar.MatchString(allText) {
+		errs = append(errs, "double-negative or inverted-sign collar credit/debit wording detected (use +$X.XX net credit or $X.XX net debit)")
+	}
+	if vo := r.VolatilityAndOptions; ledger.HMMRegimeProbPct == nil {
+		for _, volPct := range []float64{vo.Vol20DPct, vo.Vol60DPct, vo.Vol1YPct, vo.GARCHVolPct} {
+			if volPct > 0 && volPct < 95 && strings.Contains(vo.HMMState, fmt.Sprintf("%.2f%%", volPct)) {
+				errs = append(errs, fmt.Sprintf("hmm_state (%q) repeats volatility %.2f%% instead of actual HMM probability", vo.HMMState, volPct))
+				break
+			}
+		}
+	}
+
+	// 7b. Scenario Forward P/E target math consistency.
+	errs = append(errs, validateScenarioTargetMath(r)...)
+
+	// 7c. Bullet-to-prose redundancy check (Section 2 and Section 4).
+	errs = append(errs, validateBulletProseRedundancy(r)...)
 
 	// 8. Required completeness & Financial Services mode.
 	moat := strings.TrimSpace(r.ExecutiveSummary.MoatRating)
@@ -564,6 +677,54 @@ func formatPlainGammaRegime(raw string) string {
 		}
 		return strings.ReplaceAll(raw, "_", " ")
 	}
+}
+
+func formatGarchModelLabel(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "gjr_garch_111":
+		return "GJR-GARCH(1,1,1)"
+	case "garch_11":
+		return "GARCH(1,1)"
+	case "ewma_vt_fallback":
+		return "EWMA-VT"
+	default:
+		return "GARCH(1,1)"
+	}
+}
+
+func formatTailRiskMethod(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "garch_t_fhs", "fhs":
+		return "GARCH-t FHS"
+	case "ewma_fhs_fallback":
+		return "EWMA-VT FHS"
+	case "historical_simulation_fallback", "historical_simulation", "hs":
+		return "Historical Simulation"
+	case "student_t":
+		return "Student-t GARCH"
+	default:
+		return strings.TrimSpace(raw)
+	}
+}
+
+func formatCollarCost(cost float64, basis string) string {
+	if cost > 0.005 {
+		return fmt.Sprintf("$%.2f %s net debit", cost, basis)
+	}
+	if cost < -0.005 {
+		return fmt.Sprintf("+$%.2f %s net credit", -cost, basis)
+	}
+	return fmt.Sprintf("$0.00 %s zero-cost", basis)
+}
+
+func formatSignedM(v float64) string {
+	if v < 0 {
+		return fmt.Sprintf("-$%.2fM", -v)
+	}
+	if v > 0 {
+		return fmt.Sprintf("+$%.2fM", v)
+	}
+	return "$0.00M"
 }
 
 func fmtOptNum(v float64, suffix string) string {
@@ -658,24 +819,69 @@ func RenderReportMarkdown(r *EquityReport) string {
 		if curr == "" {
 			curr = "USD"
 		}
-		fmt.Fprintf(&b, "### Quarterly Financial Trajectory (%s Billions)\n", curr)
-		b.WriteString("| Period | Revenue | Gross Margin | Operating Income | Op Margin | Net Income | Diluted EPS | OCF | Capex | FCF | Buybacks |\n")
-		b.WriteString("| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |\n")
-		for _, q := range fp.QuarterlyRows {
-			fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %.2f |\n",
-				q.Period,
-				fmtOptNum(q.RevenueB, ""),
-				fmtOptNum(q.GrossMarginPct, "%"),
-				fmtOptNum(q.OperatingIncomeB, ""),
-				fmtOptNum(q.OperatingMarginPct, "%"),
-				fmtOptNum(q.NetIncomeB, ""),
-				fmtOptNum(q.DilutedEPS, ""),
-				fmtOptNum(q.OCFB, ""),
-				fmtOptNum(q.CapexB, ""),
-				fmtOptNum(q.FCFB, ""),
-				q.RepurchasesB)
+		type qCol struct {
+			header   string
+			nonZero  int
+			isBuybk  bool
+			valFn    func(QuarterlyFinancialRow) string
 		}
-		b.WriteString("\n")
+		cols := []qCol{
+			{header: "Revenue", valFn: func(q QuarterlyFinancialRow) string { return fmtOptNum(q.RevenueB, "") }},
+			{header: "Gross Margin", valFn: func(q QuarterlyFinancialRow) string { return fmtOptNum(q.GrossMarginPct, "%") }},
+			{header: "Operating Income", valFn: func(q QuarterlyFinancialRow) string { return fmtOptNum(q.OperatingIncomeB, "") }},
+			{header: "Op Margin", valFn: func(q QuarterlyFinancialRow) string { return fmtOptNum(q.OperatingMarginPct, "%") }},
+			{header: "Net Income", valFn: func(q QuarterlyFinancialRow) string { return fmtOptNum(q.NetIncomeB, "") }},
+			{header: "Diluted EPS", valFn: func(q QuarterlyFinancialRow) string { return fmtOptNum(q.DilutedEPS, "") }},
+			{header: "OCF", valFn: func(q QuarterlyFinancialRow) string { return fmtOptNum(q.OCFB, "") }},
+			{header: "Capex", valFn: func(q QuarterlyFinancialRow) string { return fmtOptNum(q.CapexB, "") }},
+			{header: "FCF", valFn: func(q QuarterlyFinancialRow) string { return fmtOptNum(q.FCFB, "") }},
+			{header: "Buybacks", isBuybk: true, valFn: func(q QuarterlyFinancialRow) string { return fmt.Sprintf("%.2f", q.RepurchasesB) }},
+		}
+		cfActive := false
+		for _, q := range fp.QuarterlyRows {
+			vals := []float64{q.RevenueB, q.GrossMarginPct, q.OperatingIncomeB, q.OperatingMarginPct, q.NetIncomeB, q.DilutedEPS, q.OCFB, q.CapexB, q.FCFB, q.RepurchasesB}
+			for i, v := range vals {
+				if v != 0 {
+					cols[i].nonZero++
+				}
+			}
+			if q.OCFB != 0 || q.CapexB != 0 || q.FCFB != 0 {
+				cfActive = true
+			}
+		}
+		var activeCols []qCol
+		nRows := len(fp.QuarterlyRows)
+		for _, c := range cols {
+			if c.isBuybk {
+				if c.nonZero > 0 || cfActive {
+					activeCols = append(activeCols, c)
+				}
+				continue
+			}
+			if c.nonZero > 0 && c.nonZero*2 >= nRows {
+				activeCols = append(activeCols, c)
+			}
+		}
+		if len(activeCols) > 0 {
+			fmt.Fprintf(&b, "### Quarterly Financial Trajectory (%s Billions)\n", curr)
+			b.WriteString("| Period")
+			for _, c := range activeCols {
+				fmt.Fprintf(&b, " | %s", c.header)
+			}
+			b.WriteString(" |\n| :---")
+			for range activeCols {
+				b.WriteString(" | :---:")
+			}
+			b.WriteString(" |\n")
+			for _, q := range fp.QuarterlyRows {
+				fmt.Fprintf(&b, "| %s", q.Period)
+				for _, c := range activeCols {
+					fmt.Fprintf(&b, " | %s", c.valFn(q))
+				}
+				b.WriteString(" |\n")
+			}
+			b.WriteString("\n")
+		}
 	}
 
 	ttm := fp.TTMSummary
@@ -852,10 +1058,22 @@ func RenderReportMarkdown(r *EquityReport) string {
 
 	// Section 4
 	b.WriteString("## 4. Volatility Profile & Navigation Playbook\n\n")
-	fmt.Fprintf(&b, "* **Realized & Conditional Volatility:** 20D Annualized Volatility **%s** | 60D **%s** | 1Y **%s** | GARCH(1,1) **%s** (%s; HMM State: %s)\n",
-		fmtOptNum(vo.Vol20DPct, "%"), fmtOptNum(vo.Vol60DPct, "%"), fmtOptNum(vo.Vol1YPct, "%"), fmtOptNum(vo.GARCHVolPct, "%"), vo.VolRegime, vo.HMMState)
-	fmt.Fprintf(&b, "* **Drawdown & Tail Risk:** Max Drawdown **%.2f%%** | ATR-14 **$%.2f (%.2f%%)** | 95%% Daily VaR **%.2f%%** | CVaR **%.2f%%**\n",
-		vo.MaxDrawdownPct, vo.ATR14, vo.ATR14Pct, vo.VaR95Pct, vo.CVaR95Pct)
+	fmt.Fprintf(&b, "* **Realized & Conditional Volatility:** 20D Annualized Volatility **%s** | 60D **%s** | 1Y **%s** | %s **%s** (%s; HMM State: %s)\n",
+		fmtOptNum(vo.Vol20DPct, "%"), fmtOptNum(vo.Vol60DPct, "%"), fmtOptNum(vo.Vol1YPct, "%"), formatGarchModelLabel(vo.GARCHModelType), fmtOptNum(vo.GARCHVolPct, "%"), vo.VolRegime, vo.HMMState)
+	tailTag := ""
+	if label := formatTailRiskMethod(vo.TailRiskMethod); label != "" {
+		tailTag = fmt.Sprintf(" (%s)", label)
+	}
+	fiveDayTail := ""
+	if vo.VaR95_5DPct != 0 || vo.CVaR95_5DPct != 0 {
+		fiveDayTail = fmt.Sprintf(" | 5D 95%% VaR **%.2f%%** | 5D CVaR **%.2f%%**", vo.VaR95_5DPct, vo.CVaR95_5DPct)
+	}
+	diagNote := ""
+	if note := strings.TrimSpace(vo.FHSDiagnosticsNote); note != "" {
+		diagNote = fmt.Sprintf(" — %s", note)
+	}
+	fmt.Fprintf(&b, "* **Drawdown & Tail Risk:** Max Drawdown **%.2f%%** | ATR-14 **$%.2f (%.2f%%)** | 95%% Daily VaR **%.2f%%** | CVaR **%.2f%%**%s%s%s\n",
+		vo.MaxDrawdownPct, vo.ATR14, vo.ATR14Pct, vo.VaR95Pct, vo.CVaR95Pct, fiveDayTail, tailTag, diagNote)
 	fmt.Fprintf(&b, "* **Risk-Adjusted Ratios & Technicals:** Sharpe **%.2f** | Sortino **%.2f** | Calmar **%.2f** (3M T-Bill Rate (Sharpe): **%.2f%%**) | 1Y Trailing Beta (vs. SPY): **%.2f** | RSI-14 **%.2f** | %s\n",
 		vo.Sharpe, vo.Sortino, vo.Calmar, vo.Rf3MTBillPct, vo.Beta1YSPY, vo.RSI14, vo.MACDNote)
 	if vo.ShortInterestNote != "" {
@@ -865,12 +1083,14 @@ func RenderReportMarkdown(r *EquityReport) string {
 		vo.ATMIVPct, vo.IVToGARCH, vo.IVRegime, vo.OTMPutCallSkewPP, vo.ImpliedMovePct)
 	fmt.Fprintf(&b, "* **Options Hedge Strategy:** %s", vo.StrategySummary)
 	if c := vo.RecommendedCollar; c != nil {
+		midStr := formatCollarCost(c.MidNetCost, "mid-to-mid")
 		if c.PutAsk <= 0 || c.CallBid <= 0 {
-			fmt.Fprintf(&b, " — **%s $%.2f Put ($%.2f mid) / $%.2f Call ($%.2f mid)** = **$%.2f mid-to-mid net debit**.",
-				c.Expiry, c.PutStrike, c.PutMid, c.CallStrike, c.CallMid, c.MidNetCost)
+			fmt.Fprintf(&b, " — **%s $%.2f Put ($%.2f mid) / $%.2f Call ($%.2f mid)** = **%s**.",
+				c.Expiry, c.PutStrike, c.PutMid, c.CallStrike, c.CallMid, midStr)
 		} else {
-			fmt.Fprintf(&b, " — **%s $%.2f Put ($%.2f mid / $%.2f ask) / $%.2f Call ($%.2f mid / $%.2f bid)** = **$%.2f mid-to-mid net debit ($%.2f natural)**.",
-				c.Expiry, c.PutStrike, c.PutMid, c.PutAsk, c.CallStrike, c.CallMid, c.CallBid, c.MidNetCost, c.NaturalNetCost)
+			natStr := formatCollarCost(c.NaturalNetCost, "natural")
+			fmt.Fprintf(&b, " — **%s $%.2f Put ($%.2f mid / $%.2f ask) / $%.2f Call ($%.2f mid / $%.2f bid)** = **%s (%s)**.",
+				c.Expiry, c.PutStrike, c.PutMid, c.PutAsk, c.CallStrike, c.CallMid, c.CallBid, midStr, natStr)
 		}
 		if c.OCCAdjustmentNote != "" {
 			fmt.Fprintf(&b, " *OCC Adjustment Note:* %s", c.OCCAdjustmentNote)
@@ -893,13 +1113,9 @@ func RenderReportMarkdown(r *EquityReport) string {
 		if g.GammaFlip > 0 {
 			flipStr = fmt.Sprintf("$%.2f", g.GammaFlip)
 		}
-		sign := ""
-		if g.TotalNetGEXM > 0 {
-			sign = "+"
-		}
 		b.WriteString("\n### Dealer GEX & Volume Profile Confluence\n")
-		fmt.Fprintf(&b, "* **Dealer Gamma Exposure:** Net GEX **%s$%.2fM / 1%% move** | Regime: **%s** | Gamma Flip: **%s** | Call Wall: **$%.2f** | Put Wall: **$%.2f**",
-			sign, g.TotalNetGEXM, regimeLabel, flipStr, g.CallWall, g.PutWall)
+		fmt.Fprintf(&b, "* **Dealer Gamma Exposure:** Net GEX **%s / 1%% move** | Regime: **%s** | Gamma Flip: **%s** | Call Wall: **$%.2f** | Put Wall: **$%.2f**",
+			formatSignedM(g.TotalNetGEXM), regimeLabel, flipStr, g.CallWall, g.PutWall)
 		if g.ExpiriesNote != "" {
 			fmt.Fprintf(&b, " (%s)", g.ExpiriesNote)
 		}
@@ -969,6 +1185,238 @@ func RenderReportMarkdown(r *EquityReport) string {
 	}
 	b.WriteString("\n---\n*Disclaimer: This institutional equity research report is for informational purposes only and does not constitute personalized investment advice.*\n")
 	return b.String()
+}
+
+func titleCaseASCII(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return ""
+	}
+	return strings.ToUpper(s[:1]) + strings.ToLower(s[1:])
+}
+
+func parseTargetPriceRange(s string) (float64, float64, bool) {
+	matches := reTargetPriceNum.FindAllStringSubmatch(s, 2)
+	if len(matches) == 0 {
+		return 0, 0, false
+	}
+	parseNum := func(raw string) (float64, bool) {
+		v, err := strconv.ParseFloat(strings.ReplaceAll(raw, ",", ""), 64)
+		return v, err == nil && v > 0
+	}
+	lo, ok := parseNum(matches[0][1])
+	if !ok {
+		return 0, 0, false
+	}
+	hi := lo
+	if len(matches) >= 2 {
+		if v2, ok2 := parseNum(matches[1][1]); ok2 {
+			hi = v2
+		}
+	}
+	if lo > hi {
+		lo, hi = hi, lo
+	}
+	return lo, hi, true
+}
+
+func validateScenarioTargetMath(r *EquityReport) []string {
+	var errs []string
+	impliedEPS := 0.0
+	if r.Header.CurrentPrice > 0 && r.ValuationAndPeers.TargetMultiples.ForwardPE > 0 {
+		impliedEPS = r.Header.CurrentPrice / r.ValuationAndPeers.TargetMultiples.ForwardPE
+	}
+	scenarios := []struct {
+		name string
+		sc   ScenarioCase
+	}{
+		{"Bull Case", r.ActionPlan.BullScenario},
+		{"Base Case", r.ActionPlan.BaseScenario},
+		{"Bear Case", r.ActionPlan.BearScenario},
+	}
+	for _, item := range scenarios {
+		targetLo, targetHi, ok := parseTargetPriceRange(item.sc.TargetRange)
+		if !ok {
+			continue
+		}
+		m := reScenarioPE1.FindStringSubmatch(item.sc.ValuationBasis)
+		if len(m) == 0 {
+			m = reScenarioPE2.FindStringSubmatch(item.sc.ValuationBasis)
+		}
+		if len(m) == 0 {
+			continue
+		}
+		multLo, err1 := strconv.ParseFloat(m[1], 64)
+		if err1 != nil || multLo <= 0 {
+			continue
+		}
+		hasRange := m[2] != ""
+		multHi := multLo
+		if hasRange {
+			if mh, err2 := strconv.ParseFloat(m[2], 64); err2 == nil && mh > 0 {
+				multHi = mh
+			}
+		}
+		if multLo > multHi {
+			multLo, multHi = multHi, multLo
+		}
+
+		epsBase := impliedEPS
+		epsSource := "spot / forward_pe"
+		if em := reExplicitBasisEPS1.FindStringSubmatch(item.sc.ValuationBasis); len(em) == 2 {
+			if ev, err := strconv.ParseFloat(em[1], 64); err == nil && ev > 0 {
+				epsBase = ev
+				epsSource = "explicit valuation_basis EPS"
+			}
+		} else if em := reExplicitBasisEPS2.FindStringSubmatch(item.sc.ValuationBasis); len(em) == 2 {
+			if ev, err := strconv.ParseFloat(em[1], 64); err == nil && ev > 0 {
+				epsBase = ev
+				epsSource = "explicit valuation_basis EPS"
+			}
+		}
+		if epsBase <= 0 {
+			continue
+		}
+
+		if hasRange {
+			impLo := multLo * epsBase
+			impHi := multHi * epsBase
+			if math.Abs(targetLo-impLo)/impLo > 0.03 || math.Abs(targetHi-impHi)/impHi > 0.03 {
+				errs = append(errs, fmt.Sprintf(
+					"%s target_range (%s) drifts >3%% from %.1fx-%.1fx * $%.2f EPS (%s = $%.0f-$%.0f); fix target_range or state explicit forward EPS in valuation_basis",
+					item.name, item.sc.TargetRange, multLo, multHi, epsBase, epsSource, impLo, impHi))
+			}
+		} else {
+			imp := multLo * epsBase
+			if imp < targetLo*0.97 || imp > targetHi*1.03 {
+				errs = append(errs, fmt.Sprintf(
+					"%s target_range (%s) drifts >3%% from %.1fx * $%.2f EPS (%s = $%.0f); fix target_range or state explicit forward EPS in valuation_basis",
+					item.name, item.sc.TargetRange, multLo, epsBase, epsSource, imp))
+			}
+		}
+	}
+	return errs
+}
+
+func countDistinctTokensInText(text string, tokens []string) int {
+	if strings.TrimSpace(text) == "" {
+		return 0
+	}
+	seen := make(map[string]struct{}, len(tokens))
+	count := 0
+	for _, tok := range tokens {
+		tok = strings.TrimSpace(tok)
+		if tok == "" {
+			continue
+		}
+		if _, dup := seen[tok]; dup {
+			continue
+		}
+		seen[tok] = struct{}{}
+		if strings.Contains(text, tok) {
+			count++
+		}
+	}
+	return count
+}
+
+func validateBulletProseRedundancy(r *EquityReport) []string {
+	var errs []string
+	fp := r.FinancialPerformance
+	if strings.TrimSpace(fp.Narrative) != "" {
+		pr := fp.PriceReturns
+		ttm := fp.TTMSummary
+		bs := fp.BalanceSheet
+		ca := fp.CapitalAllocation
+		var sec2Tokens []string
+		addPct := func(v float64) {
+			if v != 0 {
+				sec2Tokens = append(sec2Tokens, fmt.Sprintf("%.2f%%", v))
+			}
+		}
+		addDollar := func(v float64) {
+			if v != 0 {
+				sec2Tokens = append(sec2Tokens, fmt.Sprintf("$%.2f", v))
+			}
+		}
+		addB := func(v float64) {
+			if v != 0 {
+				sec2Tokens = append(sec2Tokens, fmt.Sprintf("$%.2fB", math.Abs(v)))
+			}
+		}
+		for _, ret := range []string{pr.Return1M, pr.Return3M, pr.Return6M, pr.Return1Y} {
+			if strings.TrimSpace(ret) != "" {
+				sec2Tokens = append(sec2Tokens, ret)
+			}
+		}
+		addDollar(pr.SMA50)
+		addDollar(pr.SMA200)
+		addDollar(pr.High52W)
+		addDollar(pr.Low52W)
+		addB(ttm.RevenueB)
+		addPct(ttm.GrossMarginPct)
+		addPct(ttm.OperatingMarginPct)
+		addB(ttm.OCFB)
+		addB(ttm.CapexB)
+		addB(ttm.GAAPFCFB)
+		addB(ttm.SBCB)
+		addB(ttm.SBCAdjFCFB)
+		addB(bs.NetCashB)
+		addB(bs.PureCashNetDebtB)
+		addB(ca.TotalRealizedEquityB)
+		addB(ca.TTMDebtIssuanceB)
+		if hits := countDistinctTokensInText(fp.Narrative, sec2Tokens); hits >= 6 {
+			errs = append(errs, fmt.Sprintf("financial_performance.narrative repeats %d raw numbers already shown in Section 2 bullets; use prose for causal synthesis, not metric recitation", hits))
+		}
+	}
+
+	vo := r.VolatilityAndOptions
+	if strings.TrimSpace(vo.PlaybookNarrative) != "" {
+		pr := fp.PriceReturns
+		vpGuide := vo.VolumeProfile
+		var sec4Tokens []string
+		addPct := func(v float64) {
+			if v != 0 {
+				sec4Tokens = append(sec4Tokens, fmt.Sprintf("%.2f%%", v))
+			}
+		}
+		addDollar := func(v float64) {
+			if v != 0 {
+				sec4Tokens = append(sec4Tokens, fmt.Sprintf("$%.2f", v))
+			}
+		}
+		addRatio := func(v float64) {
+			if v != 0 {
+				sec4Tokens = append(sec4Tokens, fmt.Sprintf("%.2f", v))
+			}
+		}
+		addPct(vo.Vol20DPct)
+		addPct(vo.Vol60DPct)
+		addPct(vo.Vol1YPct)
+		addPct(vo.GARCHVolPct)
+		addPct(vo.MaxDrawdownPct)
+		addPct(vo.VaR95Pct)
+		addPct(vo.CVaR95Pct)
+		addPct(vo.VaR95_5DPct)
+		addPct(vo.CVaR95_5DPct)
+		addRatio(vo.Sharpe)
+		addRatio(vo.Sortino)
+		addRatio(vo.Calmar)
+		addPct(vo.Rf3MTBillPct)
+		addRatio(vo.Beta1YSPY)
+		addRatio(vo.RSI14)
+		addPct(vo.ATMIVPct)
+		addPct(vo.ImpliedMovePct)
+		addDollar(pr.SMA50)
+		addDollar(pr.SMA200)
+		addDollar(vpGuide.VAL)
+		addDollar(vpGuide.POC)
+		addDollar(vpGuide.VAH)
+		if hits := countDistinctTokensInText(vo.PlaybookNarrative, sec4Tokens); hits >= 5 {
+			errs = append(errs, fmt.Sprintf("volatility_and_options.playbook_narrative repeats %d raw numbers already shown in Section 4 bullets; keep prose focused on synthesis and execution logic", hits))
+		}
+	}
+	return errs
 }
 
 func equityReportJSONSchema() map[string]any {
