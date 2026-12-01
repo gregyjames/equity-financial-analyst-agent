@@ -354,10 +354,8 @@ func toolDeclarations() []ix.Tool {
 			},
 		}),
 		ix.NewTool(ix.Function{
-			Name:             genai.Ptr("get_valuation_analysis"),
-			ShortDescription: genai.Ptr("WACC, Bear/Base/Bull DCF matrix, Reverse-DCF implied FCF CAGR, and peer multiples."),
-			DeferLoading:     genai.Ptr(true),
-			Description:      genai.Ptr("Compute institutional valuation analysis for a stock ticker: CAPM WACC, 5-year Bear/Base/Bull DCF sensitivity matrix, Reverse-DCF implied 5-year FCF CAGR (via Brent root-finding), and relative peer valuation multiples vs peer medians."),
+			Name:        genai.Ptr("get_valuation_analysis"),
+			Description: genai.Ptr("Compute institutional valuation analysis for a stock ticker: CAPM WACC, 5-year Bear/Base/Bull DCF sensitivity matrix, Reverse-DCF implied 5-year FCF CAGR (via Brent root-finding), and relative peer valuation multiples vs peer medians."),
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -377,6 +375,10 @@ func toolDeclarations() []ix.Tool {
 					"extra_net_debt": map[string]any{
 						"type":        "number",
 						"description": "Optional pro-forma incremental net debt in USD (e.g. 2300000000 for a $2.3B cash/debt acquisition disclosed in 8-K/news) to include in DCF and Reverse-DCF enterprise-to-equity bridge.",
+					},
+					"forward_capex_pct": map[string]any{
+						"type":        "number",
+						"description": "Optional forward Year-1 Capex-to-revenue ratio (e.g. 0.40 for 40%) for the two-stage Capex-cycle DCF when live management Capex guidance is materially above trailing TTM Capex intensity.",
 					},
 				},
 				"required": []string{"ticker"},
@@ -455,10 +457,8 @@ func toolDeclarations() []ix.Tool {
 			},
 		}),
 		ix.NewTool(ix.Function{
-			Name:             genai.Ptr("save_memory_fact"),
-			ShortDescription: genai.Ptr("Save a durable company, moat, risk, valuation, catalyst, or macro fact to memory."),
-			DeferLoading:     genai.Ptr(true),
-			Description:      genai.Ptr("Persist a durable semantic fact (moat, risk, valuation, catalyst, or macro) into long-term agent memory."),
+			Name:        genai.Ptr("save_memory_fact"),
+			Description: genai.Ptr("Persist a durable semantic fact (moat, risk, valuation, catalyst, or macro) into long-term agent memory."),
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -489,10 +489,8 @@ func toolDeclarations() []ix.Tool {
 			},
 		}),
 		ix.NewTool(ix.Function{
-			Name:             genai.Ptr("save_lesson"),
-			ShortDescription: genai.Ptr("Save a reusable procedural analytical rule or heuristic to memory."),
-			DeferLoading:     genai.Ptr(true),
-			Description:      genai.Ptr("Persist a reusable procedural analytical rule or heuristic into long-term agent memory."),
+			Name:        genai.Ptr("save_lesson"),
+			Description: genai.Ptr("Persist a reusable procedural analytical rule or heuristic into long-term agent memory."),
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -513,10 +511,8 @@ func toolDeclarations() []ix.Tool {
 			},
 		}),
 		ix.NewTool(ix.Function{
-			Name:             genai.Ptr("get_calibration_stats"),
-			ShortDescription: genai.Ptr("Historical hit rate, Brier score, and return calibration stats from past episodes."),
-			DeferLoading:     genai.Ptr(true),
-			Description:      genai.Ptr("Retrieve historical thesis calibration statistics (hit rate, average return by rating, and memory counts) from evaluated past episodes."),
+			Name:        genai.Ptr("get_calibration_stats"),
+			Description: genai.Ptr("Retrieve historical thesis calibration statistics (hit rate, average return by rating, and memory counts) from evaluated past episodes."),
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -536,7 +532,12 @@ func executeTool(ctx context.Context, c *rest.Client, name string, args map[stri
 
 func executeToolWithMemory(ctx context.Context, c *rest.Client, store *MemoryStore, name string, args map[string]any) string {
 	if name == "get_current_time" {
-		return time.Now().UTC().Format(time.RFC3339)
+		now := time.Now()
+		loc, err := time.LoadLocation("America/New_York")
+		if err != nil {
+			loc = time.FixedZone("EST", -5*3600)
+		}
+		return fmt.Sprintf("%s | UTC: %s", now.In(loc).Format("2006-01-02 15:04 MST (America/New_York)"), now.UTC().Format(time.RFC3339))
 	}
 
 	switch name {
@@ -868,12 +869,14 @@ func executeToolWithMemory(ctx context.Context, c *rest.Client, store *MemorySto
 		}
 		rfPtr := optFloatArg(args, "risk_free_rate_pct", 0.0, 25.0)
 		extraDebtPtr := optFloatArg(args, "extra_net_debt", -1e13, 1e13)
+		forwardCapexPtr := optFloatArg(args, "forward_capex_pct", 0.05, 0.65)
 		out, err := runQuantPython(ctx, quantRequest{
 			Action:          "valuation",
 			Ticker:          ticker,
 			Peers:           peers,
 			RiskFreeRatePct: rfPtr,
 			ExtraNetDebt:    extraDebtPtr,
+			ForwardCapexPct: forwardCapexPtr,
 		})
 		if err != nil {
 			return jsonError(fmt.Sprintf("%v (ensure quant/.venv is set up per README)", err))

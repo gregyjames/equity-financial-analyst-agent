@@ -18,7 +18,8 @@ if _QUANT_DIR not in sys.path:
 warnings.filterwarnings("ignore")
 
 from fundamentals import fetch_financials, fetch_ratios  # noqa: E402
-from options import compute_options_iv  # noqa: E402
+from options import compute_gex_volume_confluence, compute_options_iv  # noqa: E402
+from validators import validate_bundle  # noqa: E402
 from valuation import compute_valuation  # noqa: E402
 from volatility import compute_volatility_quant  # noqa: E402
 
@@ -64,8 +65,16 @@ def handle_full_quant_bundle(req: dict[str, Any]) -> dict[str, Any]:
         wacc_rf = None
     garch_val = vol_res.get("garch_vol_annualized_pct") if isinstance(vol_res, dict) else None
     peers = req.get("peers") if isinstance(req.get("peers"), list) else None
+    fwd_capex = float(req["forward_capex_pct"]) if req.get("forward_capex_pct") is not None else None
 
-    return {
+    opt_res = _safe_call(compute_options_iv, ticker, garch_vol_pct=garch_val)
+    conf_res: dict[str, Any] = {}
+    if isinstance(vol_res, dict) and isinstance(opt_res, dict) and opt_res.get("available") and isinstance(opt_res.get("gex_profile"), dict):
+        conf_res = compute_gex_volume_confluence(vol_res, opt_res)
+        if conf_res:
+            opt_res["gex_volume_confluence"] = conf_res
+
+    bundle = {
         "ticker": ticker,
         "volatility": vol_res,
         "financials": _safe_call(fetch_financials, fin_req),
@@ -77,9 +86,14 @@ def handle_full_quant_bundle(req: dict[str, Any]) -> dict[str, Any]:
             risk_free_rate_pct=wacc_rf,
             beta=beta_val,
             beta_r2=beta_r2,
+            forward_capex_pct=fwd_capex,
         ),
-        "options_iv": _safe_call(compute_options_iv, ticker, garch_vol_pct=garch_val),
+        "options_iv": opt_res,
     }
+    if conf_res:
+        bundle["gex_volume_confluence"] = conf_res
+    bundle["data_quality_warnings"] = validate_bundle(bundle)
+    return bundle
 
 
 def handle_request(req: dict[str, Any]) -> dict[str, Any]:
@@ -99,7 +113,15 @@ def handle_request(req: dict[str, Any]) -> dict[str, Any]:
         rf = float(req["risk_free_rate_pct"]) if req.get("risk_free_rate_pct") is not None else None
         beta = float(req["beta"]) if req.get("beta") is not None else None
         extra_nd = float(req["extra_net_debt"]) if req.get("extra_net_debt") is not None else 0.0
-        return compute_valuation(ticker, peers=peers, risk_free_rate_pct=rf, beta=beta, extra_net_debt=extra_nd)
+        fwd_capex = float(req["forward_capex_pct"]) if req.get("forward_capex_pct") is not None else None
+        return compute_valuation(
+            ticker,
+            peers=peers,
+            risk_free_rate_pct=rf,
+            beta=beta,
+            extra_net_debt=extra_nd,
+            forward_capex_pct=fwd_capex,
+        )
     if action == "options_iv":
         ticker = str(req.get("ticker", "")).strip().upper()
         garch = float(req["garch_vol_pct"]) if req.get("garch_vol_pct") is not None else None

@@ -272,7 +272,7 @@ func TestEvidenceCollector_CapturesPriceVolMarketCapAndIgnoresPeers(t *testing.T
 	for _, entry := range snap.Entries {
 		if strings.Contains(entry, "get_options_iv(NBIS)") &&
 			strings.Contains(entry, "strat=cash_secured_put_or_wide_collar") &&
-			strings.Contains(entry, "collar=$120.00P/$150.00C exp=2026-12-18 (mid_to_mid: $3.40 mid - $3.30 mid = $0.10)") {
+			strings.Contains(entry, "collar=$120.00P/$150.00C exp=2026-12-18 (mid_to_mid: $3.40 mid - $3.30 mid = $0.10 mid-to-mid net debit)") {
 			foundCollar = true
 		}
 		if strings.Contains(entry, "get_valuation_analysis(NBIS)") &&
@@ -1138,6 +1138,12 @@ func TestEvidenceCollector_GOOGLDistortionsCapexWideCollarAndBetaLabels(t *testi
 		"annualized_vol_20d_pct": 28.4,
 		"max_drawdown_pct": -19.2,
 		"volatility_regime": "moderate",
+		"hmm_regime": "stressed",
+		"hmm_regime_probs": {"calm": 0.01, "normal": 0.02, "stressed": 0.97},
+		"var_95_daily_pct": -4.85,
+		"cvar_95_daily_pct": -6.72,
+		"tail_risk_method": "garch_t_fhs",
+		"garch_nu": 6.42,
 		"trend_signal": "bearish_below_50_200",
 		"beta_spy": 1.18,
 		"risk_free_rate_pct": 4.21
@@ -1146,11 +1152,14 @@ func TestEvidenceCollector_GOOGLDistortionsCapexWideCollarAndBetaLabels(t *testi
 		"ticker": "GOOGL",
 		"earnings_distortion_flag": true,
 		"earnings_distortion_reason": "GAAP TTM net income exceeds 125% of operating income due to non-operating gains",
+		"roe_distorted": true,
 		"capex_cycle_flag": true,
 		"capex_to_revenue_pct": 18.75,
 		"normalized_capex_dcf_base": 189.60,
 		"two_stage_capex_dcf_base": 189.60,
 		"two_stage_capex_assumptions": "Y1-2 elevated Capex tapering to 18% by Y5",
+		"dcf_10y_fade_base": 245.10,
+		"dcf_10y_fade_assumptions": "Y1-5 @ 10.0% FCF CAGR, Y6-10 linear fade to 2.5% TG",
 		"last_q_capex": 51360000000.0,
 		"qoq_capex_growth_pct": 14.3,
 		"quarterly_non_op_gaps": [
@@ -1165,17 +1174,29 @@ func TestEvidenceCollector_GOOGLDistortionsCapexWideCollarAndBetaLabels(t *testi
 		"ttm_stock_issuance": 62000000000.0,
 		"ttm_common_issuance": 42900000000.0,
 		"ttm_preferred_issuance": 19100000000.0,
+		"preferred_stock_bs": 18020000000.0,
+		"preferred_stock_bs_4q_delta": 18020000000.0,
+		"common_apic_4q_delta": 42900000000.0,
+		"preferred_issuance_source": "balance_sheet_4q_delta",
+		"equity_issuance_audit_warning": true,
+		"zero_buyback_quarters": ["2026-09-30", "2026-06-30", "2026-03-31"],
 		"ttm_stock_repurchase": 12000000000.0,
 		"net_equity_issuance": 50000000000.0,
 		"ttm_debt_issuance": 15000000000.0,
 		"active_equity_dilution_flag": true,
 		"wacc": {"wacc_pct": 9.10, "beta_blume": 1.07, "risk_free_pct": 4.45},
+		"yf_info_ev_sales": 12.18,
+		"gaap_fcf_to_ni_pct": 102.9,
+		"sbc_adj_fcf_to_ni_pct": 86.6,
+		"eps_feed_anomaly_flag": true,
+		"reconciled_ttm_eps": 4.66,
+		"eps_feed_anomaly_note": "Q3 EPS $2.70 vs implied $1.31",
 		"dcf": {"dcf_applicable": true, "dcf_base_value": 158.00},
 		"peer_multiples": {
 			"aligned_peers": ["META", "MSFT"],
 			"aligned_peer_medians": {"ev_to_ebitda": 18.20, "forward_pe": 24.50},
 			"peers": [
-				{"ticker": "META", "ev_to_ebitda": 16.40, "forward_pe": 22.10, "pe": 25.30, "gross_margin_pct": 81.2, "operating_margin_pct": 41.5},
+				{"ticker": "META", "ev_to_ebitda": 16.40, "forward_pe": 22.10, "pe": 25.30, "gross_margin_pct": 81.2, "operating_margin_pct": 41.5, "peer_earnings_distorted": true},
 				{"ticker": "MSFT", "ev_to_ebitda": 20.00, "forward_pe": 26.90, "pe": 31.00, "gross_margin_pct": 69.5, "operating_margin_pct": 44.6}
 			]
 		}
@@ -1192,26 +1213,39 @@ func TestEvidenceCollector_GOOGLDistortionsCapexWideCollarAndBetaLabels(t *testi
 		"skew_direction": "put_skewed",
 		"implied_move_pct": 4.80,
 		"suggested_collar": {"expiry": "2026-12-18", "put_strike": 160.00, "call_strike": 190.00, "put_price_used": 6.03, "call_price_used": 5.63, "put_ask": 6.20, "call_bid": 5.50, "pricing_basis": "mid_to_mid", "net_cost": 0.40, "natural_net_cost": 0.70},
-		"suggested_wide_collar": {"expiry": "2026-12-18", "put_strike": 160.00, "call_strike": 205.00, "put_price_used": 6.03, "call_price_used": 2.40, "put_ask": 6.20, "call_bid": 2.30, "pricing_basis": "mid_to_mid", "net_cost": 3.63, "natural_net_cost": 3.90, "upside_cap_pct": 16.81}
+		"suggested_wide_collar": {"expiry": "2026-12-18", "put_strike": 160.00, "call_strike": 205.00, "put_price_used": 6.03, "call_price_used": 2.40, "put_ask": 6.20, "call_bid": 2.30, "pricing_basis": "mid_to_mid", "net_cost": 3.63, "natural_net_cost": 3.90, "upside_cap_pct": 16.81},
+		"gex_profile": {"total_net_gex_m": -125.40, "gamma_regime": "negative_gamma", "gamma_flip": 182.50, "call_wall": 205.00, "put_wall": 160.00, "expiries_included": ["2026-12-18"]},
+		"gex_volume_confluence": {"regime_confluence": "Double Air-Pocket", "confluence_zones": [{"level_type": "Support Floor", "price": 160.00, "volume_feature": "VAL", "gex_feature": "Put Wall", "interpretation": "Collar floor"}]}
 	}`)
 
 	snap := ec.snapshot()
 	if len(snap.Entries) != 3 {
 		t.Fatalf("expected 3 evidence entries, got %d", len(snap.Entries))
 	}
-	if !strings.Contains(snap.Entries[0], "1y_beta=1.18 (vs SPY)") || !strings.Contains(snap.Entries[0], "rf_3m_tbill=4.21%") {
-		t.Errorf("expected explicit 1y_beta and rf_3m_tbill labels in volatility entry, got: %s", snap.Entries[0])
+	if snap.HMMRegime != "stressed" || snap.HMMRegimeProbPct == nil || *snap.HMMRegimeProbPct != 97.00 {
+		t.Errorf("expected ledger HMMRegime=stressed and HMMRegimeProbPct=97.00, got regime=%q prob=%v", snap.HMMRegime, snap.HMMRegimeProbPct)
+	}
+	if !strings.Contains(snap.Entries[0], "1y_beta=1.18 (vs SPY)") || !strings.Contains(snap.Entries[0], "rf_3m_tbill=4.21%") || !strings.Contains(snap.Entries[0], "hmm_prob=97.00%") || !strings.Contains(snap.Entries[0], "var95=-4.85%, cvar95=-6.72% (garch_t_fhs), garch_nu=6.42") {
+		t.Errorf("expected explicit 1y_beta, rf_3m_tbill, hmm_prob, and FHS tail labels in volatility entry, got: %s", snap.Entries[0])
 	}
 	for _, want := range []string{
 		"5y_blume_beta=1.07",
 		"rf_10y_treasury=4.45%",
 		"earnings_distortion=TRUE (GAAP TTM net income exceeds 125% of operating income due to non-operating gains)",
+		"roe_distorted=TRUE",
 		"capex_cycle=TRUE (capex/rev=18.75%, two_stage_capex_dcf_base=$189.60; Y1-2 elevated Capex tapering to 18% by Y5)",
+		"dcf_10y_fade_base=$245.10 (Y1-5 @ 10.0% FCF CAGR, Y6-10 linear fade to 2.5% TG)",
+		"yf_info_ev_sales=12.18x",
+		"fcf_conv: gaap=102.90%, sbc_adj=86.60%",
+		"peer_earnings_distorted=TRUE*",
+		"eps_feed_anomaly=TRUE (reconciled_ttm_eps=$4.66; Q3 EPS $2.70 vs implied $1.31)",
 		"last_q_capex=$51.36B (+14.3% QoQ)",
 		"non_op_swings: Q3:-$8.70B, Q2:+$98.00B",
 		"liquidity_split: cash_equiv=$24.00B vs st_inv=$76.00B (76.00% of cash); pure_cash_net_debt=$5.00B",
 		"equity_issuance: issued=$62.00B (common=$42.90B, pref=$19.10B), repurchased=$12.00B, net_dilution=$50.00B, debt_issued=$15.00B [ACTIVE_DILUTION]",
-		"peer_rows: META(ev_ebitda=16.40x, fwd_pe=22.10, pe=25.30, gm=81.2%, om=41.5%); MSFT(ev_ebitda=20.00x, fwd_pe=26.90, pe=31.00, gm=69.5%, om=44.6%)",
+		"bs_pref=$18.02B (+$18.02B 4Q) [src=balance_sheet_4q_delta], apic_4q_delta=$42.90B [VERIFY_FULL_YTD_EQUITY_ISSUANCE_IN_10Q_8K]",
+		"zero_buyback_qs=[2026-09-30, 2026-06-30, 2026-03-31]",
+		"peer_rows: META(ev_ebitda=16.40x, fwd_pe=22.10, pe=25.30, gm=81.2%, om=41.5%, peer_earnings_distorted=TRUE*); MSFT(ev_ebitda=20.00x, fwd_pe=26.90, pe=31.00, gm=69.5%, om=44.6%)",
 	} {
 		if !strings.Contains(snap.Entries[1], want) {
 			t.Errorf("expected %q in valuation entry, got: %s", want, snap.Entries[1])
@@ -1219,11 +1253,172 @@ func TestEvidenceCollector_GOOGLDistortionsCapexWideCollarAndBetaLabels(t *testi
 	}
 	for _, want := range []string{
 		"prefer_wide_collar=true",
-		"collar=$160.00P/$190.00C exp=2026-12-18 (mid_to_mid: $6.03 mid - $5.63 mid = $0.40) [natural: $6.20 ask - $5.50 bid = $0.70]",
-		"wide_collar=$160.00P/$205.00C (mid_to_mid: $6.03 mid - $2.40 mid = $3.63) cap=+16.81% [natural: $6.20 ask - $2.30 bid = $3.90]",
+		"collar=$160.00P/$190.00C exp=2026-12-18 (mid_to_mid: $6.03 mid - $5.63 mid = $0.40 mid-to-mid net debit) [natural: $6.20 ask - $5.50 bid = $0.70 natural net debit]",
+		"wide_collar=$160.00P/$205.00C (mid_to_mid: $6.03 mid - $2.40 mid = $3.63 mid-to-mid net debit) cap=+16.81% [natural: $6.20 ask - $2.30 bid = $3.90 natural net debit]",
+		"net_gex=$-125.40M/1%, gamma_regime=negative_gamma, gamma_flip=$182.50, call_wall=$205.00, put_wall=$160.00",
+		"confluence_regime=\"Double Air-Pocket\"",
 	} {
 		if !strings.Contains(snap.Entries[2], want) {
 			t.Errorf("expected %q in options entry, got: %s", want, snap.Entries[2])
+		}
+	}
+}
+
+func TestEvidenceCollector_Records4QTable(t *testing.T) {
+	ec := &evidenceCollector{targetTicker: "GOOGL"}
+	ec.record("get_financials", map[string]any{"ticker": "GOOGL"}, `{
+		"ticker": "GOOGL",
+		"income_statement": [
+			{"period_end": "2026-09-30", "metrics": {"Total Revenue": 127577000000, "Gross Profit": 77694000000, "Operating Income": 40576000000, "Net Income": 26300000000, "Diluted EPS": 2.12}},
+			{"period_end": "2026-06-30", "metrics": {"Operating Revenue": 120000000000, "Gross Profit": 73000000000, "Operating Income": 40770000000, "Net Income Common Stockholders": 25000000000, "Basic EPS": 2.02}}
+		],
+		"cash_flow": [
+			{"period_end": "2026-09-30", "metrics": {"Operating Cash Flow": 44100000000, "Capital Expenditure": -51360000000, "Free Cash Flow": -7260000000, "Repurchase Of Capital Stock": 0}},
+			{"period_end": "2026-06-30", "metrics": {"Operating Cash Flow": 39070000000, "Capital Expenditure": -44920000000, "Repurchase Of Capital Stock": 0}}
+		]
+	}`)
+	ec.record("get_options_iv", map[string]any{"ticker": "GOOGL"}, `{
+		"ticker": "GOOGL",
+		"available": true,
+		"atm_iv_pct": 40.87,
+		"suggested_collar": {"expiry": "2026-12-24", "put_strike": 245.0, "call_strike": 295.0, "put_price_used": 3.80, "call_price_used": 4.12, "put_ask": 4.10, "call_bid": 3.80, "net_cost": -0.32, "natural_net_cost": 0.30}
+	}`)
+	snap := ec.snapshot()
+	if len(snap.Entries) != 2 ||
+		!strings.Contains(snap.Entries[0], "4q_table: 2026-06-30(rev=$120.00B gm=60.8% oi=$40.77B om=34.0% ni=$25.00B eps=$2.02 ocf=$39.07B capex=$44.92B fcf=$-5.85B buyback=$0.00B); 2026-09-30(rev=$127.58B gm=60.9% oi=$40.58B om=31.8% ni=$26.30B eps=$2.12 ocf=$44.10B capex=$51.36B fcf=$-7.26B buyback=$0.00B)") {
+		t.Fatalf("unexpected 4q_table entry: %v", snap.Entries)
+	}
+	if !strings.Contains(snap.Entries[1], "+$0.32 mid-to-mid net credit") || !strings.Contains(snap.Entries[1], "$0.30 natural net debit") {
+		t.Fatalf("expected signed collar credit/debit in options entry, got: %s", snap.Entries[1])
+	}
+}
+
+func TestMarketDateString_EasternTime(t *testing.T) {
+	// 2026-11-24T01:30:00Z is 2026-11-23 20:30:00 EST in America/New_York
+	utcTime, err := time.Parse(time.RFC3339, "2026-11-24T01:30:00Z")
+	if err != nil {
+		t.Fatalf("time.Parse error: %v", err)
+	}
+	got := marketDateString(utcTime)
+	want := "2026-11-23"
+	if got != want {
+		t.Errorf("marketDateString(%v) = %q, want %q", utcTime, got, want)
+	}
+}
+
+func TestEvidenceCollector_GrossAPICDeltaAndCommonIssuanceTruncation(t *testing.T) {
+	ec := &evidenceCollector{targetTicker: "GOOGL"}
+	ec.record("analyze_price_volatility", map[string]any{"ticker": "GOOGL"}, `{
+		"ticker": "GOOGL",
+		"latest_close": 282.10,
+		"annualized_vol_20d_pct": 61.35,
+		"max_drawdown_pct": -30.88,
+		"volatility_regime": "high",
+		"trend_signal": "bearish_below_50_200",
+		"returns_pct": {
+			"one_week_pct": -2.10,
+			"one_month_pct": -8.50,
+			"three_month_pct": -15.20,
+			"six_month_pct": -22.40,
+			"one_year_pct": 4.10
+		}
+	}`)
+	ec.record("get_ticker_overview", map[string]any{"ticker": "GOOGL"}, `{
+		"results": {
+			"market_cap": 3260000000000.0
+		}
+	}`)
+	ec.record("get_valuation_analysis", map[string]any{"ticker": "GOOGL"}, `{
+		"ticker": "GOOGL",
+		"market_cap": 3470000000000.0,
+		"ttm_stock_issuance": 30390000000.0,
+		"ttm_common_issuance": 12370000000.0,
+		"ttm_preferred_issuance": 18020000000.0,
+		"ttm_stock_repurchase": 5500000000.0,
+		"net_equity_issuance": 24890000000.0,
+		"preferred_stock_bs": 18020000000.0,
+		"preferred_stock_bs_4q_delta": 18020000000.0,
+		"preferred_issuance_source": "balance_sheet_4q_delta",
+		"gross_common_apic_4q_delta": 53940000000.0,
+		"common_apic_4q_delta_ex_sbc": 23530000000.0,
+		"common_apic_4q_delta": 23530000000.0,
+		"common_issuance_nonzero_qs": 1,
+		"common_issuance_truncated": true,
+		"issuance_feed_incomplete": true,
+		"common_issuance_audit_note": "Cash flow feed captured only 1 quarter(s) of common issuance ($12.37B) while balance sheet Common+APIC expanded +$53.94B gross (+$23.53B ex-SBC); cumulative YTD common/ATM offerings should be cross-checked in SEC filings",
+		"equity_issuance_audit_warning": true,
+		"zero_buyback_quarters": ["2026-09-30", "2026-06-30", "2026-03-31"]
+	}`)
+
+	snap := ec.snapshot()
+	if snap.MarketCap != 3470000000000.0 {
+		t.Errorf("expected live valuation market_cap 3470000000000, got %.0f", snap.MarketCap)
+	}
+	if len(snap.Entries) != 3 {
+		t.Fatalf("expected 3 evidence entries, got %d", len(snap.Entries))
+	}
+	if !strings.Contains(snap.Entries[0], "returns_pct=[1w=-2.10%, 1m=-8.50%, 3m=-15.20%, 6m=-22.40%, 1y=4.10%]") {
+		t.Errorf("expected returns_pct in volatility entry, got: %s", snap.Entries[0])
+	}
+	entry := snap.Entries[2]
+	for _, want := range []string{
+		"equity_issuance: PARTIAL_CF_SUBTOTAL=$30.39B (common=$12.37B, pref=$18.02B), repurchased=$5.50B, net_dilution=$24.89B, debt_issued=$0 [ISSUANCE_FEED_INCOMPLETE]",
+		"bs_pref=$18.02B (+$18.02B 4Q) [src=balance_sheet_4q_delta]",
+		"gross_apic_4q_delta=$53.94B (ex_sbc=$23.53B)",
+		"common_issuance_truncated=TRUE (nonzero_qs=1)",
+		"[Cash flow feed captured only 1 quarter(s) of common issuance ($12.37B) while balance sheet Common+APIC expanded +$53.94B gross (+$23.53B ex-SBC); cumulative YTD common/ATM offerings should be cross-checked in SEC filings]",
+		"zero_buyback_qs=[2026-09-30, 2026-06-30, 2026-03-31]",
+	} {
+		if !strings.Contains(entry, want) {
+			t.Errorf("expected %q in entry, got: %s", want, entry)
+		}
+	}
+}
+
+func TestEvidenceCollector_FHSHardeningFields(t *testing.T) {
+	ec := &evidenceCollector{targetTicker: "NVDA"}
+	ec.record("analyze_price_volatility", map[string]any{"ticker": "NVDA"}, `{
+		"ticker": "NVDA",
+		"latest_close": 142.50,
+		"annualized_vol_20d_pct": 44.20,
+		"garch_vol_annualized_pct": 46.80,
+		"max_drawdown_pct": -24.50,
+		"volatility_regime": "elevated",
+		"trend_signal": "bullish_above_50_200",
+		"var_95_daily_pct": -4.65,
+		"cvar_95_daily_pct": -6.30,
+		"tail_risk_method": "garch_t_fhs",
+		"garch_model_type": "gjr_garch_111",
+		"garch_gamma": 0.1425,
+		"garch_nu": 6.85,
+		"var_95_5d_fhs_pct": -10.85,
+		"cvar_95_5d_fhs_pct": -14.40,
+		"var_99_evt_pct": -7.90,
+		"cvar_99_evt_pct": -9.85,
+		"fhs_diagnostics_ok": true,
+		"fhs_thin_99_tail": true,
+		"fhs_bad_ticks_removed": 1,
+		"fhs_stale_bars_removed": 2
+	}`)
+
+	snap := ec.snapshot()
+	if len(snap.Entries) != 1 {
+		t.Fatalf("expected 1 evidence entry, got %d", len(snap.Entries))
+	}
+	got := snap.Entries[0]
+	for _, want := range []string{
+		"var95=-4.65%, cvar95=-6.30% (garch_t_fhs)",
+		"garch_model=gjr_garch_111",
+		"garch_gamma=0.1425",
+		"garch_nu=6.85",
+		"var95_5d=-10.85%, cvar95_5d=-14.40%",
+		"var99_evt=-7.90%, cvar99_evt=-9.85%",
+		"fhs_diag_ok=true",
+		"thin_99_tail=true",
+		"fhs_hygiene=[bad_ticks=1, stale_bars=2]",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("expected %q in volatility evidence entry, got: %s", want, got)
 		}
 	}
 }

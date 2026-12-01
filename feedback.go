@@ -40,6 +40,9 @@ type EvidenceLedger struct {
 	LatestPrice              float64  `json:"latest_price,omitempty"`
 	AnnualizedVolPct         float64  `json:"annualized_vol_pct,omitempty"`
 	MarketCap                float64  `json:"market_cap,omitempty"`
+	EnterpriseValue          float64  `json:"enterprise_value,omitempty"`
+	HMMRegime                string   `json:"hmm_regime,omitempty"`
+	HMMRegimeProbPct         *float64 `json:"hmm_regime_prob_pct,omitempty"`
 	BenchmarkTicker          string   `json:"benchmark_ticker,omitempty"`
 	BenchmarkPrice           float64  `json:"benchmark_price,omitempty"`
 	WACCPct                  *float64 `json:"wacc_pct,omitempty"`
@@ -171,7 +174,7 @@ var (
 	reExplicitSector   = regexp.MustCompile(`(?im)(?:sector|industry)\*{0,2}\s*[:\-]\*{0,2}\s*\*{0,2}([^\n|*]+)\*{0,2}`)
 	reDollarAmount     = regexp.MustCompile(`\$([0-9,]+(?:\.[0-9]+)?)(?:\s*([KMBTkmbt])\b)?`)
 	reHeadingTicker    = regexp.MustCompile(`\(([A-Z]{1,5})\)`)
-	reMoatRatingCheck  = regexp.MustCompile(`(?i)(?:moat(?:\s+rating)?\*{0,2}\s*[:\-]?\s*\*{0,2}(?:wide|narrow|none)\*{0,2}|\*{2}(?:wide|narrow|none)\*{2}\s*moat)`)
+	reMoatRatingCheck  = regexp.MustCompile(`(?i)(?:moat(?:\s+rating)?\s*[*_]*\s*[:\-]?\s*[*_]*\s*[*_]*(?:wide|narrow|none)[*_]*|\*{2}(?:wide|narrow|none)\*{2}\s*moat)`)
 	reVolatilityCheck  = regexp.MustCompile(`(?i)\b(?:atr(?:-?14)?|var\b|drawdown|annualized\s+vol(?:atility)?|volatility\s+regime)\b`)
 	reScenarioBull     = regexp.MustCompile(`(?i)\bbull\b`)
 	reScenarioBase     = regexp.MustCompile(`(?i)\bbase\b`)
@@ -344,6 +347,7 @@ func EvaluateReportRubricWithEvidence(report string, ledger EvidenceLedger) Rubr
 }
 
 type mdSection struct {
+	level int
 	title string
 	body  string
 }
@@ -355,6 +359,7 @@ func parseMarkdownSections(report string) []mdSection {
 	}
 	sections := make([]mdSection, 0, len(locs))
 	for i, loc := range locs {
+		level := loc[3] - loc[2]
 		title := strings.TrimSpace(report[loc[4]:loc[5]])
 		bodyStart := loc[1]
 		bodyEnd := len(report)
@@ -362,7 +367,7 @@ func parseMarkdownSections(report string) []mdSection {
 			bodyEnd = locs[i+1][0]
 		}
 		body := strings.TrimSpace(report[bodyStart:bodyEnd])
-		sections = append(sections, mdSection{title: title, body: body})
+		sections = append(sections, mdSection{level: level, title: title, body: body})
 	}
 	return sections
 }
@@ -398,12 +403,16 @@ func extractTickerFromReport(report string) string {
 }
 
 func matchSection(spec rubricSectionSpec, sections []mdSection, lowerReport string) (found bool, nonEmpty bool) {
-	for _, sec := range sections {
+	for i, sec := range sections {
 		titleLower := strings.ToLower(sec.title)
 		for _, re := range spec.patterns {
 			if re.MatchString(titleLower) {
 				found = true
-				if len(strings.TrimSpace(sec.body)) >= 20 {
+				combinedLen := len(strings.TrimSpace(sec.body))
+				for j := i + 1; j < len(sections) && sections[j].level > sec.level && combinedLen < 20; j++ {
+					combinedLen += len(strings.TrimSpace(sections[j].body))
+				}
+				if combinedLen >= 20 {
 					return true, true
 				}
 			}
@@ -421,17 +430,20 @@ func matchSection(spec rubricSectionSpec, sections []mdSection, lowerReport stri
 	return false, false
 }
 
-const critiqueSystemInstruction = `You are a dual-role institutional equity research verifier and adversarial Risk Manager performing a Reflexion critique pass.
-Evaluate the draft stock analysis report against:
-1. Fact-Check vs. Evidence Ledger: Flag any price, return, volatility, market cap, or financial metric in the draft that contradicts the Evidence Ledger.
-2. Adversarial Bear / Risk-Manager Stress Test: Challenge the thesis from the opposite side (Bear case for BUY; Bull/squeeze case for SELL) and flag Conviction-vs-Volatility mismatches (e.g., High conviction on a High/Extreme volatility stock without staged entry or hard invalidation triggers).
-3. Completeness & Memory Alignment: Verify all 6 required sections and alignment with past memory context/lessons.
+const critiqueSystemInstruction = `You are a dual-role institutional equity research verifier and adversarial Risk Manager performing a strict 6-Point Institutional Arithmetic, Quote-Sanity, Cross-Table Reconciliation & Peer-Relevance Audit.
+Evaluate the draft stock analysis report against ALL 6 criteria:
+1. Inline Component Sum & Ratio Audit: Sum EVERY component breakdown in prose and tables (e.g., contractual commitments A + B + C == Headline Total, segment rev/OI + Unallocated == Consolidated, realized equity tranches == Total TTM Issuance) AND verify inline percentage ratios (e.g., FCF / Net Income, OI / Revenue) match the two dollar figures in the same sentence AND the Evidence Ledger's fcf_conv anchors. Flag ANY arithmetic sum or ratio mismatch (or unexplained overlapping components) in evidence_mismatches and set pass: false!
+2. Cross-Table Multiple & TTM Window Reconciliation: Verify Spot / TTM_EPS == Peer Table Trailing P/E (within rounding), EV / TTM_Rev == Peer Table EV/Sales, and consistent TTM windows across Financials, DCF, and Peer Table (flag silent Q2 vs. Q3 denominator mixing or unflagged eps_feed_anomaly_flag).
+3. Options Quote & Collar Sanity: Verify bid <= mid <= ask on every option leg, natural_net_cost >= mid_net_cost, exact put_price - call_price == net_cost, ATM IV consistent with straddle implied move, and flag any recommended collar where the short call offsets <25% of the long put cost (or where collar_suppressed_reason is set).
+4. Peer Relevance & Sub-Industry Coherence: Flag if a company is benchmarked solely against unrelated sectors (e.g., a chipmaker benchmarked only against software/ad platforms with zero semiconductor peers).
+5. Live Guidance & Trigger Calibration: Flag any BUY/SELL/Early-Warning trigger already breached by confirmed live management guidance or already-tapped ATM programs.
+6. Adversarial Risk & Conviction Discipline: Challenge the thesis from the opposite side (Bear case for BUY; Bull/squeeze case for SELL), enforce Medium/Low conviction when primary DCF shows >50% downside or volatility is High/Extreme without staged entry, require ATR-aware daily stops, and flag any raw code/pipeline leaks.
 
 Respond ONLY with valid JSON matching this schema:
 {
   "pass": boolean,
   "score": integer (0-100),
-  "evidence_mismatches": ["specific numeric or factual contradiction vs the Evidence Ledger"],
+  "evidence_mismatches": ["specific numeric, arithmetic sum, quote-sanity, or factual contradiction vs the Evidence Ledger"],
   "adversarial_risks": ["key counter-thesis or risk-sizing challenge"],
   "revision_instructions": "specific, actionable edits required if pass is false, or empty string if pass is true",
   "lessons": ["concise reusable analytical rule or pitfall to remember for future analyses"]

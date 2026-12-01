@@ -1021,9 +1021,9 @@ def test_jpm_bank_mode_pretax_margin_and_otm_skew_definition(monkeypatch):
     # Revenue = 174,000; Pretax = 69,000 -> 39.66%
     assert res["gaap_ttm_pretax_income"] == 69_000.0
     assert abs(res["gaap_ttm_pretax_margin"] - (69_000.0 / 174_000.0 * 100.0)) < 0.05
-    # P/S = 696,000 / 174,000 = 4.00; P/B = 2.18; P/TBV = 696,000 / 280,000 = 2.49
+    # P/S = 696,000 / 174,000 = 4.00; P/B = round(696k / 320k, 2) = 2.17; P/TBV = 696,000 / 280,000 = 2.49
     assert res["price_to_sales"] == 4.0
-    assert res["price_to_book"] == 2.18
+    assert res["price_to_book"] == 2.17
     assert abs(res["price_to_tangible_book"] - 2.49) <= 0.01
     assert res["peer_multiples"]["aligned_peer_medians"]["price_to_book"] == 1.8
 
@@ -1245,6 +1245,8 @@ def test_googl_dedup_distortion_capex_pfcf_cap_and_wide_collar(monkeypatch):
 
     # Earnings distortion guard
     assert res["earnings_distortion_flag"] is True
+    assert res["roe_distorted"] is True
+    assert pm["target"]["roe_distorted"] is True
     assert "earnings_distortion_reason" in res
     assert res["gaap_ttm_ev_ebitda"] == 11.6
     assert pm["target"]["ev_to_ebitda"] == 18.5
@@ -1360,7 +1362,8 @@ def test_googl_r2_website_preferred_filter_two_stage_capex_liquidity_split_and_c
     # 2. 2-Stage Capex-taper DCF realistic & much lower than instant Year-1 12%-Capex jump
     assert res["capex_cycle_flag"] is True
     assert res["two_stage_capex_dcf_base"] == res["normalized_capex_dcf_base"]
-    assert "Y1-2 elevated Capex" in res["two_stage_capex_assumptions"]
+    assert "Y1 Capex=" in res["two_stage_capex_assumptions"]
+    assert "Y3-5 smooth taper" in res["two_stage_capex_assumptions"]
     # Old Year-1 12% jump would give ~92k FCFF -> much higher than 2-stage taper; verify realistic range
     old_instant_jump_fcff = 140_000.0 - 0.12 * 400_000.0 + 400.0 * 0.79
     old_instant_ps = valuation._dcf_per_share(old_instant_jump_fcff, 12_000.0, -60_000.0, res["wacc"]["wacc_pct"], 12.0)
@@ -1377,7 +1380,7 @@ def test_googl_r2_website_preferred_filter_two_stage_capex_liquidity_split_and_c
     calls = pd.DataFrame([
         {"strike": 100.0, "impliedVolatility": 0.30, "bid": 3.80, "ask": 4.20, "openInterest": 500},
         {"strike": 106.0, "impliedVolatility": 0.31, "bid": 2.35, "ask": 2.45, "openInterest": 400},
-        {"strike": 115.0, "impliedVolatility": 0.32, "bid": 1.15, "ask": 1.25, "openInterest": 300},
+        {"strike": 115.0, "impliedVolatility": 0.32, "bid": 1.55, "ask": 1.65, "openInterest": 300},
     ])
     puts = pd.DataFrame([
         {"strike": 90.0, "impliedVolatility": 0.33, "bid": 5.95, "ask": 6.11, "openInterest": 400},  # mid = 6.03
@@ -1388,8 +1391,8 @@ def test_googl_r2_website_preferred_filter_two_stage_capex_liquidity_split_and_c
     swc = opt["suggested_wide_collar"]
     assert sc["put_price_used"] == 6.03 and sc["call_price_used"] == 2.40 and sc["net_cost"] == 3.63
     assert sc["natural_net_cost"] == round(6.11 - 2.35, 2)
-    assert swc["put_price_used"] == 6.03 and swc["call_price_used"] == 1.20 and swc["net_cost"] == 4.83
-    assert swc["natural_net_cost"] == round(6.11 - 1.15, 2)
+    assert swc["put_price_used"] == 6.03 and swc["call_price_used"] == 1.60 and swc["net_cost"] == 4.43
+    assert swc["natural_net_cost"] == round(6.11 - 1.55, 2)
 
 
 def test_googl_r3_active_dilution_coupled_two_stage_dcf_and_peer_forward_pe(monkeypatch):
@@ -1477,7 +1480,7 @@ def test_googl_r3_active_dilution_coupled_two_stage_dcf_and_peer_forward_pe(monk
 
     # 2. Coupled growth-Capex deceleration in 2-stage DCF
     assert "g1=16.0%" in res["two_stage_capex_assumptions"]
-    assert "g2=8.2%" in res["two_stage_capex_assumptions"]
+    assert "g2=9.1%" in res["two_stage_capex_assumptions"]
     assert res["two_stage_capex_dcf_base"] > res["dcf"]["dcf_base_value"]
 
     # 3. forward_pe on peer rows & medians
@@ -1559,7 +1562,7 @@ def test_googl_r4_common_plus_preferred_issuance_capex_floor_two_sided_non_op_an
     calls = pd.DataFrame([
         {"strike": 100.0, "impliedVolatility": 0.30, "bid": 3.80, "ask": 4.20, "openInterest": 500},
         {"strike": 106.0, "impliedVolatility": 0.31, "bid": 2.30, "ask": 2.50, "openInterest": 400},  # mid = 2.40
-        {"strike": 115.0, "impliedVolatility": 0.32, "bid": 1.10, "ask": 1.30, "openInterest": 300},  # mid = 1.20 != bid 1.10
+        {"strike": 115.0, "impliedVolatility": 0.32, "bid": 1.50, "ask": 1.70, "openInterest": 300},  # mid = 1.60 != bid 1.50
     ])
     puts = pd.DataFrame([
         {"strike": 90.0, "impliedVolatility": 0.33, "bid": 5.95, "ask": 6.11, "openInterest": 400},  # mid = 6.03
@@ -1568,12 +1571,837 @@ def test_googl_r4_common_plus_preferred_issuance_capex_floor_two_sided_non_op_an
     opt = analyze_option_chain_df(calls, puts, spot=100.0, expiry="2026-12-18", dte=28, garch_vol_pct=30.0)
     swc = opt["suggested_wide_collar"]
     assert swc["put_mid"] == 6.03
-    assert swc["call_mid"] == 1.20
-    assert swc["call_bid"] == 1.10
-    assert swc["call_price_used"] == 1.20
+    assert swc["call_mid"] == 1.60
+    assert swc["call_bid"] == 1.50
+    assert swc["call_price_used"] == 1.60
     assert swc["pricing_basis"] == "mid_to_mid"
-    assert swc["net_cost"] == round(6.03 - 1.20, 2)
-    assert swc["natural_net_cost"] == round(6.11 - 1.10, 2)
+    assert swc["net_cost"] == round(6.03 - 1.60, 2)
+    assert swc["natural_net_cost"] == round(6.11 - 1.50, 2)
+
+
+def test_googl_r5_bs_preferred_apic_audit_and_zero_buyback_quarters(monkeypatch):
+    import pandas as pd
+    import valuation
+
+    # Cashflow has 0 preferred issuance and only 1 quarter of common stock issuance (12.37B),
+    # but balance sheet carries Preferred Stock delta of 18.02B and Common+APIC delta of 45.0B.
+    # Repurchase Of Capital Stock is 0 in Q1, Q2, Q3, and only positive in Q4 (2025-12-31).
+    class _FakeGOOGLR5:
+        quarterly_income_stmt = pd.DataFrame(
+            {"2026-09-30": [100e9, 30e9, 30e9, 25e9]},
+            index=["Total Revenue", "Gross Profit", "Operating Income", "Net Income"],
+        )
+        quarterly_cashflow = pd.DataFrame(
+            {
+                "2026-09-30": [40e9, -35e9, 12.37e9, 0.0, 0.0],
+                "2026-06-30": [40e9, -35e9, float("nan"), 0.0, 0.0],
+                "2026-03-31": [40e9, -35e9, float("nan"), 0.0, 0.0],
+                "2025-12-31": [40e9, -35e9, float("nan"), 0.0, -10e9],
+            },
+            index=[
+                "Operating Cash Flow",
+                "Capital Expenditure",
+                "Common Stock Issuance",
+                "Preferred Stock Issuance",
+                "Repurchase Of Capital Stock",
+            ],
+        )
+        quarterly_balance_sheet = pd.DataFrame(
+            {
+                "2026-09-30": [40e9, 100e9, 18.02e9, 120e9],
+                "2026-06-30": [40e9, 100e9, 10.00e9, 100e9],
+                "2026-03-31": [40e9, 100e9, 0.0, 85e9],
+                "2025-12-31": [40e9, 100e9, 0.0, 75e9],
+            },
+            index=["Total Debt", "Cash And Cash Equivalents", "Preferred Stock", "Additional Paid In Capital"],
+        )
+        info = {
+            "shortName": "Alphabet Inc.",
+            "sector": "Communication Services",
+            "currentPrice": 200.0,
+            "marketCap": 2400e9,
+            "totalDebt": 40e9,
+            "totalCash": 100e9,
+            "sharesOutstanding": 12e9,
+            "beta": 1.05,
+        }
+
+    monkeypatch.setattr(valuation, "get_yf_ticker", lambda _s: _FakeGOOGLR5())
+    res = valuation.compute_valuation("GOOGL_R5", peers=[], risk_free_rate_pct=4.5)
+
+    # 1. Preferred issuance populated from balance sheet delta (18.02B - 0.0 = 18.02B)
+    assert res["preferred_issuance_source"] == "balance_sheet_4q_delta"
+    assert res["preferred_stock_bs"] == 18.02e9
+    assert res["preferred_stock_bs_4q_delta"] == 18.02e9
+    assert res["ttm_preferred_issuance"] == 18.02e9
+    # ttm_stock_issuance = common (12.37B) + preferred (18.02B) = 30.39B
+    assert res["ttm_stock_issuance"] == round(12.37e9 + 18.02e9, 2)
+    assert res["equity_issuance_audit_warning"] is True
+
+    # APIC 4Q delta = 120B - 75B = 45B
+    assert res["common_apic_4q_delta"] == 45.0e9
+
+    # 2. Multi-quarter buyback streak verification: Q1, Q2, Q3 had zero buybacks
+    assert res["zero_buyback_quarters"] == ["2026-09-30", "2026-06-30", "2026-03-31"]
+
+
+def test_googl_r6_gross_apic_delta_and_common_issuance_truncation(monkeypatch):
+    import pandas as pd
+    import valuation
+
+    # Cashflow has 1 quarter of common stock issuance (12.37B), 0 in others (nonzero_qs = 1).
+    # Balance sheet has Common + APIC jumping from 100B to 153.94B (+53.94B gross).
+    # SBC is 10B -> ex_sbc APIC delta is 43.94B.
+    # Because common_issuance_nonzero_qs <= 1 and 43.94B > 12.37B, common_issuance_truncated must be True.
+    class _FakeGOOGLR6:
+        quarterly_income_stmt = pd.DataFrame(
+            {"2026-09-30": [100e9, 30e9, 30e9, 25e9]},
+            index=["Total Revenue", "Gross Profit", "Operating Income", "Net Income"],
+        )
+        quarterly_cashflow = pd.DataFrame(
+            {
+                "2026-09-30": [40e9, -35e9, 2.5e9, 12.37e9, 0.0, -5e9],
+                "2026-06-30": [40e9, -35e9, 2.5e9, 0.0, 0.0, -5e9],
+                "2026-03-31": [40e9, -35e9, 2.5e9, 0.0, 0.0, -5e9],
+                "2025-12-31": [40e9, -35e9, 2.5e9, 0.0, 0.0, -5e9],
+            },
+            index=[
+                "Operating Cash Flow",
+                "Capital Expenditure",
+                "Stock Based Compensation",
+                "Common Stock Issuance",
+                "Preferred Stock Issuance",
+                "Repurchase Of Capital Stock",
+            ],
+        )
+        quarterly_balance_sheet = pd.DataFrame(
+            {
+                "2026-09-30": [40e9, 100e9, 0.0, 153.94e9],
+                "2026-06-30": [40e9, 100e9, 0.0, 130.00e9],
+                "2026-03-31": [40e9, 100e9, 0.0, 115.00e9],
+                "2025-12-31": [40e9, 100e9, 0.0, 100.00e9],
+            },
+            index=["Total Debt", "Cash And Cash Equivalents", "Preferred Stock", "Additional Paid In Capital"],
+        )
+        info = {
+            "shortName": "Alphabet Inc.",
+            "sector": "Communication Services",
+            "currentPrice": 200.0,
+            "marketCap": 2400e9,
+            "totalDebt": 40e9,
+            "totalCash": 100e9,
+            "sharesOutstanding": 12e9,
+            "beta": 1.05,
+        }
+
+    monkeypatch.setattr(valuation, "get_yf_ticker", lambda _s: _FakeGOOGLR6())
+    res = valuation.compute_valuation("GOOGL_R6", peers=[], risk_free_rate_pct=4.5)
+
+    assert res["gross_common_apic_4q_delta"] == 53.94e9
+    # TTM SBC = 4 * 2.5B = 10B -> ex_sbc delta = 53.94B - 10B = 43.94B
+    assert res["common_apic_4q_delta_ex_sbc"] == 43.94e9
+    assert res["common_apic_4q_delta"] == 43.94e9
+    assert res["common_issuance_nonzero_qs"] == 1
+    assert res["common_issuance_truncated"] is True
+    assert res["equity_issuance_audit_warning"] is True
+    assert res["issuance_feed_incomplete"] is True
+    assert "common_issuance_audit_note" in res
+    assert "1Q common=" in res["common_issuance_audit_note"]
+    assert "+$53.94B gross" in res["common_issuance_audit_note"]
+    assert "NET of RSU tax withholdings" in res["common_issuance_audit_note"]
+
+
+def test_fetch_yf_ohlcv_pads_lookback_by_20_days(monkeypatch):
+    from datetime import date
+    import pandas as pd
+    import data
+
+    data._CACHE.clear()
+    captured: dict[str, str] = {}
+
+    class _FakeOHLCVTicker:
+        def history(self, start: str, end: str, interval: str = "1d", auto_adjust: bool = True):
+            captured["start"] = start
+            captured["end"] = end
+            return pd.DataFrame({
+                "Date": pd.to_datetime(["2026-11-20", "2026-11-23"]),
+                "Open": [100.0, 101.0],
+                "High": [102.0, 103.0],
+                "Low": [99.0, 100.0],
+                "Close": [101.0, 102.0],
+                "Volume": [1000.0, 1100.0],
+            })
+
+    monkeypatch.setattr(data, "get_yf_ticker", lambda _s: _FakeOHLCVTicker())
+    df = data.fetch_yf_ohlcv("PAD_TEST", 365)
+    assert len(df) == 2
+    delta_days = (date.fromisoformat(captured["end"]) - date.fromisoformat(captured["start"])).days
+    assert delta_days >= 385
+
+
+def test_iter3_issuance_feed_incomplete_and_run_rate_forward_capex_dcf(monkeypatch):
+    import pandas as pd
+    import engine
+    import valuation
+
+    # TTM Rev = $400B, TTM OCF = $180B (45% margin), TTM CapEx = $135B (33.75% rev),
+    # but Q3 CapEx accelerated to $50B (annualized $200B = 50% of TTM rev -> capped 45% / (1+0.16) = 38.8% Y1!).
+    class _FakeIter3:
+        quarterly_income_stmt = pd.DataFrame(
+            {
+                "2026-09-30": [100e9, 60e9, 35e9, 30e9, 45e9, 0.2e9],
+                "2026-06-30": [100e9, 60e9, 35e9, 30e9, 45e9, 0.2e9],
+                "2026-03-31": [100e9, 60e9, 35e9, 30e9, 45e9, 0.2e9],
+                "2025-12-31": [100e9, 60e9, 35e9, 30e9, 45e9, 0.2e9],
+            },
+            index=["Total Revenue", "Gross Profit", "Operating Income", "Net Income", "EBITDA", "Interest Expense"],
+        )
+        quarterly_cashflow = pd.DataFrame(
+            {
+                "2026-09-30": [45e9, -50e9, 12.37e9, 0.0],
+                "2026-06-30": [45e9, -35e9, 0.0, 0.0],
+                "2026-03-31": [45e9, -25e9, 0.0, 0.0],
+                "2025-12-31": [45e9, -25e9, 0.0, 0.0],
+            },
+            index=["Operating Cash Flow", "Capital Expenditure", "Common Stock Issuance", "Repurchase Of Capital Stock"],
+        )
+        quarterly_balance_sheet = pd.DataFrame(
+            {
+                "2026-09-30": [40e9, 100e9, 150e9],
+                "2025-12-31": [40e9, 100e9, 100e9],
+            },
+            index=["Total Debt", "Cash And Cash Equivalents", "Additional Paid In Capital"],
+        )
+        info = {
+            "shortName": "Alphabet Inc.",
+            "sector": "Communication Services",
+            "currentPrice": 200.0,
+            "marketCap": 2400e9,
+            "totalDebt": 40e9,
+            "totalCash": 100e9,
+            "sharesOutstanding": 12e9,
+            "beta": 1.05,
+            "revenueGrowth": 0.16,
+            "grossMargins": 0.60,
+        }
+
+    monkeypatch.setattr(valuation, "get_yf_ticker", lambda _s: _FakeIter3())
+
+    # 1. Default uses annualized last_q_capex run-rate (~38.8% Y1, ~35.7% Y2, NOT 26%!)
+    res_rr = valuation.compute_valuation("ITER3_TEST", peers=[], risk_free_rate_pct=4.5)
+    assert res_rr["issuance_feed_incomplete"] is True
+    assert "NET of RSU tax withholdings" in res_rr["common_issuance_audit_note"]
+    assert "Y1 Capex=38.8% rev" in res_rr["two_stage_capex_assumptions"]
+    assert "Y2=35.7% rev" in res_rr["two_stage_capex_assumptions"]
+
+    # 2. Explicit forward_capex_pct=0.40 override via engine.handle_request
+    res_ovr = engine.handle_request({
+        "action": "valuation",
+        "ticker": "ITER3_TEST",
+        "peers": [],
+        "risk_free_rate_pct": 4.5,
+        "forward_capex_pct": 0.40,
+    })
+    assert "Y1 Capex=40.0% rev" in res_ovr["two_stage_capex_assumptions"]
+    assert "Y2=36.8% rev" in res_ovr["two_stage_capex_assumptions"]
+    assert res_ovr["two_stage_capex_dcf_base"] < res_rr["two_stage_capex_dcf_base"]
+
+
+def test_iter4_bs_iv_solver_overrides_corrupted_after_hours_yahoo_iv():
+    import pandas as pd
+    from options import analyze_option_chain_df
+
+    # Simulate after-hours Yahoo Finance option chain with corrupted impliedVolatility (0.0039 / 0.0625)
+    # alongside real mid prices at spot=282.10, 30 DTE (straddle = 12.10 + 12.13 = 24.23 -> +-8.59% -> ~38% BS IV!).
+    calls = pd.DataFrame([
+        {"strike": 282.5, "impliedVolatility": 0.0039, "bid": 11.90, "ask": 12.30, "openInterest": 1000},
+        {"strike": 302.5, "impliedVolatility": 0.0625, "bid": 4.20, "ask": 4.40, "openInterest": 800},
+        {"strike": 320.0, "impliedVolatility": 0.0625, "bid": 1.40, "ask": 1.56, "openInterest": 600},
+    ])
+    puts = pd.DataFrame([
+        {"strike": 255.0, "impliedVolatility": 0.0625, "bid": 3.25, "ask": 3.45, "openInterest": 900},
+        {"strike": 260.0, "impliedVolatility": 0.0625, "bid": 4.70, "ask": 4.90, "openInterest": 900},
+        {"strike": 282.5, "impliedVolatility": 0.0039, "bid": 11.93, "ask": 12.33, "openInterest": 1200},
+    ])
+    opt = analyze_option_chain_df(calls, puts, spot=282.10, expiry="2026-12-24", dte=30, garch_vol_pct=34.0)
+    assert opt["available"] is True
+    assert 35.0 <= opt["atm_iv_pct"] <= 42.0
+    assert opt["iv_to_garch_ratio"] > 1.0
+    assert opt["iv_regime"] != "cheap_options"
+    # OTM Put IV (K=260, mid=4.80) > OTM Call IV (K=302.5, mid=4.30) -> positive put skew (NOT 0.00 pp!)
+    assert opt["otm_put_iv_pct"] > 35.0
+    assert opt["otm_call_iv_pct"] > 30.0
+    assert opt["put_call_skew_pct"] > 0.5
+    assert opt["skew_direction"] == "put_skewed"
+
+
+def test_iter7_get_ticker_info_retries_degraded_and_never_caches_empty(monkeypatch):
+    import data
+
+    data._CACHE.clear()
+    calls = {"count": 0}
+    sleeps: list[float] = []
+
+    class _FlakyTicker:
+        def __init__(self, _sym: str):
+            calls["count"] += 1
+            if calls["count"] == 1:
+                self.info = {}  # degraded/empty on 1st attempt
+            elif calls["count"] == 2:
+                self.info = {"regularMarketPrice": 280.0, "marketCap": 3.4e12}  # valid on 2nd
+
+    monkeypatch.setattr(data.yf, "Ticker", _FlakyTicker)
+    monkeypatch.setattr(data.time, "sleep", lambda d: sleeps.append(d))
+
+    info1 = data.get_ticker_info("RETRY_TEST")
+    assert calls["count"] == 2
+    assert sleeps == [0.5]
+    assert info1["marketCap"] == 3.4e12
+
+    # Subsequent call hits cache without invoking yf.Ticker again
+    info2 = data.get_ticker_info("RETRY_TEST")
+    assert calls["count"] == 2
+    assert info2["regularMarketPrice"] == 280.0
+
+    # If all 3 attempts fail/return degraded, empty dict is NOT cached
+    data._CACHE.clear()
+    fail_calls = {"count": 0}
+
+    class _AlwaysEmptyTicker:
+        def __init__(self, _sym: str):
+            fail_calls["count"] += 1
+            self.info = {"shortName": "Degraded No Price"}  # lacks marketCap & price
+
+    monkeypatch.setattr(data.yf, "Ticker", _AlwaysEmptyTicker)
+    res_empty = data.get_ticker_info("FAIL_TEST")
+    assert fail_calls["count"] == 3
+    assert res_empty == {"shortName": "Degraded No Price"}
+    assert ("yf_info", "FAIL_TEST") not in data._CACHE
+
+
+def test_asml_pb_prioritizes_fx_normalized_equity_over_yahoo_pb(monkeypatch):
+    import pandas as pd
+    import valuation
+
+    class _FakeASML:
+        quarterly_income_stmt = pd.DataFrame(
+            {"2026-09-30": [10e9, 5e9, 4e9, 3.5e9, 4.5e9]},
+            index=["Total Revenue", "Gross Profit", "Operating Income", "Net Income", "EBITDA"],
+        )
+        quarterly_cashflow = pd.DataFrame(
+            {"2026-09-30": [5e9, -0.5e9]},
+            index=["Operating Cash Flow", "Capital Expenditure"],
+        )
+        # Equity in EUR = 20.9758e9 * 1.0965 = 23.0e9 USD -> P/B = 515e9 / 23.0e9 = 22.39x
+        quarterly_balance_sheet = pd.DataFrame(
+            {"2026-09-30": [4e9, 14e9, 20.9758321933e9]},
+            index=["Total Debt", "Cash And Cash Equivalents", "Stockholders Equity"],
+        )
+        info = {
+            "financialCurrency": "EUR",
+            "currency": "USD",
+            "_fx_rate_override": 1.0965,
+            "currentPrice": 1336.06,
+            "marketCap": 515e9,
+            "priceToBook": 1147.21,  # Corrupted 50x Yahoo P/B
+            "totalDebt": 4e9,
+            "totalCash": 14e9,
+            "sharesOutstanding": 385e6,
+            "beta": 1.2,
+        }
+
+    monkeypatch.setattr(valuation, "get_yf_ticker", lambda _s: _FakeASML())
+    res = valuation.compute_valuation("ASML_TEST", peers=[], risk_free_rate_pct=4.5)
+    assert abs(res["price_to_book"] - 22.39) < 0.05
+    assert abs(res["peer_multiples"]["target"]["price_to_book"] - 22.39) < 0.05
+
+
+def test_cost_10y_fade_dcf_extra_net_debt_and_pure_play_anchor_peers(monkeypatch):
+    import pandas as pd
+    import valuation
+
+    class _FakeCOST:
+        quarterly_income_stmt = pd.DataFrame(
+            {
+                "2026-09-30": [70e9, 9e9, 2.5e9, 2.0e9, 3.0e9, 0.05e9],
+                "2026-06-30": [70e9, 9e9, 2.5e9, 2.0e9, 3.0e9, 0.05e9],
+                "2026-03-31": [70e9, 9e9, 2.5e9, 2.0e9, 3.0e9, 0.05e9],
+                "2025-12-31": [70e9, 9e9, 2.5e9, 2.0e9, 3.0e9, 0.05e9],
+            },
+            index=["Total Revenue", "Gross Profit", "Operating Income", "Net Income", "EBITDA", "Interest Expense"],
+        )
+        # Capex = 4B (1.4% rev -> capex_cycle_flag=False), FCF = 8B
+        quarterly_cashflow = pd.DataFrame(
+            {
+                "2026-09-30": [3e9, -1e9],
+                "2026-06-30": [3e9, -1e9],
+                "2026-03-31": [3e9, -1e9],
+                "2025-12-31": [3e9, -1e9],
+            },
+            index=["Operating Cash Flow", "Capital Expenditure"],
+        )
+        quarterly_balance_sheet = pd.DataFrame(
+            {"2026-09-30": [8e9, 18e9]},
+            index=["Total Debt", "Cash And Cash Equivalents"],
+        )
+        info = {
+            "shortName": "Costco Wholesale Corporation",
+            "sector": "Consumer Defensive",
+            "industryKey": "discount-stores",
+            "currentPrice": 900.0,
+            "marketCap": 400e9,
+            "totalDebt": 8e9,
+            "totalCash": 18e9,
+            "sharesOutstanding": 444e6,
+            "beta": 0.85,
+            "revenueGrowth": 0.10,
+            "returnOnEquity": 0.284,  # 28.4% >= 20%
+            "grossMargins": 0.128,
+        }
+
+    class _FakePeer:
+        def __init__(self, name: str, gm: float):
+            self.info = {"shortName": name, "quoteType": "EQUITY", "trailingPE": 25.0, "grossMargins": gm}
+
+    peers_map = {
+        "BJ": _FakePeer("BJ's Wholesale Club", 0.18),
+        "WMT": _FakePeer("Walmart Inc.", 0.24),
+        "TGT": _FakePeer("Target Corp.", 0.28),
+        "KR": _FakePeer("The Kroger Co.", 0.22),
+        "DG": _FakePeer("Dollar General Corp.", 0.30),
+        "CASY": _FakePeer("Casey's General Stores", 0.24),
+    }
+
+    monkeypatch.setattr(
+        valuation,
+        "get_yf_ticker",
+        lambda sym: _FakeCOST() if sym == "COST" else peers_map[sym],
+    )
+
+    # 1. Base run: high-ROIC compounder emits dcf_10y_fade_base > dcf_base, and COST prioritizes BJ ahead of CASY
+    res = valuation.compute_valuation("COST", peers=["WMT", "TGT", "KR", "DG", "CASY"], risk_free_rate_pct=4.5)
+    assert res["dcf_10y_fade_base"] > res["dcf"]["dcf_base_value"]
+    assert "ROE=28.4%" in res["dcf_10y_fade_assumptions"]
+
+    peer_tickers = [p["ticker"] for p in res["peer_multiples"]["peers"]]
+    assert peer_tickers[0] == "BJ"
+    assert "CASY" not in peer_tickers  # capped at 5 -> BJ, WMT, TGT, KR, DG take priority
+
+    # 2. Pro-forma special dividend ($30/sh * 444M = $13.32B extra_net_debt) lowers dcf_10y_fade_base by ~$30/sh
+    res_div = valuation.compute_valuation(
+        "COST", peers=["WMT", "TGT", "KR", "CASY"], risk_free_rate_pct=4.5, extra_net_debt=30.0 * 444e6
+    )
+    assert abs((res["dcf_10y_fade_base"] - res_div["dcf_10y_fade_base"]) - 30.0) <= 0.10
+
+
+def test_nvda_and_critic_guards_options_quote_sanity_ev_sales_eps_anomaly_and_semi_peers(monkeypatch):
+    import pandas as pd
+    import valuation
+    from options import analyze_option_chain_df
+
+    # 1. Crossed/inverted options quote (bid=5.90 > ask=5.80 -> mid=5.85) repaired so bid <= mid <= ask and natural >= mid
+    calls = pd.DataFrame([
+        {"strike": 100.0, "impliedVolatility": 0.40, "bid": 3.90, "ask": 4.10, "openInterest": 500},
+        {"strike": 112.0, "impliedVolatility": 0.42, "bid": 2.10, "ask": 1.90, "openInterest": 400},  # crossed call: mid=2.00
+    ])
+    puts = pd.DataFrame([
+        {"strike": 90.0, "impliedVolatility": 0.44, "bid": 5.90, "ask": 5.80, "openInterest": 400},  # crossed put: mid=5.85
+        {"strike": 100.0, "impliedVolatility": 0.40, "bid": 3.80, "ask": 4.00, "openInterest": 500},
+    ])
+    opt = analyze_option_chain_df(calls, puts, spot=100.0, expiry="2026-12-24", dte=30, garch_vol_pct=35.0)
+    sc = opt["suggested_collar"]
+    assert sc["put_price_used"] == 5.85
+    assert sc["put_ask"] >= sc["put_price_used"]
+    assert sc["call_bid"] <= sc["call_price_used"]
+    assert sc["natural_net_cost"] >= sc["net_cost"]
+
+    # 2. NVDA-like:
+    #    - Audited TTM EV/Sales (ev / gaap_ttm_revenue) ahead of stale >10%-divergent info["enterpriseToRevenue"]
+    #    - Corrupted Q3 Diluted EPS ($2.70 vs implied $1.31 = 32B / 24.4B) triggers eps_feed_anomaly_flag & reconciled_ttm_eps
+    #    - Semi peers AVGO, AMD, TSM prioritized ahead of software/ad peers (GOOGL, MSFT, META)
+    class _FakeNVDA:
+        quarterly_income_stmt = pd.DataFrame(
+            {
+                "2026-10-31": [68e9, 48e9, 40e9, 32e9, 42e9, 0.05e9, 2.70, 24.4e9],  # Corrupted EPS $2.70 vs $1.31!
+                "2026-07-31": [60e9, 42e9, 35e9, 28e9, 37e9, 0.05e9, 1.15, 24.4e9],
+                "2026-04-30": [55e9, 38e9, 32e9, 25e9, 34e9, 0.05e9, 1.02, 24.4e9],
+                "2026-01-31": [50e9, 35e9, 29e9, 23e9, 31e9, 0.05e9, 0.94, 24.4e9],
+            },
+            index=[
+                "Total Revenue",
+                "Gross Profit",
+                "Operating Income",
+                "Net Income",
+                "EBITDA",
+                "Interest Expense",
+                "Diluted EPS",
+                "Diluted Average Shares",
+            ],
+        )
+        # TTM Rev = 233B, TTM NI = 108B -> reconciled TTM EPS = 108B / 24.4B = 4.43
+        quarterly_cashflow = pd.DataFrame(
+            {
+                "2026-10-31": [35e9, -1e9],
+                "2026-07-31": [30e9, -1e9],
+                "2026-04-30": [28e9, -1e9],
+                "2026-01-31": [25e9, -1e9],
+            },
+            index=["Operating Cash Flow", "Capital Expenditure"],
+        )
+        quarterly_balance_sheet = pd.DataFrame(
+            {"2026-10-31": [10e9, 50e9]},
+            index=["Total Debt", "Cash And Cash Equivalents"],
+        )
+        info = {
+            "shortName": "NVIDIA Corporation",
+            "sector": "Technology",
+            "industryKey": "semiconductors",
+            "currentPrice": 180.0,
+            "marketCap": 4392e9,       # 4392B / 108B = 40.67x GAAP P/E; 180 / 4.43 = 40.63x!
+            "enterpriseValue": 4352e9, # 4352B / 233B = 18.68x EV/Sales
+            "enterpriseToRevenue": 24.50,  # Stale >10% divergent info EV/Sales!
+            "totalDebt": 10e9,
+            "totalCash": 50e9,
+            "sharesOutstanding": 24.4e9,
+            "beta": 1.6,
+            "revenueGrowth": 0.25,
+            "grossMargins": 0.70,
+        }
+
+    class _FakePeer:
+        def __init__(self, name: str, gm: float):
+            self.info = {"shortName": name, "quoteType": "EQUITY", "trailingPE": 30.0, "grossMargins": gm}
+
+    peers_map = {
+        "AVGO": _FakePeer("Broadcom Inc.", 0.65),
+        "AMD": _FakePeer("Advanced Micro Devices", 0.52),
+        "TSM": _FakePeer("Taiwan Semiconductor", 0.56),
+        "QCOM": _FakePeer("Qualcomm Inc.", 0.56),
+        "GOOGL": _FakePeer("Alphabet Inc.", 0.58),
+        "MSFT": _FakePeer("Microsoft Corp.", 0.69),
+        "META": _FakePeer("Meta Platforms", 0.80),
+    }
+
+    monkeypatch.setattr(
+        valuation,
+        "get_yf_ticker",
+        lambda sym: _FakeNVDA() if sym == "NVDA" else peers_map[sym],
+    )
+
+    res = valuation.compute_valuation("NVDA", peers=["GOOGL", "MSFT", "META"], risk_free_rate_pct=4.5)
+
+    # Single-window audited ev_to_sales ahead of stale info["enterpriseToRevenue"]
+    assert abs(res["peer_multiples"]["target"]["ev_to_sales"] - 18.68) <= 0.02
+    assert res["yf_info_ev_sales"] == 24.50
+
+    # Corrupted Q3 EPS ($2.70 vs $1.31) flagged & reconciled
+    assert res["eps_feed_anomaly_flag"] is True
+    assert "2026-10-31" in res["eps_feed_anomaly_note"]
+    assert "$2.70" in res["eps_feed_anomaly_note"]
+    assert "$1.31" in res["eps_feed_anomaly_note"]
+    assert abs(res["reconciled_ttm_eps"] - 4.43) <= 0.01
+
+    # Semi peers AVGO, AMD, TSM included
+    peer_syms = [p["ticker"] for p in res["peer_multiples"]["peers"]]
+    assert "AVGO" in peer_syms
+    assert "AMD" in peer_syms
+    assert "TSM" in peer_syms
+
+
+def test_aapl_fcf_conversion_collar_offset_suppression_and_peer_distortion(monkeypatch):
+    import pandas as pd
+    import valuation
+    from options import analyze_option_chain_df
+
+    # 1. Deterministic FCF conversion ratios (GAAP 102.9% vs SBC-adj 86.6%) & peer_earnings_distorted
+    class _FakeAAPL:
+        quarterly_income_stmt = pd.DataFrame(
+            {"2026-09-30": [400e9, 180e9, 140e9, 132.18e9]},
+            index=["Total Revenue", "Gross Profit", "Operating Income", "Net Income"],
+        )
+        # GAAP FCF = 136.06B (102.9% NI), SBC = 21.60B -> SBC-adj = 114.46B (86.6% NI)
+        quarterly_cashflow = pd.DataFrame(
+            {"2026-09-30": [146.06e9, -10.0e9, 21.60e9]},
+            index=["Operating Cash Flow", "Capital Expenditure", "Stock Based Compensation"],
+        )
+        quarterly_balance_sheet = pd.DataFrame(
+            {"2026-09-30": [100e9, 150e9]},
+            index=["Total Debt", "Cash And Cash Equivalents"],
+        )
+        info = {
+            "shortName": "Apple Inc.",
+            "sector": "Technology",
+            "currentPrice": 250.0,
+            "marketCap": 3800e9,
+            "totalDebt": 100e9,
+            "totalCash": 150e9,
+            "sharesOutstanding": 15.2e9,
+            "beta": 1.1,
+            "grossMargins": 0.45,
+        }
+
+    class _FakeDistortedPeer:
+        info = {
+            "shortName": "Alphabet Inc.",
+            "quoteType": "EQUITY",
+            "trailingPE": 14.57,
+            "forwardPE": 18.24,
+            "returnOnEquity": 0.4429,
+            "grossMargins": 0.58,
+        }
+
+    monkeypatch.setattr(
+        valuation,
+        "get_yf_ticker",
+        lambda sym: _FakeAAPL() if sym == "AAPL_TEST" else _FakeDistortedPeer(),
+    )
+    res = valuation.compute_valuation("AAPL_TEST", peers=["GOOGL"], risk_free_rate_pct=4.5)
+    assert res["gaap_fcf_to_ni_pct"] == 102.9
+    assert res["sbc_adj_fcf_to_ni_pct"] == 86.6
+    assert res["peer_multiples"]["peers"][0]["peer_earnings_distorted"] is True
+
+    # 2. $0.10 call vs $1.89 put (<25% offset) suppresses suggested_wide_collar and recommends outright_protective_put
+    calls = pd.DataFrame([
+        {"strike": 250.0, "impliedVolatility": 0.25, "bid": 4.90, "ask": 5.10, "openInterest": 1000},
+        {"strike": 265.0, "impliedVolatility": 0.24, "bid": 1.80, "ask": 1.98, "openInterest": 800},
+        {"strike": 285.0, "impliedVolatility": 0.22, "bid": 0.08, "ask": 0.12, "openInterest": 500},  # mid = 0.10 (<25% of 1.89)
+    ])
+    puts = pd.DataFrame([
+        {"strike": 225.0, "impliedVolatility": 0.28, "bid": 1.80, "ask": 1.98, "openInterest": 900},  # mid = 1.89
+        {"strike": 250.0, "impliedVolatility": 0.25, "bid": 4.80, "ask": 5.00, "openInterest": 1000},
+    ])
+    opt = analyze_option_chain_df(calls, puts, spot=250.0, expiry="2026-12-24", dte=30, garch_vol_pct=25.0)
+    assert "suggested_wide_collar" not in opt
+    assert not opt.get("prefer_wide_collar")
+    assert opt["suggested_strategy"] == "outright_protective_put"
+    assert "<25%" in opt["collar_suppressed_reason"]
+
+
+def test_validate_bundle_catches_broken_invariants():
+    from validators import validate_bundle
+
+    broken = {
+        "ticker": "TEST",
+        "ratios": {"market_cap": 1_000_000.0},
+        "options_iv": {
+            "available": True,
+            "atm_iv_pct": 1.2,  # < 5% anomalous
+            "implied_move_pct": 8.0,
+            "suggested_collar": {
+                "call_bid": 2.50,
+                "call_price_used": 2.40,  # inverted call_bid > call_mid
+                "put_price_used": 5.00,
+                "put_ask": 4.90,          # inverted put_ask < put_mid
+                "net_cost": 2.60,
+                "natural_net_cost": 2.40, # natural < net_cost
+            },
+        },
+        "valuation": {
+            "ticker": "TEST",
+            "fx_rate_applied": 1.0,
+            "is_financial_sector": False,
+            "enterprise_value": 1_500_000.0,  # >10% away from 1,000,000 + 100,000
+            "info_net_debt": 100_000.0,
+            "eps_feed_anomaly_flag": True,
+            "eps_feed_anomaly_note": "Q3 EPS mismatch",
+            "issuance_feed_incomplete": True,
+            "earnings_distortion_flag": True,
+            "capex_cycle_flag": True,
+            "capex_to_revenue_pct": 35.0,
+            "liquidity_composition_warning": True,
+            "st_investments_pct_of_cash": 78.0,
+            "peer_multiples": {
+                "peers": [{"ticker": "TEST"}, {"ticker": "PEER1"}, {"ticker": "PEER1"}],
+            },
+        },
+    }
+
+    warns = validate_bundle(broken)
+    joined = "\n".join(warns)
+    assert "options.atm_iv_pct" in joined
+    assert "inverted call quote" in joined
+    assert "inverted put quote" in joined
+    assert "natural_net_cost" in joined
+    assert "valuation.ev_mismatch" in joined
+    assert "valuation.eps_feed_anomaly" in joined
+    assert "valuation.issuance_feed_incomplete" in joined
+    assert "valuation.earnings_distortion" in joined
+    assert "valuation.capex_cycle" in joined
+    assert "valuation.liquidity_composition" in joined
+    assert "valuation.same_issuer_peer" in joined
+    assert "valuation.duplicate_peer" in joined
+
+
+def test_gex_profile_and_volume_confluence():
+    import pandas as pd
+    from options import _bs_gamma, compute_gex_profile, compute_gex_volume_confluence
+
+    # 1. _bs_gamma sanity
+    g_atm = _bs_gamma(100.0, 100.0, 30.0 / 365.0, 0.045, 0.30)
+    assert g_atm > 0.04
+    assert _bs_gamma(0.0, 100.0, 0.1, 0.045, 0.30) == 0.0
+    assert _bs_gamma(100.0, 100.0, 0.0, 0.045, 0.30) == 0.0
+
+    # 2. Positive gamma chain: large call OI at 110 (Call Wall), moderate put OI at 90 (Put Wall)
+    calls = pd.DataFrame([
+        {"strike": 100.0, "impliedVolatility": 0.30, "bid": 3.4, "ask": 3.6, "openInterest": 1000},
+        {"strike": 110.0, "impliedVolatility": 0.28, "bid": 0.8, "ask": 1.0, "openInterest": 15000},
+    ])
+    puts = pd.DataFrame([
+        {"strike": 90.0, "impliedVolatility": 0.34, "bid": 1.2, "ask": 1.4, "openInterest": 5000},
+        {"strike": 100.0, "impliedVolatility": 0.30, "bid": 3.2, "ask": 3.4, "openInterest": 500},
+    ])
+    gex_pos = compute_gex_profile([(calls, puts, 30, "2026-12-24")], spot=100.0, rf=0.045)
+    assert gex_pos["gamma_regime"] == "positive_gamma"
+    assert gex_pos["total_net_gex_m"] > 0.0
+    assert gex_pos["call_wall"] == 110.0
+    assert gex_pos["put_wall"] == 90.0
+    assert gex_pos["gamma_flip"] is not None
+    assert 85.0 <= gex_pos["gamma_flip"] <= 115.0
+    assert gex_pos["expiries_included"] == ["2026-12-24"]
+
+    # 3. Confluence: Put Wall 90 near VAL 90.5 -> Support Floor; Call Wall 110 near VAH 109.5 -> Resistance Ceiling
+    vol_rep = {
+        "latest_price": 100.0,
+        "atr_14": 3.0,
+        "volume_profile": {
+            "poc": 99.0,
+            "val": 90.5,
+            "vah": 109.5,
+            "nearest_support": 90.5,
+            "nearest_resistance": 109.5,
+            "hvn_levels": [90.5, 99.0, 109.5],
+            "lvn_levels": [95.0],
+        },
+    }
+    conf_pos = compute_gex_volume_confluence(vol_rep, {"spot_price": 100.0, "gex_profile": gex_pos})
+    assert conf_pos["regime_confluence"] == "Volatility-Dampened Range (Positive Gamma inside Value Area)"
+    interps = {z["interpretation"] for z in conf_pos["confluence_zones"]}
+    assert "Institutional Support Floor" in interps
+    assert "Institutional Pin / Resistance Ceiling" in interps
+
+    # 4. Negative gamma + nearest_support=None -> Double Air-Pocket
+    puts_heavy = pd.DataFrame([
+        {"strike": 95.0, "impliedVolatility": 0.35, "bid": 1.8, "ask": 2.0, "openInterest": 20000},
+    ])
+    calls_light = pd.DataFrame([
+        {"strike": 105.0, "impliedVolatility": 0.28, "bid": 1.0, "ask": 1.2, "openInterest": 1000},
+    ])
+    gex_neg = compute_gex_profile([(calls_light, puts_heavy, 30, "2026-12-24")], spot=100.0, rf=0.045)
+    assert gex_neg["gamma_regime"] == "negative_gamma"
+    conf_neg = compute_gex_volume_confluence(
+        {"latest_price": 100.0, "atr_14": 3.0, "volume_profile": {"poc": 102.0, "val": 98.0, "vah": 105.0, "nearest_support": None, "hvn_levels": [], "lvn_levels": [100.0]}},
+        {"spot_price": 100.0, "gex_profile": gex_neg},
+    )
+    assert conf_neg["regime_confluence"] == "Double Air-Pocket (Negative Gamma + Thin Volume Support)"
+
+
+def test_compute_valuation_overrides_stale_yfinance_ev(monkeypatch):
+    import pandas as pd
+    import valuation
+
+    class _FakeTicker:
+        info = {
+            "sector": "Communication Services",
+            "industry": "Internet Content & Information",
+            "currentPrice": 273.10,
+            "marketCap": 3_360_000_000_000.0,
+            "enterpriseValue": 3_330_000_000_000.0,  # Stale yfinance EV (~2.1% off reconciled $3.263T)
+            "totalDebt": 150_330_000_000.0,
+            "totalCash": 265_100_000_000.0,  # net_cash = 114.77B -> info_net_debt = -114.77B
+            "sharesOutstanding": 12_300_000_000.0,
+            "beta": 1.15,
+            "revenueGrowth": 0.15,
+            "grossMargins": 0.6086,
+            "operatingMargins": 0.3332,
+        }
+        quarterly_income_stmt = pd.DataFrame(
+            {
+                "2026-09-30": [127.58e9, 77.64e9, 40.58e9, 30.0e9, 46.0e9],
+                "2026-06-30": [120.00e9, 73.00e9, 40.77e9, 29.0e9, 46.0e9],
+                "2026-03-31": [115.00e9, 70.00e9, 39.70e9, 28.0e9, 45.0e9],
+                "2025-12-31": [108.54e9, 66.00e9, 35.93e9, 25.0e9, 43.0e9],
+            },
+            index=["Total Revenue", "Gross Profit", "Operating Income", "Net Income", "EBITDA"],
+        )
+        quarterly_balance_sheet = pd.DataFrame(
+            {
+                "2026-09-30": [141.92e9, 265.10e9, 18.02e9],
+                "2025-12-31": [100.00e9, 200.00e9, 0.0],
+            },
+            index=["Total Debt", "Cash Cash Equivalents And Short Term Investments", "Preferred Stock"],
+        )
+        quarterly_cashflow = pd.DataFrame(
+            {
+                "2026-09-30": [42.29e9, -51.36e9],
+                "2026-06-30": [39.07e9, -44.92e9],
+                "2026-03-31": [45.79e9, -35.67e9],
+                "2025-12-31": [52.41e9, -27.86e9],
+            },
+            index=["Operating Cash Flow", "Capital Expenditure"],
+        )
+
+    monkeypatch.setattr(valuation, "get_yf_ticker", lambda sym: _FakeTicker())
+    res = valuation.compute_valuation("GOOGL_EV_TEST", peers=[], risk_free_rate_pct=4.85)
+    expected_ev = 3_360_000_000_000.0 + (150_330_000_000.0 - 265_100_000_000.0) + 18_020_000_000.0
+    assert res["enterprise_value"] == round(expected_ev)
+    expected_ev_ebitda = expected_ev / 180.0e9
+    assert abs(res["gaap_ttm_ev_ebitda"] - expected_ev_ebitda) < 0.05
+
+
+def test_fhs_captures_volatility_spike_and_fat_tails():
+    from datetime import date, timedelta
+    rng = np.random.default_rng(7)
+    # 180 calm days (~1% daily vol) followed by 20 stressed days (~4% daily vol + fat-tail shock)
+    calm_rets = rng.normal(0.0004, 0.010, size=180)
+    stress_rets = rng.normal(-0.004, 0.042, size=20)
+    stress_rets[-1] = -0.075
+    rets = np.concatenate([calm_rets, stress_rets])
+
+    prices = [100.0]
+    for r in rets:
+        prices.append(prices[-1] * (1.0 + float(r)))
+
+    start = date(2026, 1, 2)
+    bars = []
+    for idx, close_p in enumerate(prices):
+        d = (start + timedelta(days=idx)).isoformat()
+        bars.append({
+            "date": d,
+            "open": round(close_p * 0.998, 4),
+            "high": round(close_p * 1.012, 4),
+            "low": round(close_p * 0.988, 4),
+            "close": round(close_p, 4),
+            "volume": 2_000_000,
+        })
+
+    res = compute_volatility_quant({
+        "action": "volatility_quant",
+        "ticker": "FHS_TEST",
+        "bars": bars,
+        "risk_free_rate_pct": 4.0,
+    })
+    assert res["tail_risk_method"] == "garch_t_fhs"
+    # FHS adapts to the recent volatility spike, whereas unconditional HS is anchored to the calm 180 days.
+    assert res["var_95_daily_pct"] < res["var_95_hs_pct"]
+    assert res["cvar_95_daily_pct"] <= res["var_95_daily_pct"]
+    assert res["var_99_daily_pct"] <= res["var_95_daily_pct"]
+    assert res["cvar_99_daily_pct"] <= res["var_99_daily_pct"]
+    assert res["var_95_student_t_pct"] < 0
+    assert res["cvar_95_student_t_pct"] <= res["var_95_student_t_pct"]
+    assert res["var_95_normal_pct"] < 0
+    assert "return_skewness" in res and "return_excess_kurtosis" in res
+
+    # Short series (<60 bars) falls back cleanly to historical_simulation_fallback.
+    short_res = compute_volatility_quant({
+        "action": "volatility_quant",
+        "ticker": "SHORT_TEST",
+        "bars": bars[:40],
+        "risk_free_rate_pct": 4.0,
+    })
+    assert short_res["tail_risk_method"] == "historical_simulation_fallback"
+    assert short_res["var_95_daily_pct"] == short_res["var_95_hs_pct"]
+    assert short_res["cvar_95_daily_pct"] <= short_res["var_95_daily_pct"]
 
 
 def test_serve_ndjson_persistent_worker_and_error_recovery():
@@ -1617,3 +2445,172 @@ def test_serve_ndjson_persistent_worker_and_error_recovery():
         if proc.poll() is None:
             proc.kill()
             proc.wait(timeout=5)
+
+
+def test_fhs_gjr_leverage_diagnostics_evt_and_5d_recursion():
+    from models import fit_garch, fit_garch_fhs
+
+    # Simulate a 350-day Student-t GJR-GARCH(1,1,1) series with clear leverage effect (gamma > 0)
+    rng = np.random.default_rng(123)
+    n = 350
+    omega, alpha, gamma, beta = 0.08, 0.03, 0.18, 0.80
+    sigma2 = np.empty(n, dtype=np.float64)
+    rets_pct = np.empty(n, dtype=np.float64)
+    sigma2[0] = omega / (1.0 - alpha - 0.5 * gamma - beta)
+    z = rng.standard_t(df=6, size=n) * np.sqrt((6.0 - 2.0) / 6.0)
+    for t in range(n):
+        if t > 0:
+            eps_prev = rets_pct[t - 1]
+            sigma2[t] = omega + (alpha + gamma * (1.0 if eps_prev < 0.0 else 0.0)) * (eps_prev ** 2) + beta * sigma2[t - 1]
+        rets_pct[t] = 0.03 + np.sqrt(sigma2[t]) * z[t]
+    # Add a sharp negative shock on the final day so conditional vol spikes well above unconditional vol
+    rets_pct[-1] = -6.5
+    simple_rets = rets_pct / 100.0
+
+    # Backward-compatible 3-tuple fit_garch still works
+    gv, g5, gnu = fit_garch(simple_rets)
+    assert gv is not None and gv > 0
+    assert g5 is not None and g5 > 0
+    assert gnu is not None and gnu > 2.0
+
+    res = fit_garch_fhs(simple_rets)
+    assert res["garch_model_type"] == "gjr_garch_111"
+    assert res["garch_gamma"] is not None and res["garch_gamma"] > 0.0
+
+    # Ljung-Box diagnostics present and finite
+    assert 0.0 <= res["fhs_lb_z_pvalue"] <= 1.0
+    assert 0.0 <= res["fhs_lb_z2_pvalue"] <= 1.0
+    assert isinstance(res["fhs_diagnostics_ok"], bool)
+
+    # 5-day path-dependent FHS VaR/CVaR present and diverges from naive sqrt(5) scaling after a vol spike
+    assert res["var_95_5d_fhs_pct"] < res["var_95_fhs_pct"] < 0.0
+    assert res["cvar_95_5d_fhs_pct"] <= res["var_95_5d_fhs_pct"]
+    naive_5d_var = res["var_95_fhs_pct"] * np.sqrt(5.0)
+    assert res["var_95_5d_fhs_pct"] > naive_5d_var
+    assert abs(res["var_95_5d_fhs_pct"] - naive_5d_var) > 0.15
+
+    # 99% tail metadata + POT/GPD EVT 99% VaR/CVaR
+    assert res["fhs_resid_count"] == n
+    assert res["fhs_99_tail_obs"] >= 1
+    assert isinstance(res["fhs_thin_99_tail"], bool)
+    assert res["var_99_evt_pct"] is not None and res["var_99_evt_pct"] < res["var_95_fhs_pct"]
+    assert res["cvar_99_evt_pct"] is not None and res["cvar_99_evt_pct"] <= res["var_99_evt_pct"]
+
+    # Strongly autocorrelated series should fail Ljung-Box residual diagnostics
+    ar_rets = np.zeros(200, dtype=np.float64)
+    eps = rng.normal(0.0, 0.01, size=200)
+    for t in range(1, 200):
+        ar_rets[t] = 0.75 * ar_rets[t - 1] + eps[t]
+    ar_res = fit_garch_fhs(ar_rets)
+    assert ar_res["fhs_lb_z_pvalue"] < 0.05
+    assert ar_res["fhs_diagnostics_ok"] is False
+
+
+def test_fhs_ewma_vt_fallback_on_nonconvergent_garch(monkeypatch):
+    import models
+    from datetime import date, timedelta
+
+    bars, _ = _make_synthetic_bars(150)
+
+    class _NonConvergentFit:
+        convergence_flag = 4
+        params = {"omega": 0.1, "alpha[1]": 0.5, "gamma[1]": 0.2, "beta[1]": 0.6}
+
+    class _FakeArchModel:
+        def fit(self, *args, **kwargs):
+            return _NonConvergentFit()
+
+    monkeypatch.setattr(models, "arch_model", lambda *args, **kwargs: _FakeArchModel())
+
+    res = compute_volatility_quant({
+        "action": "volatility_quant",
+        "ticker": "EWMA_FB",
+        "bars": bars,
+        "risk_free_rate_pct": 4.0,
+    })
+    assert res["garch_model_type"] == "ewma_vt_fallback"
+    assert res["tail_risk_method"] == "ewma_fhs_fallback"
+    assert "garch_nu" not in res
+    assert "garch_gamma" not in res
+    assert res["garch_vol_annualized_pct"] > 0.0
+    assert res["var_95_daily_pct"] < 0.0
+    assert res["cvar_95_daily_pct"] <= res["var_95_daily_pct"]
+    assert res["var_95_5d_fhs_pct"] < res["var_95_daily_pct"]
+    assert res["cvar_95_5d_fhs_pct"] <= res["var_95_5d_fhs_pct"]
+
+
+def test_sanitize_returns_for_fhs_bad_ticks_and_stale_bars():
+    from data import sanitize_returns_for_fhs
+
+    # Normal series + 2 stale zero-vol flat bars + 1 unadjusted split (+200%) + 1 bad-tick 1-day reversal (+80%, -44.4%)
+    closes = [100.0, 101.0, 101.0, 101.0, 102.0, 306.0, 308.0, 554.4, 308.0, 310.0]
+    vols = [1000.0, 1000.0, 0.0, 0.0, 1000.0, 1000.0, 1000.0, 1000.0, 1000.0, 1000.0]
+
+    clean, meta = sanitize_returns_for_fhs(np.array(closes), np.array(vols))
+    assert meta["fhs_stale_bars_removed"] == 2
+    # +200% split (1 bar) + 1-day reversal pair (+80% and -44.4% -> 2 bars) = 3 bad ticks removed
+    assert meta["fhs_bad_ticks_removed"] == 3
+    assert len(clean) == (len(closes) - 1) - 2 - 3
+    assert np.all(np.abs(clean) < 0.10)
+
+    # Also verify compute_volatility_quant surfaces hygiene counters
+    bars, _ = _make_synthetic_bars(100)
+    # Inject a stale zero-volume flat bar at index 30 and a bad-tick reversal spike at index 60
+    bars[30]["close"] = bars[29]["close"]
+    bars[30]["volume"] = 0.0
+    bars[60]["close"] = bars[59]["close"] * 1.85
+    vol_res = compute_volatility_quant({"action": "volatility_quant", "ticker": "HYG_TEST", "bars": bars})
+    assert vol_res["fhs_stale_bars_removed"] == 1
+    assert vol_res["fhs_bad_ticks_removed"] == 2
+
+
+def test_christoffersen_mcneil_frey_and_oos_fhs_backtest():
+    from models import backtest_fhs_oos, christoffersen_backtest, mcneil_frey_es_test
+
+    # 1. Christoffersen: well-spaced 5% hits pass UC, IND, CC
+    hits_ok = np.zeros(200, dtype=np.int64)
+    hits_ok[10::20] = 1  # exactly 10 hits (5.0%), evenly spaced -> no clustering
+    cc_ok = christoffersen_backtest(hits_ok, alpha=0.05)
+    assert cc_ok["n_obs"] == 200 and cc_ok["n_exceedances"] == 10
+    assert cc_ok["kupiec_uc_pvalue"] > 0.90
+    assert cc_ok["christoffersen_ind_pvalue"] > 0.30
+    assert cc_ok["christoffersen_cc_pvalue"] > 0.50
+
+    # Clustered 5% hits (10 consecutive hits in 200 days) pass UC but FAIL Markov independence & CC
+    hits_clustered = np.zeros(200, dtype=np.int64)
+    hits_clustered[50:60] = 1
+    cc_bad = christoffersen_backtest(hits_clustered, alpha=0.05)
+    assert cc_bad["kupiec_uc_pvalue"] > 0.90
+    assert cc_bad["christoffersen_ind_pvalue"] < 0.001
+    assert cc_bad["christoffersen_cc_pvalue"] < 0.001
+
+    # 2. McNeil-Frey ES test: unbiased ES passes; underestimated ES fails one-sided test
+    rng = np.random.default_rng(99)
+    n = 400
+    sig = np.full(n, 2.0)
+    var_s = np.full(n, -3.0)
+    r_series = np.clip(rng.normal(0.0, 1.0, size=n), -2.5, 2.5)
+    # Inject 25 VaR breaches centered around -4.5
+    breach_idx = np.arange(10, 260, 10)
+    r_series[breach_idx] = -4.5 + rng.normal(0.0, 0.3, size=len(breach_idx))
+
+    mf_ok = mcneil_frey_es_test(r_series, var_s, np.full(n, -4.5), sig)
+    assert mf_ok["n_exceedances"] == len(breach_idx)
+    assert mf_ok["pvalue_two_sided"] > 0.10
+
+    mf_under = mcneil_frey_es_test(r_series, var_s, np.full(n, -3.2), sig)
+    assert mf_under["n_exceedances"] == len(breach_idx)
+    assert mf_under["mean_std_exceedance"] < -0.4
+    assert mf_under["t_stat"] < -3.0
+    assert mf_under["pvalue_underest"] < 0.001
+
+    # 3. Expanding OOS FHS backtest (no look-ahead)
+    bars, _ = _make_synthetic_bars(240)
+    close = bars_to_dataframe(bars)["Close"].to_numpy(dtype=np.float64)
+    rets = (close[1:] - close[:-1]) / close[:-1]
+    bt = backtest_fhs_oos(rets, alpha=0.05, min_window=120, refit_every=25)
+    assert bt["n_oos"] == len(rets) - 120
+    assert bt["christoffersen"]["n_obs"] == bt["n_oos"]
+    assert "kupiec_uc_pvalue" in bt["christoffersen"]
+    assert "christoffersen_cc_pvalue" in bt["christoffersen"]
+    assert "n_exceedances" in bt["mcneil_frey"]

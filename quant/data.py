@@ -34,14 +34,63 @@ def ttl_cache_set(key: tuple[Any, ...], value: Any, ttl: float = DEFAULT_CACHE_T
     _CACHE[key] = (time.monotonic() + ttl, value)
 
 
-def get_yf_ticker(ticker: str) -> yf.Ticker:
-    """Return a cached yfinance.Ticker instance for ticker."""
+def _is_valid_ticker_info(raw: Any) -> bool:
+    """Return True if raw info dict has at least marketCap or a market price."""
+    return isinstance(raw, dict) and (
+        raw.get("marketCap") is not None
+        or raw.get("regularMarketPrice") is not None
+        or raw.get("currentPrice") is not None
+    )
+
+
+def get_ticker_info(ticker: str) -> dict[str, Any]:
+    """Fetch yfinance Ticker.info with 2 retries (0.5s, 1.5s) on empty/degraded responses; never caches empty dicts."""
+    norm = ticker.strip().upper()
+    cache_key = ("yf_info", norm)
+    hit, cached = ttl_cache_get(cache_key)
+    if hit and isinstance(cached, dict):
+        return dict(cached)
+
+    last_dict: dict[str, Any] = {}
+    for delay in (0.0, 0.5, 1.5):
+        if delay > 0.0:
+            time.sleep(delay)
+        try:
+            raw = yf.Ticker(norm).info
+            if _is_valid_ticker_info(raw):
+                info = dict(raw)
+                ttl_cache_set(cache_key, info)
+                return info
+            if isinstance(raw, dict):
+                last_dict = dict(raw)
+        except Exception:
+            continue
+    return last_dict
+
+
+class _ResilientTicker:
+    """Proxy around yf.Ticker that routes .info through get_ticker_info with retry/backoff."""
+
+    def __init__(self, norm: str, inner: yf.Ticker) -> None:
+        self._norm = norm
+        self._inner = inner
+
+    @property
+    def info(self) -> dict[str, Any]:
+        return get_ticker_info(self._norm)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
+
+
+def get_yf_ticker(ticker: str) -> Any:
+    """Return a cached resilient yfinance.Ticker proxy for ticker."""
     norm = ticker.strip().upper()
     key = ("yf_ticker", norm)
     hit, cached = ttl_cache_get(key)
     if hit:
         return cached
-    t = yf.Ticker(norm)
+    t = _ResilientTicker(norm, yf.Ticker(norm))
     ttl_cache_set(key, t)
     return t
 
@@ -61,6 +110,66 @@ def last_finite(arr: np.ndarray) -> float | None:
     if not math.isfinite(val):
         return None
     return val
+
+
+def sanitize_returns_for_fhs(
+    close: np.ndarray,
+    volume: np.ndarray | None = None,
+) -> tuple[np.ndarray, dict[str, int]]:
+    """Compute clean simple daily returns for FHS, removing stale zero-vol flat bars and bad-tick/split spikes."""
+    close_arr = np.asarray(close, dtype=np.float64)
+    if len(close_arr) < 2:
+        return np.array([], dtype=np.float64), {
+            "fhs_bad_ticks_removed": 0,
+            "fhs_stale_bars_removed": 0,
+        }
+
+    valid_mask = (
+        np.isfinite(close_arr[:-1])
+        & np.isfinite(close_arr[1:])
+        & (close_arr[:-1] > 0.0)
+        & (close_arr[1:] > 0.0)
+    )
+    c0 = close_arr[:-1][valid_mask]
+    c1 = close_arr[1:][valid_mask]
+    if len(c0) == 0:
+        return np.array([], dtype=np.float64), {
+            "fhs_bad_ticks_removed": 0,
+            "fhs_stale_bars_removed": 0,
+        }
+
+    rets = (c1 - c0) / c0
+
+    stale_bars_removed = 0
+    if volume is not None and len(volume) == len(close_arr):
+        vol_arr = np.asarray(volume, dtype=np.float64)
+        has_pos_vol = bool(np.any(np.isfinite(vol_arr) & (vol_arr > 0.0)))
+        if has_pos_vol:
+            vol1 = vol_arr[1:][valid_mask]
+            stale_mask = np.isfinite(vol1) & (vol1 == 0.0) & (np.abs(rets) < 1e-12)
+            stale_bars_removed = int(np.sum(stale_mask))
+            if stale_bars_removed > 0:
+                rets = rets[~stale_mask]
+
+    bad_mask = (rets > 1.50) | (rets < -0.75)
+    for i in range(len(rets) - 1):
+        r0 = float(rets[i])
+        r1 = float(rets[i + 1])
+        if (
+            abs(r0) > 0.50
+            and abs(r1) > 0.35
+            and (r0 * r1 < 0.0)
+            and abs((1.0 + r0) * (1.0 + r1) - 1.0) < 0.15
+        ):
+            bad_mask[i] = True
+            bad_mask[i + 1] = True
+
+    bad_ticks_removed = int(np.sum(bad_mask))
+    clean_rets = rets[~bad_mask] if bad_ticks_removed > 0 else rets
+    return clean_rets, {
+        "fhs_bad_ticks_removed": bad_ticks_removed,
+        "fhs_stale_bars_removed": stale_bars_removed,
+    }
 
 
 def bars_to_dataframe(bars: list[dict[str, Any]]) -> pd.DataFrame:
@@ -93,7 +202,7 @@ def fetch_yf_ohlcv(ticker: str, lookback_days: int) -> pd.DataFrame:
         return cached.copy()
 
     end_dt = datetime.now(timezone.utc).date() + timedelta(days=1)
-    start_dt = end_dt - timedelta(days=max(lookback_days, 30))
+    start_dt = end_dt - timedelta(days=max(lookback_days, 30) + 20)
     hist = get_yf_ticker(norm).history(
         start=start_dt.isoformat(),
         end=end_dt.isoformat(),

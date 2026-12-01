@@ -450,6 +450,16 @@ def compute_ttm_fcf_from_cashflow(cf_df: pd.DataFrame | None) -> dict[str, float
     ttm_preferred_issuance = _sum_q_cols(cf_df, ["Preferred Stock Issuance", "Issuance Of Preferred Stock"], q_cols)
     ttm_capital_stock_issuance = _sum_q_cols(cf_df, ["Issuance Of Capital Stock"], q_cols)
 
+    # Count non-zero quarters of common stock issuance across the 4 quarterly cash-flow columns
+    common_issuance_nonzero_qs = 0
+    for col in q_cols:
+        for cname in ("Common Stock Issuance", "Proceeds From Issuance Of Common Stock", "Issuance Of Capital Stock"):
+            if cname in cf_df.index:
+                val = pd.to_numeric(cf_df.loc[cname, col], errors="coerce")
+                if pd.notna(val) and abs(float(val)) > 1e-6:
+                    common_issuance_nonzero_qs += 1
+                    break
+
     if (
         ttm_common_issuance is not None
         or ttm_preferred_issuance is not None
@@ -465,6 +475,15 @@ def compute_ttm_fcf_from_cashflow(cf_df: pd.DataFrame | None) -> dict[str, float
     stock_repurchase = abs(raw_repurch) if raw_repurch is not None else None
     debt_issuance = _sum_q_cols(cf_df, ["Issuance Of Debt", "Long Term Debt Issuance"], q_cols)
 
+    zero_buyback_quarters: list[str] = []
+    for col in q_cols:
+        if "Repurchase Of Capital Stock" in cf_df.index:
+            v = pd.to_numeric(cf_df.loc["Repurchase Of Capital Stock", col], errors="coerce")
+            if pd.isna(v) or abs(float(v)) < 1e-9:
+                zero_buyback_quarters.append(str(col)[:10])
+        else:
+            zero_buyback_quarters.append(str(col)[:10])
+
     return {
         "gaap_ttm_fcf": gaap_fcf,
         "sbc_adjusted_fcf": sbc_adj,
@@ -475,10 +494,55 @@ def compute_ttm_fcf_from_cashflow(cf_df: pd.DataFrame | None) -> dict[str, float
         "qoq_capex_growth_pct": qoq_capex_growth_pct,
         "ttm_common_issuance": ttm_common_issuance,
         "ttm_preferred_issuance": ttm_preferred_issuance,
+        "ttm_capital_stock_issuance": ttm_capital_stock_issuance,
+        "common_issuance_nonzero_qs": common_issuance_nonzero_qs,
         "ttm_stock_issuance": stock_issuance,
         "ttm_stock_repurchase": stock_repurchase,
         "ttm_debt_issuance": debt_issuance,
+        "zero_buyback_quarters": zero_buyback_quarters,
     }
+
+
+def extract_bs_equity_issuance_signals(bs_df: pd.DataFrame | None) -> dict[str, float | None]:
+    """Extract balance-sheet Preferred Stock level / 4Q delta and Common Stock + APIC 4Q delta (unscaled, >= 0)."""
+    out: dict[str, float | None] = {
+        "preferred_stock_bs": None,
+        "preferred_stock_bs_4q_delta": None,
+        "common_apic_4q_delta_gross": None,
+    }
+    if bs_df is None or bs_df.empty:
+        return out
+    cols = sorted(list(bs_df.columns), key=lambda c: str(c), reverse=True)[:4]
+
+    def _col_val(names: list[str], col: Any) -> float | None:
+        for n in names:
+            if n in bs_df.index:
+                v = pd.to_numeric(bs_df.loc[n, col], errors="coerce")
+                if pd.notna(v) and math.isfinite(float(v)):
+                    return float(v)
+        return None
+
+    pref_names = ["Preferred Stock", "Preferred Stock Equity"]
+    latest_pref = _col_val(pref_names, cols[0])
+    oldest_pref = _col_val(pref_names, cols[-1])
+    out["preferred_stock_bs"] = latest_pref if latest_pref is not None else 0.0
+    if len(cols) >= 2:
+        out["preferred_stock_bs_4q_delta"] = max(0.0, (latest_pref or 0.0) - (oldest_pref or 0.0))
+    else:
+        out["preferred_stock_bs_4q_delta"] = 0.0
+
+    def _common_apic(col: Any) -> float | None:
+        cs = _col_val(["Common Stock"], col)
+        apic = _col_val(["Additional Paid In Capital"], col)
+        if cs is None and apic is None:
+            return None
+        return (cs or 0.0) + (apic or 0.0)
+
+    latest_ca = _common_apic(cols[0])
+    oldest_ca = _common_apic(cols[-1])
+    if len(cols) >= 2 and latest_ca is not None and oldest_ca is not None:
+        out["common_apic_4q_delta_gross"] = max(0.0, latest_ca - oldest_ca)
+    return out
 
 
 def extract_quarterly_non_op_gaps(inc_df: pd.DataFrame | None, fx_rate: float = 1.0) -> list[dict[str, Any]]:
@@ -570,6 +634,7 @@ def _extract_peer_row(
     force_none_pe: bool = False,
     ev_ebitda_override: float | None = None,
     force_none_ev_ebitda: bool = False,
+    ev_sales_override: float | None = None,
     force_none_ev_sales: bool = False,
     rev_override: float | None = None,
     equity_override: float | None = None,
@@ -608,6 +673,8 @@ def _extract_peer_row(
 
     if force_none_ev_sales:
         ev_sales_val = None
+    elif ev_sales_override is not None:
+        ev_sales_val = ev_sales_override
     elif fx_ev is not None and info.get("totalRevenue") and float(info["totalRevenue"]) > 0:
         ev_sales_val = fx_ev / (float(info["totalRevenue"]) * fx_rate)
     else:
@@ -620,9 +687,14 @@ def _extract_peer_row(
     else:
         p_s_val = info.get("priceToSalesTrailing12Months")
 
-    p_b_val = info.get("priceToBook")
-    if p_b_val is None and mcap and float(mcap) > 0 and equity_override and float(equity_override) > 0:
+    if mcap and float(mcap) > 0 and equity_override and float(equity_override) > 0:
         p_b_val = float(mcap) / float(equity_override)
+    else:
+        raw_pb = info.get("priceToBook")
+        if fx_rate != 1.0 and raw_pb is not None and math.isfinite(float(raw_pb)) and float(raw_pb) > 500.0:
+            p_b_val = None
+        else:
+            p_b_val = raw_pb
 
     p_tbv_val = (
         (float(mcap) / float(tbv_override))
@@ -637,10 +709,23 @@ def _extract_peer_row(
         else None
     )
 
+    roe_pct_val = round_opt(info["returnOnEquity"] * 100.0, 2) if info.get("returnOnEquity") is not None else None
+    pe_r = round_opt(pe_val, 2)
+    fwd_pe_r = round_opt(fwd_pe_val, 2)
+    peer_earnings_distorted = bool(
+        pe_r is not None
+        and fwd_pe_r is not None
+        and pe_r > 0.0
+        and fwd_pe_r > 0.0
+        and pe_r < 0.85 * fwd_pe_r
+        and roe_pct_val is not None
+        and roe_pct_val >= 35.0
+    )
+
     return {
         "ticker": symbol,
-        "pe": round_opt(pe_val, 2),
-        "forward_pe": round_opt(fwd_pe_val, 2),
+        "pe": pe_r,
+        "forward_pe": fwd_pe_r,
         "ev_to_ebitda": round_opt(ev_ebitda_val, 2),
         "ev_to_sales": round_opt(ev_sales_val, 2),
         "price_to_sales": round_opt(p_s_val, 2),
@@ -649,7 +734,8 @@ def _extract_peer_row(
         "price_to_fcf": round_opt(p_fcf, 2),
         "gross_margin_pct": round_opt(info["grossMargins"] * 100.0, 2) if info.get("grossMargins") is not None else None,
         "operating_margin_pct": round_opt(info["operatingMargins"] * 100.0, 2) if info.get("operatingMargins") is not None else None,
-        "roe_pct": round_opt(info["returnOnEquity"] * 100.0, 2) if info.get("returnOnEquity") is not None else None,
+        "roe_pct": roe_pct_val,
+        "peer_earnings_distorted": True if peer_earnings_distorted else None,
     }
 
 
@@ -711,6 +797,99 @@ def _issuer_identity(info: dict[str, Any]) -> tuple[str | None, str, set[str], s
     return (cik or None, _normalize_issuer_name(info), domains, _normalize_phone_zip(info))
 
 
+_SUBINDUSTRY_ANCHOR_PEERS: dict[str, list[str]] = {
+    "COST": ["BJ", "WMT", "TGT", "KR"],
+    "BJ": ["COST", "WMT", "TGT", "KR"],
+    "WMT": ["COST", "TGT", "KR", "AMZN"],
+    "TGT": ["WMT", "COST", "BJ", "KR"],
+    "NVDA": ["AVGO", "AMD", "TSM", "QCOM"],
+    "AMD": ["NVDA", "AVGO", "INTC", "TSM"],
+    "AVGO": ["NVDA", "AMD", "QCOM", "TXN"],
+}
+
+_INDUSTRY_KEY_ANCHOR_PEERS: dict[str, list[str]] = {
+    "discount-stores": ["COST", "BJ", "WMT", "TGT", "KR"],
+    "semiconductors": ["NVDA", "AVGO", "AMD", "TSM", "QCOM"],
+}
+
+
+def check_quarterly_eps_anomalies(inc_df: pd.DataFrame | None, fx_rate: float = 1.0) -> dict[str, Any]:
+    """Flag quarters where reported Diluted EPS diverges >25% from Net Income / Diluted Average Shares."""
+    if inc_df is None or inc_df.empty:
+        return {"eps_feed_anomaly_flag": False, "eps_feed_anomaly_note": None, "latest_diluted_shares": None}
+    q_cols = sorted(list(inc_df.columns), key=lambda c: str(c), reverse=True)[:4]
+    ni_name = next((n for n in ("Net Income Common Stockholders", "Net Income") if n in inc_df.index), None)
+    eps_name = next((n for n in ("Diluted EPS", "Basic EPS") if n in inc_df.index), None)
+    sh_name = next((n for n in ("Diluted Average Shares", "Basic Average Shares") if n in inc_df.index), None)
+
+    latest_diluted_shares: float | None = None
+    if sh_name:
+        for col in q_cols:
+            sh_raw = pd.to_numeric(inc_df.loc[sh_name, col], errors="coerce")
+            if pd.notna(sh_raw) and math.isfinite(float(sh_raw)) and float(sh_raw) > 0.0:
+                latest_diluted_shares = float(sh_raw)
+                break
+
+    if not (ni_name and eps_name and sh_name):
+        return {"eps_feed_anomaly_flag": False, "eps_feed_anomaly_note": None, "latest_diluted_shares": latest_diluted_shares}
+
+    anomalies: list[str] = []
+    for col in q_cols:
+        ni_raw = pd.to_numeric(inc_df.loc[ni_name, col], errors="coerce")
+        eps_raw = pd.to_numeric(inc_df.loc[eps_name, col], errors="coerce")
+        sh_raw = pd.to_numeric(inc_df.loc[sh_name, col], errors="coerce")
+        if pd.notna(ni_raw) and pd.notna(eps_raw) and pd.notna(sh_raw):
+            ni_v = float(ni_raw) * fx_rate
+            rep_eps = float(eps_raw) * fx_rate
+            sh_v = float(sh_raw)
+            if ni_v > 0.0 and rep_eps > 0.0 and sh_v > 0.0:
+                implied_eps = ni_v / sh_v
+                if abs(rep_eps - implied_eps) / implied_eps > 0.25:
+                    anomalies.append(
+                        f"{str(col)[:10]} reported EPS=${rep_eps:.2f} vs implied=${implied_eps:.2f} (NetIncome/DilutedShares)"
+                    )
+
+    return {
+        "eps_feed_anomaly_flag": len(anomalies) > 0,
+        "eps_feed_anomaly_note": "; ".join(anomalies) if anomalies else None,
+        "latest_diluted_shares": latest_diluted_shares,
+    }
+
+
+def compute_10y_fade_dcf(
+    base_fcf: float,
+    shares: float,
+    net_debt: float,
+    wacc_pct: float,
+    base_growth_pct: float,
+    terminal_growth_pct: float = 2.5,
+) -> float | None:
+    """10-Year Explicit Fade DCF: Y1-5 compound at base_growth_pct, Y6-10 linearly fade to terminal_growth_pct."""
+    if base_fcf <= 0.0 or shares <= 0.0:
+        return None
+    w = wacc_pct / 100.0
+    g0 = base_growth_pct / 100.0
+    tg = terminal_growth_pct / 100.0
+    if w <= tg:
+        return None
+
+    pv_fcf = 0.0
+    fcf = float(base_fcf)
+    for t in range(1, 11):
+        if t <= 5:
+            g_t = g0
+        else:
+            frac = (t - 5) / 5.0
+            g_t = g0 - (g0 - tg) * frac
+        fcf *= 1.0 + g_t
+        pv_fcf += fcf / ((1.0 + w) ** t)
+
+    tv = fcf * (1.0 + tg) / (w - tg)
+    pv_tv = tv / ((1.0 + w) ** 10)
+    equity_value = (pv_fcf + pv_tv) - net_debt
+    return round_opt(equity_value / shares, 2)
+
+
 def fetch_peer_multiples(
     ticker: str,
     peers: list[str] | None,
@@ -720,6 +899,7 @@ def fetch_peer_multiples(
     force_none_target_pe: bool = False,
     target_ev_ebitda_override: float | None = None,
     force_none_target_ev_ebitda: bool = False,
+    target_ev_sales_override: float | None = None,
     force_none_target_ev_sales: bool = False,
     target_rev_override: float | None = None,
     target_equity_override: float | None = None,
@@ -743,6 +923,22 @@ def fetch_peer_multiples(
     else:
         clean_peers = resolve_fallback_peers(norm_target, target_info, max_peers=5)
         peer_source = "industry_fallback"
+
+    anchor_list = _SUBINDUSTRY_ANCHOR_PEERS.get(norm_target) or _INDUSTRY_KEY_ANCHOR_PEERS.get(
+        str(target_info.get("industryKey") or "").strip().lower()
+    )
+    if anchor_list:
+        merged_peers: list[str] = []
+        seen_m = {norm_target}
+        for sym in list(anchor_list) + clean_peers:
+            s_up = str(sym).strip().upper()
+            if s_up and s_up not in seen_m:
+                seen_m.add(s_up)
+                merged_peers.append(s_up)
+            if len(merged_peers) >= 5:
+                break
+        clean_peers = merged_peers
+        seen.update(clean_peers)
     target_row = _extract_peer_row(
         norm_target,
         target_info,
@@ -751,6 +947,7 @@ def fetch_peer_multiples(
         force_none_pe=force_none_target_pe,
         ev_ebitda_override=target_ev_ebitda_override,
         force_none_ev_ebitda=force_none_target_ev_ebitda,
+        ev_sales_override=target_ev_sales_override,
         force_none_ev_sales=force_none_target_ev_sales,
         rev_override=target_rev_override,
         equity_override=target_equity_override,
@@ -873,6 +1070,7 @@ def compute_valuation(
     beta: float | None = None,
     beta_r2: float | None = None,
     extra_net_debt: float = 0.0,
+    forward_capex_pct: float | None = None,
 ) -> dict[str, Any]:
     """Orchestrate WACC, Bear/Base/Bull DCF, Reverse-DCF, and Peer Multiples (300s TTL cache)."""
     norm = ticker.strip().upper()
@@ -888,6 +1086,7 @@ def compute_valuation(
         round_opt(beta, 2),
         round_opt(beta_r2, 3),
         round_opt(extra_net_debt, 0),
+        round_opt(forward_capex_pct, 4),
     )
     hit, cached = ttl_cache_get(cache_key)
     if hit:
@@ -971,6 +1170,71 @@ def compute_valuation(
     last_q_capex = cf_ttm.get("last_q_capex")
     qoq_capex_growth_pct = cf_ttm.get("qoq_capex_growth_pct")
     net_equity_issuance: float | None = None
+    ttm_capital_stock_issuance = cf_ttm.get("ttm_capital_stock_issuance")
+    common_issuance_nonzero_qs = cf_ttm.get("common_issuance_nonzero_qs") or 0
+    zero_buyback_quarters = cf_ttm.get("zero_buyback_quarters") or []
+
+    bs_sig = extract_bs_equity_issuance_signals(bs_df)
+    preferred_stock_bs = _scale(bs_sig["preferred_stock_bs"])
+    preferred_stock_bs_4q_delta = _scale(bs_sig["preferred_stock_bs_4q_delta"])
+    gross_common_apic_4q_delta = _scale(bs_sig["common_apic_4q_delta_gross"])
+    common_apic_4q_delta_ex_sbc: float | None = None
+    if gross_common_apic_4q_delta is not None:
+        common_apic_4q_delta_ex_sbc = max(0.0, gross_common_apic_4q_delta - float(cf_ttm["ttm_sbc"] or 0.0))
+    common_apic_4q_delta = common_apic_4q_delta_ex_sbc
+
+    preferred_issuance_source: str | None = None
+    if (
+        (ttm_preferred_issuance or 0.0) == 0.0
+        and preferred_stock_bs_4q_delta is not None
+        and preferred_stock_bs_4q_delta > 0.0
+    ):
+        ttm_preferred_issuance = round(float(preferred_stock_bs_4q_delta), 2)
+        preferred_issuance_source = "balance_sheet_4q_delta"
+        if ttm_common_issuance is not None or ttm_capital_stock_issuance is not None or ttm_stock_issuance is not None:
+            ttm_stock_issuance = max(
+                float(ttm_capital_stock_issuance or 0.0),
+                float(ttm_common_issuance or 0.0) + float(ttm_preferred_issuance),
+                float(ttm_stock_issuance or 0.0),
+            )
+        else:
+            ttm_stock_issuance = float(ttm_preferred_issuance)
+
+    # Detect if cash-flow common stock issuance is truncated (e.g. only 1 quarter captured despite large BS APIC increase)
+    t_comm = float(ttm_common_issuance or 0.0)
+    common_issuance_truncated = bool(
+        common_issuance_nonzero_qs <= 1
+        and (
+            (common_apic_4q_delta_ex_sbc is not None and common_apic_4q_delta_ex_sbc > max(t_comm, 1.0))
+            or (gross_common_apic_4q_delta is not None and gross_common_apic_4q_delta > 1.5 * max(t_comm, 1.0))
+        )
+    )
+
+    common_issuance_audit_note: str | None = None
+    if common_issuance_truncated:
+        gross_str = f"${gross_common_apic_4q_delta/1e9:.2f}B" if gross_common_apic_4q_delta else "N/A"
+        ex_sbc_str = f"${common_apic_4q_delta_ex_sbc/1e9:.2f}B" if common_apic_4q_delta_ex_sbc else "N/A"
+        comm_str = f"${t_comm/1e9:.2f}B"
+        pref_str = f"${float(ttm_preferred_issuance or 0.0)/1e9:.2f}B"
+        sub_str = f"${(t_comm + float(ttm_preferred_issuance or 0.0))/1e9:.2f}B"
+        common_issuance_audit_note = (
+            f"AUTOMATED CASH-FLOW FEED IS INCOMPLETE (captured only {common_issuance_nonzero_qs}Q common={comm_str} "
+            f"+ BS preferred delta={pref_str} = {sub_str} partial subtotal). "
+            f"Balance Sheet Common+APIC jumped +{gross_str} gross (+{ex_sbc_str} ex-SBC), which is NET of RSU tax withholdings "
+            f"and share retirements — so gross common issuance is typically HIGHER than the ex-SBC APIC delta. "
+            f"Reconcile and SUM all documented YTD common/ATM/private-placement + preferred tranches from filings rather than citing the partial subtotal as total TTM issuance."
+        )
+
+    equity_issuance_audit_warning = bool(
+        common_issuance_truncated
+        or (common_apic_4q_delta is not None and common_apic_4q_delta > 1.5 * max(t_comm, 1.0))
+        or (
+            preferred_stock_bs is not None
+            and preferred_stock_bs > 0.0
+            and preferred_issuance_source == "balance_sheet_4q_delta"
+        )
+    )
+
     if ttm_stock_issuance is not None or ttm_stock_repurchase is not None:
         net_equity_issuance = round((ttm_stock_issuance or 0.0) - (ttm_stock_repurchase or 0.0), 2)
     active_equity_dilution_flag = bool(
@@ -1067,12 +1331,33 @@ def compute_valuation(
     sector = str(info.get("sector") or "").strip()
     is_financial_sector = sector.lower() in {"financial services", "financials", "financial"}
 
+    reconciled_ev = (
+        (float(mcap) + info_net_debt + float(preferred_stock_bs or 0.0))
+        if (mcap and float(mcap) > 0)
+        else None
+    )
     if fx_rate != 1.0:
-        ev_val = (float(mcap) + info_net_debt) if (mcap and float(mcap) > 0) else None
+        ev_val = reconciled_ev if (reconciled_ev is not None and reconciled_ev > 0.0) else None
     else:
-        ev_val = info.get("enterpriseValue")
-        if ev_val is None and mcap and float(mcap) > 0:
-            ev_val = float(mcap) + info_net_debt
+        yf_ev = info.get("enterpriseValue")
+        yf_ev_valid = (
+            yf_ev is not None
+            and math.isfinite(float(yf_ev))
+            and float(yf_ev) > 0.0
+        )
+        if (
+            reconciled_ev is not None
+            and reconciled_ev > 0.0
+            and (total_debt > 0.0 or total_cash > 0.0)
+        ):
+            if not yf_ev_valid or abs(float(yf_ev) - reconciled_ev) / reconciled_ev > 0.015:
+                ev_val = reconciled_ev
+            else:
+                ev_val = float(yf_ev)
+        elif yf_ev_valid:
+            ev_val = float(yf_ev)
+        else:
+            ev_val = reconciled_ev
     gaap_ttm_ebitda = inc_margins["gaap_ttm_ebitda"]
     force_none_ev_ebitda = gaap_ttm_ebitda is not None and float(gaap_ttm_ebitda) <= 0.0
     gaap_ttm_ev_ebitda = (
@@ -1182,11 +1467,26 @@ def compute_valuation(
         if ttm_ocf is not None and fcff_ttm is not None and shares and float(shares) > 0.0:
             ocf_margin = float(ttm_ocf) / float(gaap_ttm_rev)
             curr_capex_pct = float(ttm_capex) / float(gaap_ttm_rev)
-            steady_capex_pct = min(curr_capex_pct, 0.18)
-            y2_capex_pct = (curr_capex_pct + steady_capex_pct) / 2.0
             base_growth = fcf_growth_pct / 100.0
             g1 = min(base_growth, 0.16) if float(gaap_ttm_rev) >= 100e9 else min(base_growth, 0.20)
-            taper_ratio = steady_capex_pct / curr_capex_pct if curr_capex_pct > 0.0 else 1.0
+
+            run_rate_capex_pct = (
+                min((float(last_q_capex) * 4.0) / float(gaap_ttm_rev), 0.45)
+                if (last_q_capex is not None and float(last_q_capex) * 4.0 > float(ttm_capex))
+                else curr_capex_pct
+            )
+            if (
+                forward_capex_pct is not None
+                and math.isfinite(float(forward_capex_pct))
+                and 0.05 <= float(forward_capex_pct) <= 0.65
+            ):
+                y1_capex_pct = float(forward_capex_pct)
+            else:
+                y1_capex_pct = min(max(curr_capex_pct, run_rate_capex_pct / (1.0 + g1)), 0.45)
+
+            steady_capex_pct = min(y1_capex_pct, 0.20)
+            y2_capex_pct = max(y1_capex_pct * 0.92, steady_capex_pct)
+            taper_ratio = steady_capex_pct / y1_capex_pct if y1_capex_pct > 0.0 else 1.0
             g2 = max(0.06, min(g1 * taper_ratio, 0.12))
             tg = 0.025
             w = max(tg + 0.0025, wacc_pct / 100.0)
@@ -1195,13 +1495,16 @@ def compute_valuation(
             rev_t = float(gaap_ttm_rev)
             pv_fcff = 0.0
             fcff_y5 = float(fcff_ttm)
+            y1_implied_capex = float(ttm_capex)
             for yr in range(1, 6):
                 if yr <= 2:
                     rev_t *= 1.0 + g1
-                    c_pct = curr_capex_pct if yr == 1 else y2_capex_pct
+                    c_pct = y1_capex_pct if yr == 1 else y2_capex_pct
+                    if yr == 1:
+                        y1_implied_capex = rev_t * c_pct
                 else:
                     rev_t *= 1.0 + g2
-                    c_pct = min(curr_capex_pct, y2_capex_pct - (y2_capex_pct - steady_capex_pct) * ((yr - 2) / 3.0))
+                    c_pct = min(y1_capex_pct, y2_capex_pct - (y2_capex_pct - steady_capex_pct) * ((yr - 2) / 3.0))
                 fcff_y = rev_t * (ocf_margin - c_pct) + interest_at
                 pv_fcff += fcff_y / ((1.0 + w) ** yr)
                 if yr == 5:
@@ -1214,9 +1517,64 @@ def compute_valuation(
                 normalized_capex_dcf_base = two_stage_capex_dcf_base
                 normalized_mid_cycle_fcff = fcff_y5
                 two_stage_capex_assumptions = (
-                    f"Y1-2 elevated Capex ({curr_capex_pct*100:.1f}%->{y2_capex_pct*100:.1f}% rev, g1={g1*100:.1f}% rev growth); "
-                    f"Y3-5 taper to {steady_capex_pct*100:.1f}% rev (g2={g2*100:.1f}% rev growth); 2.5% terminal growth"
+                    f"Y1 Capex={y1_capex_pct*100:.1f}% rev (${y1_implied_capex/1e9:.1f}B), "
+                    f"Y2={y2_capex_pct*100:.1f}% rev (g1={g1*100:.1f}% rev growth); "
+                    f"Y3-5 smooth taper to Y5={steady_capex_pct*100:.1f}% rev (g2={g2*100:.1f}% rev growth); 2.5% terminal growth"
                 )
+
+    dcf_10y_fade_base: float | None = None
+    dcf_10y_fade_assumptions: str | None = None
+    raw_roe = info.get("returnOnEquity")
+    roe_pct_val = (float(raw_roe) * 100.0) if (raw_roe is not None and math.isfinite(float(raw_roe))) else None
+    if (
+        not is_financial_sector
+        and not capex_cycle_flag
+        and fcff_ttm is not None
+        and float(fcff_ttm) > 0.0
+        and roe_pct_val is not None
+        and roe_pct_val >= 20.0
+        and (fcf_growth_pct / 100.0) >= 0.06
+        and (wacc_pct / 100.0) > 0.025
+        and shares
+        and float(shares) > 0.0
+    ):
+        dcf_10y_fade_base = compute_10y_fade_dcf(
+            float(fcff_ttm),
+            float(shares),
+            net_debt_used,
+            wacc_pct,
+            fcf_growth_pct,
+            terminal_growth_pct=2.5,
+        )
+        if dcf_10y_fade_base is not None:
+            dcf_10y_fade_assumptions = (
+                f"High-ROIC compounder (ROE={roe_pct_val:.1f}%): Y1-5 FCFF growth={fcf_growth_pct:.1f}%, "
+                f"Y6-10 linear fade to 2.5% terminal growth; WACC={wacc_pct:.2f}%"
+            )
+
+    gaap_ttm_ev_sales = (
+        (float(ev_val) / float(gaap_ttm_rev))
+        if (not is_financial_sector and ev_val and float(ev_val) > 0 and gaap_ttm_rev and float(gaap_ttm_rev) > 0)
+        else None
+    )
+    raw_yf_ev_sales = info.get("enterpriseToRevenue")
+    yf_info_ev_sales: float | None = None
+    if (
+        gaap_ttm_ev_sales is not None
+        and raw_yf_ev_sales is not None
+        and math.isfinite(float(raw_yf_ev_sales))
+        and float(raw_yf_ev_sales) > 0.0
+        and abs(gaap_ttm_ev_sales - float(raw_yf_ev_sales)) / float(raw_yf_ev_sales) > 0.10
+    ):
+        yf_info_ev_sales = float(raw_yf_ev_sales)
+
+    eps_check = check_quarterly_eps_anomalies(q_inc_df, fx_rate=fx_rate)
+    eps_feed_anomaly_flag = bool(eps_check["eps_feed_anomaly_flag"])
+    eps_feed_anomaly_note = eps_check["eps_feed_anomaly_note"]
+    reconciled_ttm_eps: float | None = None
+    dil_sh = eps_check["latest_diluted_shares"] or shares
+    if eps_feed_anomaly_flag and gaap_ttm_ni is not None and dil_sh and float(dil_sh) > 0.0:
+        reconciled_ttm_eps = round_opt(float(gaap_ttm_ni) / float(dil_sh), 2)
 
     peer_info = fetch_peer_multiples(
         norm,
@@ -1227,12 +1585,16 @@ def compute_valuation(
         force_none_target_pe=force_none_pe,
         target_ev_ebitda_override=peer_ev_ebitda_override,
         force_none_target_ev_ebitda=force_none_ev_ebitda,
+        target_ev_sales_override=gaap_ttm_ev_sales,
         force_none_target_ev_sales=force_none_ev_sales,
         target_rev_override=inc_margins["gaap_ttm_revenue"],
         target_equity_override=st_eq,
         target_tbv_override=tbv,
     )
     target_row = peer_info.get("target", {})
+    if earnings_distortion_flag and isinstance(target_row, dict):
+        target_row["roe_distorted"] = True
+        peer_info["target"] = target_row
 
     out: dict[str, Any] = {
         "ticker": norm,
@@ -1246,6 +1608,16 @@ def compute_valuation(
         "gaap_ttm_fcf": round_opt(cf_ttm["gaap_ttm_fcf"], 0),
         "fcff_ttm": round_opt(fcff_ttm, 0),
         "sbc_adjusted_fcf": round_opt(cf_ttm["sbc_adjusted_fcf"], 0),
+        "gaap_fcf_to_ni_pct": (
+            round(float(cf_ttm["gaap_ttm_fcf"]) / float(gaap_ttm_ni) * 100.0, 1)
+            if (cf_ttm["gaap_ttm_fcf"] is not None and gaap_ttm_ni is not None and float(gaap_ttm_ni) > 0.0)
+            else None
+        ),
+        "sbc_adj_fcf_to_ni_pct": (
+            round(float(cf_ttm["sbc_adjusted_fcf"]) / float(gaap_ttm_ni) * 100.0, 1)
+            if (cf_ttm["sbc_adjusted_fcf"] is not None and gaap_ttm_ni is not None and float(gaap_ttm_ni) > 0.0)
+            else None
+        ),
         "ttm_sbc": round_opt(cf_ttm["ttm_sbc"], 0),
         "ttm_common_issuance": round_opt(ttm_common_issuance, 0),
         "ttm_preferred_issuance": round_opt(ttm_preferred_issuance, 0),
@@ -1254,6 +1626,18 @@ def compute_valuation(
         "net_equity_issuance": round_opt(net_equity_issuance, 0),
         "ttm_debt_issuance": round_opt(ttm_debt_issuance, 0),
         "active_equity_dilution_flag": active_equity_dilution_flag,
+        "preferred_issuance_source": preferred_issuance_source,
+        "preferred_stock_bs": round_opt(preferred_stock_bs, 0) if (preferred_stock_bs or 0.0) > 0.0 else None,
+        "preferred_stock_bs_4q_delta": round_opt(preferred_stock_bs_4q_delta, 0) if (preferred_stock_bs_4q_delta or 0.0) > 0.0 else None,
+        "gross_common_apic_4q_delta": round_opt(gross_common_apic_4q_delta, 0) if (gross_common_apic_4q_delta or 0.0) > 0.0 else None,
+        "common_apic_4q_delta_ex_sbc": round_opt(common_apic_4q_delta_ex_sbc, 0) if (common_apic_4q_delta_ex_sbc or 0.0) > 0.0 else None,
+        "common_apic_4q_delta": round_opt(common_apic_4q_delta, 0) if (common_apic_4q_delta or 0.0) > 0.0 else None,
+        "common_issuance_nonzero_qs": common_issuance_nonzero_qs,
+        "common_issuance_truncated": True if common_issuance_truncated else None,
+        "issuance_feed_incomplete": True if common_issuance_truncated else None,
+        "common_issuance_audit_note": common_issuance_audit_note,
+        "equity_issuance_audit_warning": True if equity_issuance_audit_warning else None,
+        "zero_buyback_quarters": zero_buyback_quarters if zero_buyback_quarters else None,
         "last_q_capex": round_opt(last_q_capex, 0),
         "qoq_capex_growth_pct": qoq_capex_growth_pct,
         "quarterly_non_op_gaps": quarterly_non_op_gaps if quarterly_non_op_gaps else None,
@@ -1277,8 +1661,13 @@ def compute_valuation(
         "gaap_ttm_ev_ebitda": round_opt(gaap_ttm_ev_ebitda, 2),
         "pro_forma_ev_ebitda": round_opt(pro_forma_ev_ebitda, 2),
         "yf_info_ev_ebitda": round_opt(yf_info_ev_ebitda, 2),
+        "yf_info_ev_sales": round_opt(yf_info_ev_sales, 2),
+        "eps_feed_anomaly_flag": True if eps_feed_anomaly_flag else None,
+        "eps_feed_anomaly_note": eps_feed_anomaly_note,
+        "reconciled_ttm_eps": reconciled_ttm_eps,
         "earnings_distortion_flag": earnings_distortion_flag,
         "earnings_distortion_reason": earnings_distortion_reason,
+        "roe_distorted": True if earnings_distortion_flag else None,
         "capex_cycle_flag": capex_cycle_flag,
         "ttm_capex": round_opt(ttm_capex, 2) if capex_cycle_flag else None,
         "capex_to_revenue_pct": capex_to_revenue_pct,
@@ -1304,6 +1693,8 @@ def compute_valuation(
         "net_debt_used": round_opt(net_debt_used, 0),
         "wacc": wacc_info,
         "dcf": dcf_info,
+        "dcf_10y_fade_base": dcf_10y_fade_base,
+        "dcf_10y_fade_assumptions": dcf_10y_fade_assumptions,
         "reverse_dcf_implied_cagr_pct": reverse_cagr,
         "reverse_dcf_10y_implied_cagr_pct": reverse_cagr_10y,
         "peer_multiples": peer_info,

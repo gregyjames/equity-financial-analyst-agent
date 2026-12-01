@@ -87,6 +87,25 @@ Strong brand.
 	if !strings.Contains(joined, "Volatility Profile") {
 		t.Fatalf("expected missing Volatility Profile in missing items, got: %v", failRes.MissingItems)
 	}
+
+	boldColonReport := strings.Replace(validSampleReport, "- Moat Rating: **Wide** | Moat Trend: **Stable**", "**Moat Rating:** Wide | **Moat Trend:** Stable", 1)
+	boldColonRes := EvaluateReportRubric(boldColonReport)
+	if !boldColonRes.Passed || boldColonRes.Score != 100 {
+		t.Fatalf("expected bold-colon Moat Rating format to pass rubric, got score=%d missing=%v", boldColonRes.Score, boldColonRes.MissingItems)
+	}
+
+	doubleBoldReport := strings.Replace(validSampleReport, "- Moat Rating: **Wide** | Moat Trend: **Stable**", "**Competitive Moat Rating:** **Wide** (**Moat Trend:** **Stable**)", 1)
+	doubleBoldRes := EvaluateReportRubric(doubleBoldReport)
+	if !doubleBoldRes.Passed || doubleBoldRes.Score != 100 {
+		t.Fatalf("expected double-bold Moat Rating format to pass rubric, got score=%d missing=%v", doubleBoldRes.Score, doubleBoldRes.MissingItems)
+	}
+
+	subHeadingReport := strings.Replace(validSampleReport, "## 4. Volatility Profile & Navigation Playbook", "## 4. Volatility Profile & Navigation Playbook\n\n### Quantitative Volatility Metrics", 1)
+	subHeadingReport = strings.Replace(subHeadingReport, "## 6. Actionable Decision Plan & Scenarios", "## 6. Actionable Decision Plan & Scenarios\n\n### 12-18 Month Scenario Matrix", 1)
+	subRes := EvaluateReportRubric(subHeadingReport)
+	if !subRes.Passed || subRes.Score != 100 {
+		t.Fatalf("expected sections with immediate ### subheadings to pass rubric, got score=%d missing=%v", subRes.Score, subRes.MissingItems)
+	}
 }
 
 func TestExtractThesisSnapshot(t *testing.T) {
@@ -307,6 +326,27 @@ COREWEAVE (CRWV) SUMMARY METRICS
 	}
 	if nbisSnap.Sector == "" || len(nbisSnap.Tags) == 0 {
 		t.Fatalf("NBIS expected non-empty sector and tags, got sector=%q tags=%v", nbisSnap.Sector, nbisSnap.Tags)
+	}
+}
+
+func TestCritiqueSystemInstruction_CoversSixPointAudit(t *testing.T) {
+	for _, want := range []string{
+		"Inline Component Sum & Ratio Audit",
+		"Cross-Table Multiple & TTM Window Reconciliation",
+		"Spot / TTM_EPS == Peer Table Trailing P/E",
+		"EV / TTM_Rev == Peer Table EV/Sales",
+		"Options Quote & Collar Sanity",
+		"bid <= mid <= ask",
+		"natural_net_cost >= mid_net_cost",
+		"fcf_conv",
+		"offsets <25% of the long put cost",
+		"Peer Relevance & Sub-Industry Coherence",
+		"Live Guidance & Trigger Calibration",
+		"Adversarial Risk & Conviction Discipline",
+	} {
+		if !strings.Contains(critiqueSystemInstruction, want) {
+			t.Errorf("critiqueSystemInstruction missing %q", want)
+		}
 	}
 }
 
